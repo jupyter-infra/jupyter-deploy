@@ -1072,7 +1072,7 @@ variable "workspace_app_jupyterlab_image_name" {
     upgrade builds into a new repo while previous images stay available for
     running workspaces.
 
-    Example: jupyterlab-v0.4.3
+    Example: jupyterlab-v0.4.4
   EOT
   type        = string
 }
@@ -1157,7 +1157,7 @@ variable "workspace_app_vscode_image_name" {
     upgrade builds into a new repo while previous images stay available for
     running workspaces. Used when enable_default_vscode_app is true.
 
-    Example: vscode-v0.4.3
+    Example: vscode-v0.4.4
   EOT
   type        = string
 }
@@ -1183,7 +1183,7 @@ variable "workspace_app_ws_proxy_image_name" {
     'ws-proxy-v<template version>', follows each template release like the
     workspace image names. Used when enable_default_vscode_app is true.
 
-    Example: ws-proxy-v0.4.3
+    Example: ws-proxy-v0.4.4
   EOT
   type        = string
 }
