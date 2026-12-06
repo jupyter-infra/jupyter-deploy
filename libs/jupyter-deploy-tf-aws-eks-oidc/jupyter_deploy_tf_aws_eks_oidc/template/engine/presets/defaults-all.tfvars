@@ -21,8 +21,6 @@ enable_component_logging     = true
 component_log_retention_days = 7
 fluentbit_chart_version      = "0.2.0"
 
-workspaces_default_access_type           = "OwnerOnly"
-workspaces_default_ownership_type        = "OwnerOnly"
 workspaces_idle_shutdown_enabled         = true
 workspaces_idle_shutdown_timeout_default = 60
 workspaces_idle_shutdown_timeout_min     = 15
