@@ -686,7 +686,7 @@ resource "helm_release" "workspace_defaults" {
     }
     precondition {
       condition     = length(distinct([for t in local.workspace_templates_effective : t["name"]])) == length(local.workspace_templates_effective)
-      error_message = "workspace_templates names must be unique, including the configs enable_default_gpu_pool injects (\"jupyterlab-gpu\", and \"vscode-gpu\" with enable_default_vscode_app)."
+      error_message = "workspace_templates names must be unique, including the configs enable_default_gpu_pool injects (\"jupyterlab-gpu\", \"jupyterlab-gpu-shared\", and \"vscode-gpu\" with enable_default_vscode_app)."
     }
     precondition {
       # The WebSocket access strategy a VS Code card references exists only with the flag.

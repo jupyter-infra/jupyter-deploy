@@ -512,9 +512,10 @@ variable "enable_default_gpu_pool" {
     Whether to provision the built-in default GPU workspace stack.
 
     When true, the template appends the built-in workspace-gpu entry to
-    workspace_nodepools and its jupyterlab-gpu config to workspace_templates,
-    and the vscode-gpu config as well when enable_default_vscode_app is on: one GPU
-    pool, the NVIDIA device plugin, and one GPU workspace card per application.
+    workspace_nodepools and its jupyterlab-gpu and jupyterlab-gpu-shared configs to
+    workspace_templates, and the vscode-gpu config as well when
+    enable_default_vscode_app is on: one GPU pool, the NVIDIA device plugin, and the
+    GPU workspace cards (private, plus a shared JupyterLab one).
     Combining the flag with your own accelerator entries is a plan-time
     error: configure GPU support either through this flag or through
     workspace_nodepools + workspace_templates, not both. Delete GPU
