@@ -48,6 +48,7 @@ from .constants import (
     REMOTE_ACCESS_FLAG,
     ROUTER_NAMESPACE,
     ROUTER_POD_LABELS,
+    SHARED_WORKSPACE_TEMPLATE,
     VSCODE_TEMPLATE_NAME,
     WORKSPACE_STOP_PATCH,
     WORKSPACES_DIR,
@@ -345,7 +346,7 @@ def test_web_app_follows_mapping_change(
             "workspace_namespaces": [
                 _entry(NS_A, [rbac], [NS_SMALL_TEMPLATE]),
                 _entry(NS_B, [_team(NS_ONLY_B_TEAM)]),
-                _entry("default", [other]),
+                _entry("default", [other], [SHARED_WORKSPACE_TEMPLATE]),
             ]
         },
     )
@@ -376,7 +377,7 @@ def test_web_app_follows_mapping_change(
             "workspace_namespaces": [
                 _entry(NS_B, [rbac]),
                 _entry(NS_A, [_team(NS_ONLY_A_TEAM)], [NS_SMALL_TEMPLATE]),
-                _entry("default", [other]),
+                _entry("default", [other], [SHARED_WORKSPACE_TEMPLATE]),
             ]
         },
     )

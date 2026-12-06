@@ -42,6 +42,7 @@ from .constants import (
     REMOTE_ACCESS_FLAG,
     ROUTER_NAMESPACE,
     ROUTER_POD_LABELS,
+    SHARED_WORKSPACE_TEMPLATE,
     SIDECAR_CONTAINER,
     SIDECAR_IMAGE_NAME,
     SIDECAR_PORT,
@@ -279,7 +280,11 @@ def test_vscode_card_is_offered_only_in_namespaces_that_list_it(
         pytest.skip("the deployment has its own workspace_namespaces mapping")
     teams = ",".join(e2e_deployment.get_list_str_variable_value("oauth_allowed_teams"))
     pools = e2e_deployment.get_list_of_maps_variable_value("workspace_nodepools")
-    offered = [VSCODE_TEMPLATE_NAME, *[t for p in pools for t in p.get("templates", "").split(",") if t]]
+    offered = [
+        SHARED_WORKSPACE_TEMPLATE,
+        VSCODE_TEMPLATE_NAME,
+        *[t for p in pools for t in p.get("templates", "").split(",") if t],
+    ]
     if e2e_deployment.get_bool_variable_value(GPU_POOL_FLAG):
         offered += [GPU_TEMPLATE_NAME, VSCODE_GPU_TEMPLATE_NAME]
     e2e_deployment.ensure_deployed_with_overrides(
@@ -309,7 +314,10 @@ def test_vscode_workspace_runs_with_the_sidecar_and_hands_out_an_ssh_connection(
     with contextlib.suppress(Exception):
         kubectl_delete_workspace(VSCODE_WORKSPACE, namespace=WORKSPACE_NAMESPACE)
 
-    kubectl_apply_workspace(VSCODE_WORKSPACE, WORKSPACES_DIR)
+    # The VS Code card pins OwnerOnly: the team member who requests the connection owns the workspace.
+    kubectl_apply_workspace(
+        VSCODE_WORKSPACE, WORKSPACES_DIR, as_user=IMPERSONATED_USER, as_groups=[impersonation_group]
+    )
     try:
         kubectl_poll_workspace_status(VSCODE_WORKSPACE, "Running", namespace=WORKSPACE_NAMESPACE, timeout_s=600)
         pod = kubectl_get_workspace_pod(VSCODE_WORKSPACE, WORKSPACE_NAMESPACE)
