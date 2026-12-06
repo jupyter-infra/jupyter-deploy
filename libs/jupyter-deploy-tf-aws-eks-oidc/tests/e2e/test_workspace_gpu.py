@@ -28,6 +28,7 @@ from pytest_jupyter_deploy.workspaces.kubectl import (
     kubectl_delete_workspaces_of_templates,
     kubectl_get_workspace_access_url,
 )
+from pytest_jupyter_deploy.workspaces.template import get_template
 from pytest_jupyter_deploy.workspaces.web_app import WebAppNavigator
 
 from .constants import (
@@ -36,6 +37,7 @@ from .constants import (
     GPU_POOL_FLAG,
     GPU_ROLE,
     GPU_ROLE_SELECTOR,
+    GPU_SHARED_TEMPLATE_NAME,
     GPU_TEMPLATE_DISPLAY_NAME,
     GPU_TEMPLATE_NAME,
     GPU_WORKSPACE,
@@ -75,14 +77,14 @@ def gpu_pool_flag_guard(e2e_deployment: EndToEndDeployment) -> Generator[None, N
     if e2e_deployment.get_bool_variable_value(GPU_POOL_FLAG) != flag_was_on:
         # A live GPU pod pins the pool; drop leftovers before the restoring apply.
         with contextlib.suppress(Exception):
-            kubectl_delete_workspaces_of_templates([GPU_TEMPLATE_NAME], WORKSPACE_NAMESPACE)
+            kubectl_delete_workspaces_of_templates([GPU_TEMPLATE_NAME, GPU_SHARED_TEMPLATE_NAME], WORKSPACE_NAMESPACE)
         e2e_deployment.restore_overrides(overrides)
 
 
 @pytest.mark.order(ORDER_GPU)
 @skip_if_testvars_not_set(["JD_E2E_GPU_ENABLED"])
 def test_enable_gpu_pool(e2e_deployment: EndToEndDeployment) -> None:
-    """Enabling the flag creates the workspace-gpu pool and installs the device plugin."""
+    """Enabling the flag creates the workspace-gpu pool, the device plugin, and a private and a shared GPU card."""
     e2e_deployment.ensure_deployed()
     e2e_deployment.ensure_deployed_with_overrides({GPU_POOL_FLAG: True})
 
@@ -99,6 +101,12 @@ def test_enable_gpu_pool(e2e_deployment: EndToEndDeployment) -> None:
     assert daemonset.stdout.strip() == "nvidia-device-plugin", (
         f"device plugin daemonset missing: {daemonset.stdout} {daemonset.stderr}"
     )
+
+    for name, pinned in ((GPU_TEMPLATE_NAME, "OwnerOnly"), (GPU_SHARED_TEMPLATE_NAME, "Public")):
+        spec = get_template(name, WORKSPACE_NAMESPACE)["spec"]
+        assert (spec["defaultAccessType"], spec["defaultOwnershipType"]) == (pinned, pinned), (
+            f"{name} should pin {pinned}: {spec['defaultAccessType']}/{spec['defaultOwnershipType']}"
+        )
 
 
 @pytest.mark.order(ORDER_GPU + 1)

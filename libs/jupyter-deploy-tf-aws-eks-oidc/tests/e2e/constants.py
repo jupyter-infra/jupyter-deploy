@@ -35,6 +35,7 @@ GPU_POOL_FLAG = "enable_default_gpu_pool"
 GPU_NODEPOOL = "workspace-gpu"
 GPU_WORKSPACE = "e2e-gpu-workspace"
 GPU_TEMPLATE_NAME = "jupyterlab-gpu"
+GPU_SHARED_TEMPLATE_NAME = "jupyterlab-gpu-shared"
 # Display name of the default GPU WorkspaceTemplate the flag synthesizes
 # (engine/platform_karpenter.tf), rendered as a card on the create page.
 GPU_TEMPLATE_DISPLAY_NAME = "JupyterLab GPU"

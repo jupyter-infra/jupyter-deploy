@@ -21,6 +21,7 @@ from .constants import (
     DEFAULT_WORKSPACE_TEMPLATE,
     GPU_NODEPOOL,
     GPU_POOL_FLAG,
+    GPU_SHARED_TEMPLATE_NAME,
     GPU_TEMPLATE_NAME,
     IMPERSONATED_USER,
     NS_A,
@@ -282,7 +283,7 @@ def namespace_base_values(e2e_deployment: EndToEndDeployment, restored_namespace
     if vscode_on:
         offered.append(VSCODE_TEMPLATE_NAME)
     if e2e_deployment.get_bool_variable_value(GPU_POOL_FLAG):
-        offered.append(GPU_TEMPLATE_NAME)
+        offered += [GPU_TEMPLATE_NAME, GPU_SHARED_TEMPLATE_NAME]
         if vscode_on:
             offered.append(VSCODE_GPU_TEMPLATE_NAME)
 

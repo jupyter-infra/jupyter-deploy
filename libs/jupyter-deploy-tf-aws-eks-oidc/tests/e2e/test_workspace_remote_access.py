@@ -35,6 +35,7 @@ from pytest_jupyter_deploy.workspaces.template import get_template, list_templat
 from .constants import (
     DEFAULT_WORKSPACE_TEMPLATE,
     GPU_POOL_FLAG,
+    GPU_SHARED_TEMPLATE_NAME,
     GPU_TEMPLATE_NAME,
     IMPERSONATED_USER,
     OPERATOR_NAMESPACE,
@@ -286,7 +287,7 @@ def test_vscode_card_is_offered_only_in_namespaces_that_list_it(
         *[t for p in pools for t in p.get("templates", "").split(",") if t],
     ]
     if e2e_deployment.get_bool_variable_value(GPU_POOL_FLAG):
-        offered += [GPU_TEMPLATE_NAME, VSCODE_GPU_TEMPLATE_NAME]
+        offered += [GPU_TEMPLATE_NAME, GPU_SHARED_TEMPLATE_NAME, VSCODE_GPU_TEMPLATE_NAME]
     e2e_deployment.ensure_deployed_with_overrides(
         {
             "workspace_namespaces": [
