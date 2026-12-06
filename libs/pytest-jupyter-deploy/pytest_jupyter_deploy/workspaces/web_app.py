@@ -91,8 +91,9 @@ class WebAppNavigator:
         Navigates to the create page, reads the auto-generated name, clicks Create,
         and waits for the workspace to appear on its detail page.
 
-        With private=True, selects the "Private" access toggle before creating
-        (the form defaults to "Public"), producing an OwnerOnly workspace.
+        With private=True, selects the "Private" access toggle before creating,
+        producing an OwnerOnly workspace. On a template that pins the access type,
+        the toggle is locked on the template's value, which must then be Private.
         """
         self.goto_create_page()
         return self._fill_and_submit_create_form(private)
@@ -124,7 +125,14 @@ class WebAppNavigator:
         assert workspace_name != "", "Expected auto-generated workspace name"
 
         if private:
-            self.page.get_by_role("button", name="Private", exact=True).click()
+            toggle = self.page.get_by_role("button", name="Private", exact=True)
+            # A template that pins the access type locks the toggle on its value.
+            if toggle.is_enabled():
+                toggle.click()
+            else:
+                assert toggle.get_attribute("aria-pressed") == "true", (
+                    "The access toggle is locked on Public: the selected template cannot create private workspaces"
+                )
 
         create_button = self.page.get_by_role("button", name="Create Workspace")
         create_button.click()
