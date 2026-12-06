@@ -12,8 +12,12 @@ spec:
   description: {{ .description | quote }}
   defaultImage: {{ .imageUri }}
   appType: {{ .appType }}
+  # Every card pins its sharing types and security contexts: a workspace can neither
+  # change who reaches it nor run with a security context of its own (e.g. privileged).
   defaultAccessType: {{ .accessType }}
   defaultOwnershipType: {{ .ownershipType }}
+  allowCustomAccessType: false
+  allowCustomOwnershipType: false
   defaultAccessStrategy:
     name: {{ .accessStrategy | default $.Values.accessStrategy.name }}
     namespace: {{ $.Values.sharedNamespace }}
@@ -45,6 +49,10 @@ spec:
     failureThreshold: {{ .readinessProbe.failureThreshold }}
   defaultPodSecurityContext:
     fsGroup: 1000
+  podSecurityContextOverrides:
+    allow: false
+  containerSecurityContextOverrides:
+    allow: false
   {{- with .baseEnv }}
   baseEnv:
     {{- toYaml . | nindent 4 }}

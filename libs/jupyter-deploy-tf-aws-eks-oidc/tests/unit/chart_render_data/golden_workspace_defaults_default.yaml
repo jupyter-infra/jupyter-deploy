@@ -50,8 +50,12 @@ spec:
   description: "JupyterLab workspace with persistent EBS storage"
   defaultImage: docker.io/test/jupyterlab:latest
   appType: jupyterlab
+  # Every card pins its sharing types and security contexts: a workspace can neither
+  # change who reaches it nor run with a security context of its own (e.g. privileged).
   defaultAccessType: OwnerOnly
   defaultOwnershipType: OwnerOnly
+  allowCustomAccessType: false
+  allowCustomOwnershipType: false
   defaultAccessStrategy:
     name: oauth-access-strategy
     namespace: jupyter-k8s-shared
@@ -87,6 +91,10 @@ spec:
     failureThreshold: 30
   defaultPodSecurityContext:
     fsGroup: 1000
+  podSecurityContextOverrides:
+    allow: false
+  containerSecurityContextOverrides:
+    allow: false
   defaultNodeSelector:
     jupyter-deploy/role: workspaces
   defaultTolerations:
