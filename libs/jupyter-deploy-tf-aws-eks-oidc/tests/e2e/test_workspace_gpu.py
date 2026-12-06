@@ -10,6 +10,7 @@ Gated on JD_E2E_GPU_ENABLED (needs G/VT on-demand quota in the account).
 """
 
 import contextlib
+import os
 from collections.abc import Generator
 from pathlib import Path
 
@@ -106,6 +107,7 @@ def test_enable_gpu_pool(e2e_deployment: EndToEndDeployment) -> None:
 def test_kubectl_gpu_workspace_runs_cuda_notebook(
     e2e_deployment: EndToEndDeployment,
     dex_oauth_app: DexGitHubOAuth2ProxyApplication,
+    impersonation_group: str,
 ) -> None:
     """kubectl critical path: create from the GPU template, await, open, torch sees CUDA.
 
@@ -119,7 +121,10 @@ def test_kubectl_gpu_workspace_runs_cuda_notebook(
         kubectl_delete_workspace(GPU_WORKSPACE)
         poll(lambda: _gpu_node_count() == 0, timeout_s=300, msg="pre-test cleanup: gpu node did not terminate")
 
-    kubectl_apply_workspace(GPU_WORKSPACE, WORKSPACES_DIR)
+    # The GPU card pins OwnerOnly: the browser user creates the workspace it then opens.
+    kubectl_apply_workspace(
+        GPU_WORKSPACE, WORKSPACES_DIR, as_user=f"github:{os.environ['JD_E2E_USER']}", as_groups=[impersonation_group]
+    )
     try:
         # First start provisions a node and pulls the image; allow minutes.
         e2e_deployment.cli.poll_scoped_server_status(GPU_WORKSPACE, "Running", timeout_s=600)
