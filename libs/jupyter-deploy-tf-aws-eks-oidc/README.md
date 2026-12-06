@@ -338,8 +338,6 @@ The template provides two variable presets:
 | workspace_router_chart_oci | `string` | See preset | OCI reference for the aws-oidc router chart |
 | workspace_router_chart_version | `string` | See preset | Version of the aws-oidc chart |
 | traefik_crd_chart_version | `string` | `1.15.0` | Version of the Traefik CRDs chart |
-| workspaces_default_access_type | `string` | `OwnerOnly` | Default access type for new workspaces (`OwnerOnly` or `Public`) |
-| workspaces_default_ownership_type | `string` | `OwnerOnly` | Default ownership type for new workspaces |
 | workspaces_idle_shutdown_enabled | `bool` | `true` | Enable automatic idle shutdown for workspaces |
 | workspaces_idle_shutdown_timeout_default | `number` | `60` | Default idle timeout in minutes (5-1440) |
 | workspaces_idle_shutdown_timeout_min | `number` | `15` | Minimum idle timeout users can set (advanced; lower values mainly serve testing) |
@@ -361,7 +359,7 @@ The template provides two variable presets:
 | workspace_volume_snapshots_enabled | `bool` | `true` | Snapshot workspace volumes on a schedule (Data Lifecycle Manager); `jd down` deletes the snapshots |
 | workspace_volume_snapshot_interval_hours | `number` | `24` | Hours between two snapshots of a workspace volume (1, 2, 3, 4, 6, 8, 12 or 24) |
 | workspace_volume_snapshot_retain_count | `number` | `7` | Scheduled snapshots kept per workspace volume |
-| workspace_templates | `list(map(string))` | `[]` | Named workspace template configs that pool entries offer as cards via their `templates` key; `app = "vscode"` makes a config a VS Code card |
+| workspace_templates | `list(map(string))` | `[]` | Named workspace template configs that pool entries offer as cards via their `templates` key; `app = "vscode"` makes a config a VS Code card, `access = "shared"` a card whose workspaces every namespace member opens |
 | enable_default_gpu_pool | `bool` | `false` | Append the built-in `workspace-gpu` entry and its `jupyterlab-gpu` template config, and `vscode-gpu` when `enable_default_vscode_app` is on; combining it with your own accelerator entries raises a plan-time error |
 | nvidia_device_plugin_version | `string` | `0.20.1` | Version of the NVIDIA device plugin chart (the template installs it when any pool entry sets `accelerator = "nvidia"`) |
 
