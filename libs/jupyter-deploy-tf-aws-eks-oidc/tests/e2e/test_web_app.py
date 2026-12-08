@@ -13,9 +13,12 @@ from pytest_jupyter_deploy.kubernetes.nodes import assert_pods_on_node_pool
 from pytest_jupyter_deploy.plugin import skip_if_testvars_not_set
 from pytest_jupyter_deploy.workspaces.kubectl import (
     ensure_workspace_no_longer_exists,
+    kubectl_delete_workspace,
     kubectl_get_workspace_jsonpath,
 )
 from pytest_jupyter_deploy.workspaces.web_app import WebAppNavigator
+
+from .constants import SHARED_WORKSPACE_TEMPLATE_DISPLAY_NAME
 
 pytestmark = pytest.mark.usefixtures("kubernetes_cluster_login")
 
@@ -97,9 +100,9 @@ def test_create_private_workspace(dex_oauth_web_app: WebAppNavigator) -> None:
     Regression test for jupyter-k8s-ui#40: the create form used to send the invalid
     access-type value "Private" (instead of the CRD enum "OwnerOnly") when the Private
     toggle was selected, so private-workspace creation failed with a 422 and the
-    workspace never reached Running. Here we select Private, create, assert the
-    workspace reaches Running and persists accessType=OwnerOnly, and verify the owner
-    can open it → JupyterLab loads.
+    workspace never reached Running. The default card pins OwnerOnly, so the toggle is
+    locked on Private; create, assert the workspace reaches Running and persists
+    accessType=OwnerOnly, and verify the owner can open it → JupyterLab loads.
     """
     with dex_oauth_web_app.default_workspace(private=True) as workspace_name:
         dex_oauth_web_app.wait_for_running()
@@ -122,6 +125,18 @@ def test_create_private_workspace(dex_oauth_web_app: WebAppNavigator) -> None:
 
         dex_oauth_web_app.open_workspace_from_details_page()
         dex_oauth_web_app.verify_jupyterlab_loaded()
+
+
+@skip_if_testvars_not_set(["JD_E2E_USER", "JD_E2E_ORG", "JD_E2E_RBAC_TEAM"])
+def test_create_shared_workspace(dex_oauth_web_app: WebAppNavigator) -> None:
+    """A workspace created from the shared card through the UI is Public, as the card pins."""
+    name = dex_oauth_web_app.create_workspace_from_template(SHARED_WORKSPACE_TEMPLATE_DISPLAY_NAME)
+    try:
+        dex_oauth_web_app.wait_for_running()
+        sharing = kubectl_get_workspace_jsonpath(name, "{.spec.accessType}/{.spec.ownershipType}")
+        assert sharing == "Public/Public", f"Expected accessType/ownershipType=Public/Public, got '{sharing}'"
+    finally:
+        kubectl_delete_workspace(name, namespace=WORKSPACE_NAMESPACE)
 
 
 @skip_if_testvars_not_set(["JD_E2E_USER", "JD_E2E_ORG", "JD_E2E_RBAC_TEAM"])

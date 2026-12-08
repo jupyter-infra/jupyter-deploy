@@ -21,9 +21,16 @@ class DexGitHubOAuth2ProxyApplication(GitHubOAuth2ProxyApplication):
     """
 
     def _is_on_app_domain(self) -> bool:
-        current_host = urlparse(self.page.url).hostname or ""
+        """Whether the page is back on the app, not mid-flow.
+
+        Dex and oauth2-proxy run on the app's host, so a page on their paths is
+        still inside the OAuth flow.
+        """
+        current = urlparse(self.page.url)
         app_host = urlparse(self.jupyterlab_url).hostname or ""
-        return current_host == app_host
+        if (current.hostname or "") != app_host:
+            return False
+        return not current.path.startswith(("/dex/", "/oauth2/"))
 
     def _complete_oauth_flow(self) -> bool:
         """Handle OAuth redirects after navigating to a protected URL.
@@ -70,20 +77,38 @@ class DexGitHubOAuth2ProxyApplication(GitHubOAuth2ProxyApplication):
             self.save_storage_state()
 
     def _wait_for_workspace_auth_redirect(self) -> None:
-        """Wait for the workspace /auth page to complete its redirect chain.
+        """Wait for the workspace /auth page to set the workspace cookie and leave /auth.
 
-        The workspace access URL ends with /auth. It triggers oauth2-proxy which
-        sets the workspace_auth cookie via Dex → GitHub. After completion the
-        page should redirect to the workspace root. If the auth proxy returns
-        502 (not ready yet), retry. If it stays at /auth with cookies set,
-        navigate to workspace root.
+        The workspace access URL ends with /auth. It triggers oauth2-proxy, which
+        sets the workspace cookie via Dex → GitHub, then redirects to the workspace
+        root. A page still at /auth afterwards may or may not hold the cookie, so
+        the workspace root decides: an Unauthorized root means the handshake did
+        not complete, and the /auth flow is retried once.
         """
         if "/auth" not in self.page.url:
             return
-        logger.info(f"Page at /auth endpoint, waiting for redirect: {self.page.url}")
+        auth_url = self.page.url
+        workspace_root = auth_url.rsplit("/auth", 1)[0] + "/"
+        logger.info(f"Page at /auth endpoint, waiting for redirect: {auth_url}")
 
+        for attempt in (1, 2):
+            self._follow_workspace_auth_redirect()
+            if "/auth" in self.page.url:
+                logger.info(f"Still at /auth after the redirect chain, navigating to workspace root: {workspace_root}")
+                self.page.goto(workspace_root, wait_until="load", timeout=60000)
+                with contextlib.suppress(Exception):
+                    self.page.wait_for_load_state("networkidle", timeout=10000)
+            if not self._is_unauthorized_page():
+                return
+            if attempt == 1:
+                logger.warning(f"Workspace root returned Unauthorized: /auth set no cookie, retrying {auth_url}")
+                self.page.goto(auth_url, wait_until="load", timeout=60000)
+        logger.warning(f"Workspace root still Unauthorized after retrying {auth_url}")
+
+    def _follow_workspace_auth_redirect(self) -> None:
+        """Follow the /auth redirect chain, retrying once on a 502 from the auth proxy."""
         with contextlib.suppress(Exception):
-            self.page.wait_for_url(lambda url: "/auth" not in url, timeout=30000)
+            self.page.wait_for_url(lambda url: "/auth" not in urlparse(url).path, timeout=30000)
 
         if not self._is_on_app_domain():
             self._complete_oauth_flow()
@@ -95,16 +120,11 @@ class DexGitHubOAuth2ProxyApplication(GitHubOAuth2ProxyApplication):
                 time.sleep(5)
                 self.page.reload(wait_until="load", timeout=60000)
                 with contextlib.suppress(Exception):
-                    self.page.wait_for_url(lambda url: "/auth" not in url, timeout=30000)
+                    self.page.wait_for_url(lambda url: "/auth" not in urlparse(url).path, timeout=30000)
                 if not self._is_on_app_domain():
                     self._complete_oauth_flow()
-
-        if "/auth" in self.page.url:
-            workspace_root = self.page.url.rsplit("/auth", 1)[0] + "/"
-            logger.info(f"Auth complete, navigating to workspace root: {workspace_root}")
-            self.page.goto(workspace_root, wait_until="load", timeout=60000)
-            with contextlib.suppress(Exception):
-                self.page.wait_for_load_state("networkidle", timeout=10000)
+            else:
+                logger.info(f"Still at /auth ({self.page.url}), page content: {content[:300]!r}")
 
     def _is_unauthorized_page(self) -> bool:
         content = self.page.content()

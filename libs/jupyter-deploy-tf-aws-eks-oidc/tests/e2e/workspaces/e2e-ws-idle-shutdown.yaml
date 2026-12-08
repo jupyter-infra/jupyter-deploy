@@ -6,8 +6,6 @@ metadata:
 spec:
   displayName: "E2E Idle Shutdown"
   desiredStatus: Running
-  ownershipType: Public
-  accessType: Public
   # Shortest timeout the template allows; the test deployment lowers the floor
   # (workspaces_idle_shutdown_timeout_min) and the fast_idle_operator fixture
   # speeds up the operator poll interval so idle shutdown fires quickly.

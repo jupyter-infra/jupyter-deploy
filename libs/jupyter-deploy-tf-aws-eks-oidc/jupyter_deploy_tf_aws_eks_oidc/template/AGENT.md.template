@@ -64,8 +64,17 @@ variables (this template does not use the `jd users`/`jd teams` commands).
   team, so list `default` explicitly to keep using it. The first entry is the default namespace
   of the web app and of `jd server`; `jd component`/`jd health` read the `jupyterlab` template
   from `default` when listed, else from the first entry. `templates` adds `workspace_templates`
-  configs to the built-in `jupyterlab` card in that namespace; `bedrock: "false"` withholds
-  Bedrock credentials.
+  configs, the built-in `jupyterlab-shared` card (with `enable_shared_workspaces`) and the
+  built-in `vscode` card (with `enable_default_vscode_app`) to the built-in `jupyterlab` card in
+  that namespace; `bedrock: "false"` withholds Bedrock credentials.
+
+Every card pins who uses its workspaces, and the operator refuses a workspace that asks otherwise:
+the built-in `jupyterlab`, `vscode` and GPU cards, and `workspace_templates` configs by default
+(`access: private`), pin `OwnerOnly`, so only the owner opens and manages a workspace; the
+built-in shared cards (`enable_shared_workspaces`) and configs with `access: shared` pin
+`Public`, so every member of the namespace does. Cards also lock the pod and container security
+contexts: the workspace container runs as uid 1000, non-root, without privilege escalation or
+capabilities.
 
 A team must be in both: `jd config` refuses a namespace team missing from `oauth_allowed_teams`,
 and warns about an allowed team no namespace lists (its members sign in but cannot create workspaces).

@@ -157,13 +157,40 @@ class TestWorkspaceTemplatesValidation(unittest.TestCase):
         )
 
     def test_built_in_card_names_are_reserved(self) -> None:
-        for name in ("jupyterlab", "vscode"):
+        for name in ("jupyterlab", "jupyterlab-shared", "vscode"):
             with self.subTest(name=name):
                 result = self._plan(f'[{{name = "{name}"}}]')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(
-                    '"jupyterlab" and "vscode" are reserved for the built-in cards.', _diagnostic_text(result)
+                    '"jupyterlab", "jupyterlab-shared" and "vscode" are reserved for the built-in cards.',
+                    _diagnostic_text(result),
                 )
+
+    def test_both_access_values_are_accepted(self) -> None:
+        for access in ("private", "shared"):
+            with self.subTest(access=access):
+                result = self._plan(f'[{{name = "lab-team", access = "{access}"}}]')
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_unknown_access_is_refused(self) -> None:
+        result = self._plan('[{name = "lab-team", access = "public"}]')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            'Each workspace_templates access, when set, must be "private" or "shared".', _diagnostic_text(result)
+        )
+
+    def test_private_vscode_config_is_accepted(self) -> None:
+        result = self._plan('[{name = "vscode-team", app = "vscode", access = "private"}]')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_shared_vscode_config_is_refused(self) -> None:
+        result = self._plan('[{name = "vscode-team", app = "vscode", access = "shared"}]')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            'workspace_templates configs with app = "vscode" cannot set access = "shared": '
+            "VS Code workspaces are private only.",
+            _diagnostic_text(result),
+        )
 
 
 @_SKIP_WITHOUT_TERRAFORM
