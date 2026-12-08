@@ -11,10 +11,13 @@ from playwright.sync_api import Page, expect
 
 logger = logging.getLogger(__name__)
 
-# A flow can end on oauth2-proxy's error page, e.g. a 5xx on the callback right after an
-# instance replacement; the next attempt usually succeeds.
-AUTH_FLOW_ATTEMPTS = 3
-AUTH_FLOW_RETRY_DELAY_SECONDS = 10
+
+class OAuthProxyErrorPageError(RuntimeError):
+    """A login that should reach the app ended on oauth2-proxy's error page.
+
+    oauth2-proxy shows that page both for a 5xx on its callback and for a user the allowlist
+    denies, and a user would see it too, so it fails the test rather than being retried.
+    """
 
 
 class GitHubOAuth2ProxyApplication:
@@ -260,7 +263,21 @@ class GitHubOAuth2ProxyApplication:
         app_host = urlparse(self.jupyterlab_url).hostname or ""
         return (current.hostname or "") == app_host and current.path.startswith("/oauth2/")
 
-    def _try_auth_session(self) -> bool:
+    def _raise_if_on_error_page(self, expect_denied: bool) -> None:
+        """Fail a login meant to reach the app that ended on oauth2-proxy's error page.
+
+        Raises:
+            OAuthProxyErrorPageError: If expect_denied is unset and the page is on an `/oauth2/` route
+        """
+        if expect_denied or not self._is_on_oauth_proxy_route():
+            return
+        raise OAuthProxyErrorPageError(
+            f"Login ended on oauth2-proxy's error page instead of the app: {self.page.url}. "
+            "The page shows on a callback 5xx and on an allowlist denial; "
+            "pass expect_denied=True in a negative test."
+        )
+
+    def _try_auth_session(self, expect_denied: bool = False) -> bool:
         """Try authenticating with existing cookies (storage state).
 
         Navigates to JupyterLab URL and attempts to authenticate using saved cookies.
@@ -268,29 +285,20 @@ class GitHubOAuth2ProxyApplication:
         If all cookies are expired and the GitHub login page is reached, returns False
         with the page left on the GitHub login page for the caller to handle.
 
-        A flow that ends on oauth2-proxy's error page is retried from the start.
+        Args:
+            expect_denied: The allowlist excludes the user, so the flow ends on the error page
 
         Returns:
             True if authentication succeeded via cookies, False if login page reached.
 
         Raises:
-            RuntimeError: If every attempt ends on oauth2-proxy's error page
+            OAuthProxyErrorPageError: If the flow ends on oauth2-proxy's error page unexpectedly
         """
-        for attempt in range(1, AUTH_FLOW_ATTEMPTS + 1):
-            if not self._attempt_auth_session():
-                return False
-            if not self._is_on_oauth_proxy_route():
-                self.save_storage_state()
-                return True
-            logger.warning(
-                f"OAuth flow ended on an oauth2-proxy route instead of the app "
-                f"(attempt {attempt}/{AUTH_FLOW_ATTEMPTS}): {self.page.url}"
-            )
-            if attempt < AUTH_FLOW_ATTEMPTS:
-                time.sleep(AUTH_FLOW_RETRY_DELAY_SECONDS)
-        raise RuntimeError(
-            f"OAuth flow ended on oauth2-proxy's error page {AUTH_FLOW_ATTEMPTS} times, last at: {self.page.url}"
-        )
+        if not self._attempt_auth_session():
+            return False
+        self._raise_if_on_error_page(expect_denied)
+        self.save_storage_state()
+        return True
 
     def _attempt_auth_session(self) -> bool:
         """Run the cookie-based OAuth flow once.
@@ -346,7 +354,9 @@ class GitHubOAuth2ProxyApplication:
         # anywhere else we're back on the app domain.
         return urlparse(current_url).hostname != "github.com"
 
-    def login_with_2fa(self, email: str, password: str, totp_fn: Callable[[], str]) -> None:
+    def login_with_2fa(
+        self, email: str, password: str, totp_fn: Callable[[], str], expect_denied: bool = False
+    ) -> None:
         """Login using email, password, and TOTP code (for CI environments with 2FA).
 
         Tries cookies first via _try_auth_session(). If cookies are expired,
@@ -356,8 +366,9 @@ class GitHubOAuth2ProxyApplication:
             email: GitHub account email
             password: GitHub account password
             totp_fn: Callable that returns a fresh 6-digit TOTP code (called just-in-time)
+            expect_denied: The allowlist excludes the user, so the flow ends on the error page
         """
-        if self._try_auth_session():
+        if self._try_auth_session(expect_denied):
             logger.info("Authenticated via saved cookies (no 2FA needed)")
             return
 
@@ -406,12 +417,7 @@ class GitHubOAuth2ProxyApplication:
             with contextlib.suppress(Exception):
                 self.page.wait_for_url(lambda url: urlparse(url).hostname != "github.com", timeout=10000)
 
-        if self._is_on_oauth_proxy_route():
-            # GitHub's session is fresh now, so the cookie flow can redo the oauth2-proxy leg.
-            logger.warning(f"2FA login ended on an oauth2-proxy route, retrying via cookies: {self.page.url}")
-            if not self._try_auth_session():
-                raise RuntimeError(f"GitHub sent the browser back to its login page after 2FA: {self.page.url}")
-
+        self._raise_if_on_error_page(expect_denied)
         self.save_storage_state()
         logger.info("2FA login complete, storage state saved")
 
@@ -512,15 +518,19 @@ class GitHubOAuth2ProxyApplication:
         # If we see JupyterLab-specific elements, we're authenticated
         return bool(self.page.locator("#jp-top-panel, #jp-main-dock-panel, #jp-main-content-panel").first.is_visible())
 
-    def ensure_authenticated(self) -> None:
+    def ensure_authenticated(self, expect_denied: bool = False) -> None:
         """Ensure the user is authenticated, performing login if necessary.
 
         Always authenticates via login_with_2fa() using the bot credentials. Cookie
         reuse happens inside it (_try_auth_session), so 2FA only runs when cookies expire.
+
+        Args:
+            expect_denied: The allowlist excludes the user: leave the page on oauth2-proxy's
+                error page instead of failing the login
         """
         if not self._ci_email or not self._ci_password or not self._ci_totp_fn:
             raise RuntimeError("Authentication requires bot credentials. Run E2E with --ci-dir <ci-project>.")
-        self.login_with_2fa(self._ci_email, self._ci_password, self._ci_totp_fn)
+        self.login_with_2fa(self._ci_email, self._ci_password, self._ci_totp_fn, expect_denied)
 
     def save_storage_state(self) -> None:
         """Save the browser storage state (cookies, localStorage) to a file.
