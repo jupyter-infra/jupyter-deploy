@@ -369,7 +369,7 @@ variable "workspace_nodepools" {
 
 variable "workspace_templates" {
   description = <<-EOT
-    Named workspace template configurations. Keys: name, app, gpus, cpu, memory, idle_minutes, display_name, description.
+    Workspace template configurations. Keys: name, app, access, gpus, cpu, memory, idle_minutes, display_name, description.
 
     A workspace_nodepools entry adopts a config by listing its name in the
     entry's templates key; each (entry, config) pairing renders one
@@ -383,11 +383,16 @@ variable "workspace_templates" {
 
     Required keys per entry (all strings):
       name         - WorkspaceTemplate name (e.g. "jupyterlab-gpu-p"); unique,
-                     "jupyterlab" and "vscode" are reserved for the built-in cards
+                     "jupyterlab", "jupyterlab-shared" and "vscode" are reserved for
+                     the built-in cards
     Optional keys per entry (all strings):
       app          - application the card runs: "jupyterlab" (default) or "vscode",
                      which needs enable_default_vscode_app and has no idle shutdown yet,
                      so idle_minutes is refused with it
+      access       - who uses the card's workspaces, pinned on every workspace:
+                     "private" (default) - only the owner opens and manages them;
+                     "shared" - every member of the namespace opens and manages them
+                     (not offered with app = "vscode")
       gpus         - nvidia.com/gpu count the template pins (e.g. "1");
                      requires cpu and memory, and only accelerator pools may
                      offer the config
@@ -430,8 +435,8 @@ variable "workspace_templates" {
   }
 
   validation {
-    condition     = length(setintersection(toset([for t in var.workspace_templates : lookup(t, "name", "")]), toset(["jupyterlab", "vscode"]))) == 0
-    error_message = "\"jupyterlab\" and \"vscode\" are reserved for the built-in cards."
+    condition     = length(setintersection(toset([for t in var.workspace_templates : lookup(t, "name", "")]), toset(["jupyterlab", "jupyterlab-shared", "vscode"]))) == 0
+    error_message = "\"jupyterlab\", \"jupyterlab-shared\" and \"vscode\" are reserved for the built-in cards."
   }
 
   validation {
@@ -439,6 +444,22 @@ variable "workspace_templates" {
       for t in var.workspace_templates : contains(["jupyterlab", "vscode"], lookup(t, "app", "jupyterlab"))
     ])
     error_message = "Each workspace_templates app, when set, must be \"jupyterlab\" or \"vscode\"."
+  }
+
+  validation {
+    condition = alltrue([
+      for t in var.workspace_templates : contains(["private", "shared"], lookup(t, "access", "private"))
+    ])
+    error_message = "Each workspace_templates access, when set, must be \"private\" or \"shared\"."
+  }
+
+  validation {
+    # A shared VS Code workspace would let every namespace member in over SSH as one
+    # identity; not offered until that model is designed.
+    condition = alltrue([
+      for t in var.workspace_templates : lookup(t, "app", "jupyterlab") != "vscode" || lookup(t, "access", "private") == "private"
+    ])
+    error_message = "workspace_templates configs with app = \"vscode\" cannot set access = \"shared\": VS Code workspaces are private only."
   }
 
   validation {
@@ -491,9 +512,10 @@ variable "enable_default_gpu_pool" {
     Whether to provision the built-in default GPU workspace stack.
 
     When true, the template appends the built-in workspace-gpu entry to
-    workspace_nodepools and its jupyterlab-gpu config to workspace_templates,
-    and the vscode-gpu config as well when enable_default_vscode_app is on: one GPU
-    pool, the NVIDIA device plugin, and one GPU workspace card per application.
+    workspace_nodepools and its jupyterlab-gpu config to workspace_templates, the
+    jupyterlab-gpu-shared config when enable_shared_workspaces is on, and the
+    vscode-gpu config when enable_default_vscode_app is on: one GPU pool, the NVIDIA
+    device plugin, and one GPU workspace card per application.
     Combining the flag with your own accelerator entries is a plan-time
     error: configure GPU support either through this flag or through
     workspace_nodepools + workspace_templates, not both. Delete GPU
@@ -575,7 +597,9 @@ variable "workspace_namespaces" {
     Workspace namespaces with allow-listed GitHub teams. Keys: name, teams, templates, bedrock.
 
     Leave empty to use a single namespace: every workspace lives in "default",
-    and every team in oauth_allowed_teams may create workspaces there.
+    every team in oauth_allowed_teams may create workspaces there, and it offers
+    every card, the built-in shared ones included when enable_shared_workspaces
+    is on.
 
     Pass a list to isolate teams: each entry creates a namespace (or adopts the built-in
     "default"), and only its listed teams may create, manage and access workspaces in it.
@@ -597,17 +621,19 @@ variable "workspace_namespaces" {
                   (e.g. "my-org:ml,my-org:research"); each team must appear in
                   oauth_allowed_teams
     Optional keys per entry (all strings):
-      templates - comma-separated workspace_templates config names offered in this
-                  namespace, on top of the built-in cards ("jupyterlab", and "vscode"
-                  with enable_default_vscode_app); each config must be offered by a
-                  workspace_nodepools entry
+      templates - comma-separated cards offered in this namespace on top of the
+                  built-in "jupyterlab" card every namespace offers: workspace_templates
+                  config names, each offered by a workspace_nodepools entry, and the
+                  built-in "jupyterlab-shared" card (shared workspaces, with
+                  enable_shared_workspaces) and "vscode" card (with
+                  enable_default_vscode_app)
       bedrock   - "false" to withhold Bedrock credentials from this namespace's
                   workspaces when workspace_bedrock_enabled is true (default "true")
 
     Example:
       workspace_namespaces = [
         { name = "default", teams = "my-org:platform" },
-        { name = "team-ml", teams = "my-org:ml,my-org:research", templates = "jupyterlab-gpu" },
+        { name = "team-ml", teams = "my-org:ml,my-org:research", templates = "jupyterlab-shared,jupyterlab-gpu" },
         { name = "guests", teams = "my-org:guests", bedrock = "false" },
       ]
   EOT
@@ -934,42 +960,6 @@ variable "fluentbit_chart_version" {
   type        = string
 }
 
-variable "workspaces_default_access_type" {
-  description = <<-EOT
-    The default access type for new workspaces.
-
-    Controls who can access the workspace's URL:
-    - "OwnerOnly": only the workspace creator can access it
-    - "Public": any authenticated user can access it
-
-    Recommended: OwnerOnly
-  EOT
-  type        = string
-
-  validation {
-    condition     = contains(["OwnerOnly", "Public"], var.workspaces_default_access_type)
-    error_message = "workspaces_default_access_type must be 'OwnerOnly' or 'Public'."
-  }
-}
-
-variable "workspaces_default_ownership_type" {
-  description = <<-EOT
-    The default ownership type for new workspaces.
-
-    Controls who can manage (update, delete) the workspace:
-    - "OwnerOnly": only the workspace creator can manage it
-    - "Public": any authorized user can manage it
-
-    Recommended: OwnerOnly
-  EOT
-  type        = string
-
-  validation {
-    condition     = contains(["OwnerOnly", "Public"], var.workspaces_default_ownership_type)
-    error_message = "workspaces_default_ownership_type must be 'OwnerOnly' or 'Public'."
-  }
-}
-
 variable "workspaces_idle_shutdown_enabled" {
   description = <<-EOT
     Whether to enable automatic idle shutdown for workspaces.
@@ -1121,6 +1111,27 @@ variable "workspace_app_codex_version" {
     condition     = can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", var.workspace_app_codex_version))
     error_message = "workspace_app_codex_version must be an exact version (e.g. 0.163.0)."
   }
+}
+
+variable "enable_shared_workspaces" {
+  description = <<-EOT
+    Whether users may create shared workspaces, which every member of the namespace opens and manages.
+
+    When true, the template offers a "JupyterLab (shared)" card (jupyterlab-shared),
+    plus a "JupyterLab GPU (shared)" card (jupyterlab-gpu-shared) when
+    enable_default_gpu_pool is on, in the single default namespace when no
+    namespaces are declared, or in the namespaces whose workspace_namespaces entry
+    lists them in templates. Shared workspaces pin the Public access and ownership
+    types; every other built-in card is private.
+
+    When false, no card creates shared workspaces: the template refuses
+    workspace_templates configs with access = "shared" and workspace_namespaces
+    entries listing a built-in shared card. Delete the shared workspaces before
+    turning it off, since a template a live workspace uses cannot be removed.
+
+    Recommended: true
+  EOT
+  type        = bool
 }
 
 variable "enable_default_vscode_app" {

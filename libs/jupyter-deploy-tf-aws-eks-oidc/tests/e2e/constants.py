@@ -8,6 +8,10 @@ WORKSPACES_DIR = Path(__file__).parent / "workspaces"
 # Default WorkspaceTemplate this template ships (the fallback for workspaces that
 # do not name a template). Its idle-timeout floor gates test_workspace_idleshutdown.
 DEFAULT_WORKSPACE_TEMPLATE = "jupyterlab"
+# The built-in shared card, pinned Public: every other card pins OwnerOnly, so a Public
+# workspace names it in templateRef and a namespace mapping keeps offering it.
+SHARED_WORKSPACE_TEMPLATE = "jupyterlab-shared"
+SHARED_WORKSPACE_TEMPLATE_DISPLAY_NAME = "JupyterLab (shared)"
 
 # Synthetic user for impersonated workspaces (uses github: prefix to match Dex OIDC claims)
 IMPERSONATED_USER = "github:e2e-other-user"
@@ -31,6 +35,7 @@ GPU_POOL_FLAG = "enable_default_gpu_pool"
 GPU_NODEPOOL = "workspace-gpu"
 GPU_WORKSPACE = "e2e-gpu-workspace"
 GPU_TEMPLATE_NAME = "jupyterlab-gpu"
+GPU_SHARED_TEMPLATE_NAME = "jupyterlab-gpu-shared"
 # Display name of the default GPU WorkspaceTemplate the flag synthesizes
 # (engine/platform_karpenter.tf), rendered as a card on the create page.
 GPU_TEMPLATE_DISPLAY_NAME = "JupyterLab GPU"

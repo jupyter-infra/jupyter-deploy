@@ -21,6 +21,7 @@ from .constants import (
     DEFAULT_WORKSPACE_TEMPLATE,
     GPU_NODEPOOL,
     GPU_POOL_FLAG,
+    GPU_SHARED_TEMPLATE_NAME,
     GPU_TEMPLATE_NAME,
     IMPERSONATED_USER,
     NS_A,
@@ -32,6 +33,7 @@ from .constants import (
     NS_SMALL_TEMPLATE_CONFIG,
     REMOTE_ACCESS_FLAG,
     SEEDED_WORKSPACES,
+    SHARED_WORKSPACE_TEMPLATE,
     VSCODE_GPU_TEMPLATE_NAME,
     VSCODE_TEMPLATE_NAME,
     WORKSPACE_NAMESPACE,
@@ -276,12 +278,12 @@ def namespace_base_values(e2e_deployment: EndToEndDeployment, restored_namespace
     pools = e2e_deployment.get_list_of_maps_variable_value("workspace_nodepools")
 
     # default keeps every card the pools offer, including the GPU cards the flags inject.
-    offered = [t for p in pools for t in p.get("templates", "").split(",") if t]
+    offered = [SHARED_WORKSPACE_TEMPLATE, *[t for p in pools for t in p.get("templates", "").split(",") if t]]
     vscode_on = e2e_deployment.get_bool_variable_value(REMOTE_ACCESS_FLAG)
     if vscode_on:
         offered.append(VSCODE_TEMPLATE_NAME)
     if e2e_deployment.get_bool_variable_value(GPU_POOL_FLAG):
-        offered.append(GPU_TEMPLATE_NAME)
+        offered += [GPU_TEMPLATE_NAME, GPU_SHARED_TEMPLATE_NAME]
         if vscode_on:
             offered.append(VSCODE_GPU_TEMPLATE_NAME)
 

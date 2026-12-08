@@ -21,8 +21,6 @@ enable_component_logging     = true
 component_log_retention_days = 7
 fluentbit_chart_version      = "0.2.0"
 
-workspaces_default_access_type           = "OwnerOnly"
-workspaces_default_ownership_type        = "OwnerOnly"
 workspaces_idle_shutdown_enabled         = true
 workspaces_idle_shutdown_timeout_default = 60
 workspaces_idle_shutdown_timeout_min     = 15
@@ -33,6 +31,7 @@ workspace_app_jupyterlab_image_name      = "jupyterlab-v0.4.4"
 workspace_app_jupyterlab_image_build     = "v1"
 workspace_app_claude_code_version        = "2.1.312"
 workspace_app_codex_version              = "0.166.0"
+enable_shared_workspaces                 = true
 enable_default_vscode_app                = false
 workspace_app_vscode_image_name          = "vscode-v0.4.4"
 workspace_app_vscode_image_build         = "v1"

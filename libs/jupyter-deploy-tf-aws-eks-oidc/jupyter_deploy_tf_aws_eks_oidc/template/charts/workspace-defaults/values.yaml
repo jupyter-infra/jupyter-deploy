@@ -15,7 +15,9 @@ accessStrategy:
 #   name/isDefault/displayName/description/imageUri/appType - identity + card copy
 #   accessStrategy                                           - optional strategy name
 #     replacing accessStrategy.name (e.g. the WebSocket strategy of VS Code workspaces)
-#   accessType/ownershipType/storageClassName               - workspace defaults
+#   accessType/ownershipType                                 - sharing types the card
+#     pins on its workspaces (OwnerOnly for private cards, Public for shared ones)
+#   storageClassName                                         - workspace default
 #   defaultResources/resourceBounds                          - per-resource-key
 #     requests/limits and min/max (extended keys like nvidia.com/gpu included)
 #   nodeSelector/tolerations                                 - placement; must match
