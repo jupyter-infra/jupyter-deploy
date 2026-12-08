@@ -59,7 +59,8 @@ and download a `kubectl` setup script — see [Web UI](web-ui.md).
 
 The card a user picks decides who uses the workspace. A workspace from the **JupyterLab** card,
 like the other built-in cards, is private: only its owner opens and manages it. A workspace from the
-**JupyterLab (shared)** card is shared: every member of the namespace opens and manages it.
+**JupyterLab (shared)** card, which deployers can turn off with `enable_shared_workspaces`, is shared:
+every member of the namespace opens and manages it.
 Deployers add shared cards of their own with `access: shared` on a `workspace_templates` entry.
 
 With `enable_default_vscode_app` set to `true`, users also open workspaces in **VS Code**, **Cursor** or

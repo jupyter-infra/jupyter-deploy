@@ -76,7 +76,7 @@ You control node pools through admin variables:
 | `routing_max_cpu` / `routing_max_memory` | `32` / `128Gi` | Ceiling on total routing-pool capacity. |
 | `workspace_nodepools` | one `workspace-cpu` pool | List of workspace pools, each with its own instance families and CPU/memory ceilings. |
 | `workspace_templates` | `[]` | Named workspace template configs; a pool entry offers them as cards through its `templates` key. |
-| `enable_default_gpu_pool` | `false` | Appends the built-in `workspace-gpu` entry and its `jupyterlab-gpu` and `jupyterlab-gpu-shared` template configs; the pool, the NVIDIA device plugin, and the GPU cards all derive from them. |
+| `enable_default_gpu_pool` | `false` | Appends the built-in `workspace-gpu` entry and its `jupyterlab-gpu` template config (and `jupyterlab-gpu-shared` with `enable_shared_workspaces`); the pool, the NVIDIA device plugin, and the GPU cards all derive from them. |
 | `node_expire_after` | `504h` | Maximum node lifetime before Karpenter recycles it. |
 
 Add a CPU workspace pool by appending an entry to `workspace_nodepools`: no new
