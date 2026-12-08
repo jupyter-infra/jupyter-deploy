@@ -287,6 +287,16 @@ def test_vscode_card_listed_without_remote_access_is_refused(
     assert f'built-in "vscode" card, which needs enable_default_vscode_app = true: {NS_B}' in error, error
 
 
+@pytest.mark.order(ORDER_NAMESPACES + 9)
+@skip_if_testvars_not_set(NS_REQUIRED_VARS)
+def test_shared_card_listed_without_the_flag_is_refused(
+    e2e_deployment: EndToEndDeployment, mapped: dict[str, Any]
+) -> None:
+    """`jd config` refuses a namespace entry listing the shared card while enable_shared_workspaces is off."""
+    error = e2e_deployment.config_refused_with_override("enable_shared_workspaces", False)
+    assert "built-in shared card" in error and "needs enable_shared_workspaces = true: default" in error, error
+
+
 @pytest.mark.order(ORDER_NAMESPACES + 10)
 @skip_if_testvars_not_set(NS_REQUIRED_VARS)
 def test_coding_agents_answer_only_in_bedrock_enabled_namespaces(
