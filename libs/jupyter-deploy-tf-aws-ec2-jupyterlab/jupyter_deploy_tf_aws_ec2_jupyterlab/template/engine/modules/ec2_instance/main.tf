@@ -141,4 +141,9 @@ resource "aws_instance" "ec2_jupyter_server" {
       }
     )
   }
+
+  # a stopped instance has no public IP: the provider reads false and plans a replacement
+  lifecycle {
+    ignore_changes = [associate_public_ip_address]
+  }
 }
