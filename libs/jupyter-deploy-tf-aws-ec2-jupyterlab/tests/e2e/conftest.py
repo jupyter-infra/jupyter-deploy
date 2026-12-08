@@ -12,7 +12,6 @@ are the instance types / retention value the mutating pass switches between.
 
 import contextlib
 import os
-import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -21,6 +20,7 @@ import pytest
 from pytest_jupyter_deploy.auth_sidecars.aws_auth_sidecar import caller_principal as parse_caller_principal
 from pytest_jupyter_deploy.cli import JDCli
 from pytest_jupyter_deploy.deployment import EndToEndDeployment
+from pytest_jupyter_deploy.failure_artifacts import save_failure_artifacts
 from pytest_jupyter_deploy.undeployed_project import undeployed_project
 
 
@@ -36,51 +36,20 @@ def pytest_collection_modifyitems(items: list) -> None:
 
 @pytest.hookimpl(tryfirst=True, hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo) -> Any:
-    """Save page HTML content on browser-test failures for debugging.
+    """Save the page and the server's service logs when a browser test fails.
 
-    Mirrors the base template's hook but keys on the ``client_proxy_app`` fixture, since this
-    template reaches JupyterLab through the local proxy rather than GitHub OAuth.
+    Keys on the ``client_proxy_app`` fixture: this template reaches JupyterLab through the local
+    proxy rather than GitHub OAuth.
     """
     outcome = yield
     report = outcome.get_result()
-
     if report.when != "call" or not report.failed:
         return
 
-    page = None
-    if "client_proxy_app" in item.fixturenames:  # type: ignore[attr-defined]
-        client_proxy_app = item.funcargs.get("client_proxy_app")  # type: ignore[attr-defined]
-        if client_proxy_app is not None and hasattr(client_proxy_app, "page"):
-            page = client_proxy_app.page
-
-    if page is None:
-        return
-
-    try:
-        # Match pytest-playwright's screenshot directory naming convention.
-        browser_name = page.context.browser.browser_type.name if page.context.browser else "unknown"
-        test_name = item.nodeid.replace("/", "-").replace(".py::", "-py-").replace("_", "-")
-        test_name = re.sub(r"\[.*?\]", "", test_name)
-
-        test_dir = Path("test-results") / f"{test_name}-{browser_name}"
-        test_dir.mkdir(parents=True, exist_ok=True)
-
-        (test_dir / "test-failed.html").write_text(page.content(), encoding="utf-8")
-        (test_dir / "test-failed-metadata.txt").write_text(
-            f"URL: {page.url}\nTitle: {page.title()}\n", encoding="utf-8"
-        )
-
-        console_messages = page.console_messages()
-        console_text = (
-            "\n".join(f"[{msg.type}] {msg.text}" for msg in console_messages)
-            if console_messages
-            else "No console messages captured.\n"
-        )
-        (test_dir / "test-failed-console.txt").write_text(console_text, encoding="utf-8")
-
-        print(f"\n📄 Saved page artifacts to: {test_dir}/")
-    except Exception as e:
-        print(f"\n⚠️  Could not save page artifacts: {e}")
+    app = getattr(item, "funcargs", {}).get("client_proxy_app")
+    page = getattr(app, "page", None)
+    if page is not None:
+        save_failure_artifacts(item, page)
 
 
 # --------------------------------------------------------------------------- mutating-pass config
