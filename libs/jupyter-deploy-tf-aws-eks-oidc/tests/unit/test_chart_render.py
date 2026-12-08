@@ -291,6 +291,18 @@ class TestWorkspaceDefaultsTemplatePolicies(unittest.TestCase):
                     self.assertEqual(doc["spec"]["podSecurityContextOverrides"], {"allow": False})
                     self.assertEqual(doc["spec"]["containerSecurityContextOverrides"], {"allow": False})
 
+    def test_every_template_runs_its_container_as_an_unprivileged_user(self) -> None:
+        for values_file in self.FIXTURES:
+            for doc in _workspace_template_docs(
+                _helm_template("charts/workspace-defaults", "workspace-defaults", values_file)
+            ):
+                with self.subTest(values_file=values_file, template=doc["metadata"]["name"]):
+                    context = doc["spec"]["defaultContainerSecurityContext"]
+                    self.assertIs(context["runAsNonRoot"], True)
+                    self.assertNotEqual(context["runAsUser"], 0)
+                    self.assertIs(context["allowPrivilegeEscalation"], False)
+                    self.assertEqual(context["capabilities"], {"drop": ["ALL"]})
+
 
 @_SKIP_WITHOUT_HELM
 class TestWorkspaceDefaultsSharedCardRender(unittest.TestCase):

@@ -91,6 +91,16 @@ spec:
     failureThreshold: 30
   defaultPodSecurityContext:
     fsGroup: 1000
+  # The workspace container runs as jovyan (uid 1000), whatever user its image declares.
+  # runAsNonRoot needs the numeric runAsUser: the images name their user. Pod-level
+  # settings would also bind the VS Code ws-proxy sidecar.
+  defaultContainerSecurityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    runAsNonRoot: true
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
   podSecurityContextOverrides:
     allow: false
   containerSecurityContextOverrides:
