@@ -61,7 +61,7 @@ def test_admit_user_negative(
     assert usernames == [safe_user], f"Expected [{safe_user}], got {usernames}"
 
     # Verify logged user gets unauthorized page
-    github_oauth_app.ensure_authenticated()
+    github_oauth_app.ensure_authenticated(expect_denied=True)
     verify_access_forbidden(github_oauth_app)
 
 
@@ -121,7 +121,7 @@ def test_remove_user(
     assert usernames == [safe_user], f"Expected only [{safe_user}], got {usernames}"
 
     # Verify logged user gets unauthorized page
-    github_oauth_app.ensure_authenticated()
+    github_oauth_app.ensure_authenticated(expect_denied=True)
     verify_access_forbidden(github_oauth_app)
 
 
@@ -170,7 +170,7 @@ def test_add_and_remove_multiple_users(
     assert usernames == [], f"Expected empty list, got {usernames}"
 
     # Verify logged user gets unauthorized page
-    github_oauth_app.ensure_authenticated()
+    github_oauth_app.ensure_authenticated(expect_denied=True)
     verify_access_forbidden(github_oauth_app)
 
 
