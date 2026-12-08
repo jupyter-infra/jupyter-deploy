@@ -11,6 +11,11 @@ from playwright.sync_api import Page, expect
 
 logger = logging.getLogger(__name__)
 
+# A flow can end on oauth2-proxy's error page, e.g. a 5xx on the callback right after an
+# instance replacement; the next attempt usually succeeds.
+AUTH_FLOW_ATTEMPTS = 3
+AUTH_FLOW_RETRY_DELAY_SECONDS = 10
+
 
 class GitHubOAuth2ProxyApplication:
     """Helper class for authenticating through GitHub OAuth2 Proxy."""
@@ -243,6 +248,18 @@ class GitHubOAuth2ProxyApplication:
         else:
             self._handle_oauth_standard_authorize_page()
 
+    def _is_on_oauth_proxy_route(self) -> bool:
+        """Whether the page sits on an oauth2-proxy route (`/oauth2/...`) of the app host.
+
+        A successful flow redirects from `/oauth2/callback` to the app, so a page that stays
+        on such a route shows oauth2-proxy's error page instead of the app.
+        """
+        with contextlib.suppress(Exception):
+            self.page.wait_for_load_state("load", timeout=10000)
+        current = urlparse(self.page.url)
+        app_host = urlparse(self.jupyterlab_url).hostname or ""
+        return (current.hostname or "") == app_host and current.path.startswith("/oauth2/")
+
     def _try_auth_session(self) -> bool:
         """Try authenticating with existing cookies (storage state).
 
@@ -251,8 +268,36 @@ class GitHubOAuth2ProxyApplication:
         If all cookies are expired and the GitHub login page is reached, returns False
         with the page left on the GitHub login page for the caller to handle.
 
+        A flow that ends on oauth2-proxy's error page is retried from the start.
+
         Returns:
             True if authentication succeeded via cookies, False if login page reached.
+
+        Raises:
+            RuntimeError: If every attempt ends on oauth2-proxy's error page
+        """
+        for attempt in range(1, AUTH_FLOW_ATTEMPTS + 1):
+            if not self._attempt_auth_session():
+                return False
+            if not self._is_on_oauth_proxy_route():
+                self.save_storage_state()
+                return True
+            logger.warning(
+                f"OAuth flow ended on an oauth2-proxy route instead of the app "
+                f"(attempt {attempt}/{AUTH_FLOW_ATTEMPTS}): {self.page.url}"
+            )
+            if attempt < AUTH_FLOW_ATTEMPTS:
+                time.sleep(AUTH_FLOW_RETRY_DELAY_SECONDS)
+        raise RuntimeError(
+            f"OAuth flow ended on oauth2-proxy's error page {AUTH_FLOW_ATTEMPTS} times, last at: {self.page.url}"
+        )
+
+    def _attempt_auth_session(self) -> bool:
+        """Run the cookie-based OAuth flow once.
+
+        Returns:
+            False if the GitHub login page was reached, True once the flow left GitHub.
+            True does not mean the app loaded: the page may be oauth2-proxy's error page.
         """
         # Navigate to the JupyterLab URL
         # Storage state should be loaded by browser context at this point
@@ -267,7 +312,6 @@ class GitHubOAuth2ProxyApplication:
 
         if not sign_in_visible:
             # OAuth2 Proxy session is valid — already authenticated
-            self.save_storage_state()
             return True
 
         # OAuth2 Proxy session expired, but GitHub cookies might still be valid
@@ -295,18 +339,12 @@ class GitHubOAuth2ProxyApplication:
                 # Still on authorize page - handle both normal and reauthorization flows
                 self._handle_oauth_authorize_page()
 
-            # Successfully authenticated via cookies
-            self.save_storage_state()
+            # Left GitHub via cookies
             return True
 
-        # Check if we ended up on the GitHub login page (cookies expired)
-        if urlparse(current_url).hostname == "github.com":
-            # Page is on GitHub login — caller must handle credentials
-            return False
-
-        # We're back on the app domain — authentication succeeded
-        self.save_storage_state()
-        return True
+        # On GitHub's login page the cookies expired, and the caller must handle credentials;
+        # anywhere else we're back on the app domain.
+        return urlparse(current_url).hostname != "github.com"
 
     def login_with_2fa(self, email: str, password: str, totp_fn: Callable[[], str]) -> None:
         """Login using email, password, and TOTP code (for CI environments with 2FA).
@@ -367,6 +405,12 @@ class GitHubOAuth2ProxyApplication:
             # Wait a bit for any redirects to complete
             with contextlib.suppress(Exception):
                 self.page.wait_for_url(lambda url: urlparse(url).hostname != "github.com", timeout=10000)
+
+        if self._is_on_oauth_proxy_route():
+            # GitHub's session is fresh now, so the cookie flow can redo the oauth2-proxy leg.
+            logger.warning(f"2FA login ended on an oauth2-proxy route, retrying via cookies: {self.page.url}")
+            if not self._try_auth_session():
+                raise RuntimeError(f"GitHub sent the browser back to its login page after 2FA: {self.page.url}")
 
         self.save_storage_state()
         logger.info("2FA login complete, storage state saved")
