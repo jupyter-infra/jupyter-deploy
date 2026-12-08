@@ -260,10 +260,12 @@ locals {
     display_name = "JupyterLab GPU (shared)"
     description  = "Shared JupyterLab workspace with one NVIDIA GPU that every member of the namespace can open, with persistent EBS storage"
   })
-  # The configs the flag injects: JupyterLab private and shared, and VS Code with
-  # remote access on (workspace_remote_access.tf).
+  # The configs the flag injects: JupyterLab, its shared counterpart with
+  # enable_shared_workspaces, and VS Code with remote access on
+  # (workspace_remote_access.tf).
   gpu_templates_builtin = concat(
-    [local.gpu_template_builtin, local.gpu_shared_template_builtin],
+    [local.gpu_template_builtin],
+    var.enable_shared_workspaces ? [local.gpu_shared_template_builtin] : [],
     var.enable_default_vscode_app ? [local.vscode_gpu_template_builtin] : [],
   )
 

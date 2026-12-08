@@ -512,10 +512,10 @@ variable "enable_default_gpu_pool" {
     Whether to provision the built-in default GPU workspace stack.
 
     When true, the template appends the built-in workspace-gpu entry to
-    workspace_nodepools and its jupyterlab-gpu and jupyterlab-gpu-shared configs to
-    workspace_templates, and the vscode-gpu config as well when
-    enable_default_vscode_app is on: one GPU pool, the NVIDIA device plugin, and the
-    GPU workspace cards (private, plus a shared JupyterLab one).
+    workspace_nodepools and its jupyterlab-gpu config to workspace_templates, the
+    jupyterlab-gpu-shared config when enable_shared_workspaces is on, and the
+    vscode-gpu config when enable_default_vscode_app is on: one GPU pool, the NVIDIA
+    device plugin, and one GPU workspace card per application.
     Combining the flag with your own accelerator entries is a plan-time
     error: configure GPU support either through this flag or through
     workspace_nodepools + workspace_templates, not both. Delete GPU
@@ -598,7 +598,8 @@ variable "workspace_namespaces" {
 
     Leave empty to use a single namespace: every workspace lives in "default",
     every team in oauth_allowed_teams may create workspaces there, and it offers
-    every card, the built-in "jupyterlab-shared" one included.
+    every card, the built-in shared ones included when enable_shared_workspaces
+    is on.
 
     Pass a list to isolate teams: each entry creates a namespace (or adopts the built-in
     "default"), and only its listed teams may create, manage and access workspaces in it.
@@ -623,8 +624,9 @@ variable "workspace_namespaces" {
       templates - comma-separated cards offered in this namespace on top of the
                   built-in "jupyterlab" card every namespace offers: workspace_templates
                   config names, each offered by a workspace_nodepools entry, and the
-                  built-in "jupyterlab-shared" card (shared workspaces) and "vscode"
-                  card (with enable_default_vscode_app)
+                  built-in "jupyterlab-shared" card (shared workspaces, with
+                  enable_shared_workspaces) and "vscode" card (with
+                  enable_default_vscode_app)
       bedrock   - "false" to withhold Bedrock credentials from this namespace's
                   workspaces when workspace_bedrock_enabled is true (default "true")
 
@@ -1109,6 +1111,27 @@ variable "workspace_app_codex_version" {
     condition     = can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", var.workspace_app_codex_version))
     error_message = "workspace_app_codex_version must be an exact version (e.g. 0.163.0)."
   }
+}
+
+variable "enable_shared_workspaces" {
+  description = <<-EOT
+    Whether users may create shared workspaces, which every member of the namespace opens and manages.
+
+    When true, the template offers a "JupyterLab (shared)" card (jupyterlab-shared),
+    plus a "JupyterLab GPU (shared)" card (jupyterlab-gpu-shared) when
+    enable_default_gpu_pool is on, in the single default namespace when no
+    namespaces are declared, or in the namespaces whose workspace_namespaces entry
+    lists them in templates. Shared workspaces pin the Public access and ownership
+    types; every other built-in card is private.
+
+    When false, no card creates shared workspaces: the template refuses
+    workspace_templates configs with access = "shared" and workspace_namespaces
+    entries listing a built-in shared card. Delete the shared workspaces before
+    turning it off, since a template a live workspace uses cannot be removed.
+
+    Recommended: true
+  EOT
+  type        = bool
 }
 
 variable "enable_default_vscode_app" {

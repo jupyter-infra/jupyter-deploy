@@ -55,9 +55,10 @@ locals {
   } : { default = var.oauth_allowed_teams }
 
   # namespace => names its entry lists in templates: workspace_templates configs,
-  # plus the built-in jupyterlab-shared and vscode cards, offered only where listed.
-  # jupyterlab is offered everywhere. With workspace_namespaces empty, "default"
-  # offers every config a pool references and both built-in cards.
+  # plus the built-in jupyterlab-shared and vscode cards, offered only where listed
+  # and with their flag. jupyterlab is offered everywhere. With workspace_namespaces
+  # empty, "default" offers every config a pool references and both built-in cards
+  # their flags turn on.
   workspace_ns_templates_listed = {
     for ns, es in local.workspace_ns_entries : ns => [
       for raw in split(",", lookup(es[0], "templates", "")) : trimspace(raw) if trimspace(raw) != ""
@@ -72,6 +73,12 @@ locals {
   # Namespaces listing the built-in vscode card, which exists only with the flag.
   workspace_ns_vscode_requests = [
     for ns, listed in local.workspace_ns_templates_listed : ns if contains(listed, "vscode")
+  ]
+
+  # Namespaces listing a built-in shared card, which exists only with enable_shared_workspaces.
+  workspace_ns_shared_requests = [
+    for ns, listed in local.workspace_ns_templates_listed : ns
+    if length(setintersection(toset(listed), toset([local.workspace_shared_card_name, local.gpu_shared_template_builtin.name]))) > 0
   ]
 
   workspace_ns_teams_unlisted = distinct([
@@ -387,6 +394,10 @@ locals {
     )
   }
 
+  workspace_template_shared_configs = [
+    for t in var.workspace_templates : t["name"] if lookup(t, "access", "private") == "shared"
+  ]
+
   workspace_template_vscode_configs = [
     for t in local.workspace_templates_effective : t["name"] if lookup(t, "app", local.workspace_default_app) == "vscode"
   ]
@@ -401,7 +412,7 @@ locals {
       # needs, exactly one per namespace, for workspaces created without a
       # templateRef. The jupyterlab-shared and vscode cards are opt-in per namespace entry.
       [merge(local.workspace_base_cards.jupyterlab, { namespace = ns })],
-      !local.workspace_multi_ns || contains(lookup(local.workspace_ns_templates_listed, ns, []), local.workspace_shared_card_name)
+      var.enable_shared_workspaces && (!local.workspace_multi_ns || contains(lookup(local.workspace_ns_templates_listed, ns, []), local.workspace_shared_card_name))
       ? [merge(local.workspace_shared_card, { namespace = ns })] : [],
       var.enable_default_vscode_app && (!local.workspace_multi_ns || contains(lookup(local.workspace_ns_templates_listed, ns, []), "vscode"))
       ? [merge(local.workspace_base_cards.vscode, { namespace = ns })] : [],
@@ -584,8 +595,11 @@ locals {
 # enforces when a workspace is created or updated, not on the ones already running.
 # A workspace whose types differ from its template's pin (e.g. a Public workspace
 # created from the jupyterlab card before the pin) keeps running, but the operator
-# refuses to start it again. Advisory: the plan applies either way.
+# refuses to start it again. Advisory: the plan applies either way. A deployment
+# holds hundreds of workspaces, so the warning counts them and names a few.
 locals {
+  workspace_sharing_examples = 3
+
   # "<ns>/<template>" => "<accessType>/<ownershipType>" the rendered card pins.
   workspace_template_sharing_pins = {
     for t in local.workspace_templates_placed : "${t.namespace}/${t.name}" => "${t.accessType}/${t.ownershipType}"
@@ -602,15 +616,21 @@ locals {
 
   workspace_sharing_mismatched = [
     for w in local.workspace_sharing_live :
-    format("%s is %s, its template %s pins %s", w.workspace, w.types, w.template, local.workspace_template_sharing_pins[w.template])
+    format("%s is %s on %s, which pins %s", w.workspace, w.types, w.template, local.workspace_template_sharing_pins[w.template])
     if lookup(local.workspace_template_sharing_pins, w.template, w.types) != w.types
   ]
+  workspace_sharing_mismatched_more = length(local.workspace_sharing_mismatched) - min(length(local.workspace_sharing_mismatched), local.workspace_sharing_examples)
 }
 
 check "workspace_sharing_types_pinned" {
   assert {
-    condition     = length(local.workspace_sharing_mismatched) == 0
-    error_message = "these workspaces keep running, but the operator refuses to start them again, as their access or ownership type differs from the one their template pins: ${join("; ", local.workspace_sharing_mismatched)}. Move each one to a card that pins its types, e.g. a Public workspace to jupyterlab-shared: kubectl patch workspace <name> -n <namespace> --type merge -p '{\"spec\":{\"templateRef\":{\"name\":\"jupyterlab-shared\"}}}'."
+    condition = length(local.workspace_sharing_mismatched) == 0
+    error_message = format(
+      "%d workspaces keep running, but the operator refuses to start them again: their access or ownership type differs from the one their card pins, e.g. %s%s. List them with: kubectl get workspaces -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,TEMPLATE:.spec.templateRef.name,ACCESS:.spec.accessType,OWNERSHIP:.spec.ownershipType. As a cluster admin, make a workspace on a private card private: kubectl patch workspace <name> -n <namespace> --type merge -p '{\"spec\":{\"accessType\":\"OwnerOnly\",\"ownershipType\":\"OwnerOnly\"}}'; or keep it shared, with enable_shared_workspaces on: kubectl patch workspace <name> -n <namespace> --type merge -p '{\"spec\":{\"templateRef\":{\"name\":\"jupyterlab-shared\"},\"accessType\":\"Public\",\"ownershipType\":\"Public\"}}'.",
+      length(local.workspace_sharing_mismatched),
+      join("; ", slice(local.workspace_sharing_mismatched, 0, min(length(local.workspace_sharing_mismatched), local.workspace_sharing_examples))),
+      local.workspace_sharing_mismatched_more > 0 ? " (and ${local.workspace_sharing_mismatched_more} more)" : "",
+    )
   }
 }
 
@@ -674,7 +694,15 @@ resource "helm_release" "workspace_defaults" {
     }
     precondition {
       condition     = length(local.workspace_ns_template_dangling) == 0
-      error_message = "workspace_namespaces templates must name a built-in card (\"jupyterlab\", \"jupyterlab-shared\", or \"vscode\" with enable_default_vscode_app) or a workspace_templates config offered by a workspace_nodepools entry: ${join(", ", local.workspace_ns_template_dangling)}."
+      error_message = "workspace_namespaces templates must name a built-in card (\"jupyterlab\", \"jupyterlab-shared\" with enable_shared_workspaces, or \"vscode\" with enable_default_vscode_app) or a workspace_templates config offered by a workspace_nodepools entry: ${join(", ", local.workspace_ns_template_dangling)}."
+    }
+    precondition {
+      condition     = var.enable_shared_workspaces || length(local.workspace_template_shared_configs) == 0
+      error_message = "workspace_templates configs with access = \"shared\" need enable_shared_workspaces = true: ${join(", ", local.workspace_template_shared_configs)}."
+    }
+    precondition {
+      condition     = var.enable_shared_workspaces || length(local.workspace_ns_shared_requests) == 0
+      error_message = "workspace_namespaces entries list a built-in shared card (\"jupyterlab-shared\" or \"jupyterlab-gpu-shared\"), which needs enable_shared_workspaces = true: ${join(", ", local.workspace_ns_shared_requests)}."
     }
     precondition {
       condition     = var.enable_default_vscode_app || length(local.workspace_ns_vscode_requests) == 0
@@ -686,7 +714,7 @@ resource "helm_release" "workspace_defaults" {
     }
     precondition {
       condition     = length(distinct([for t in local.workspace_templates_effective : t["name"]])) == length(local.workspace_templates_effective)
-      error_message = "workspace_templates names must be unique, including the configs enable_default_gpu_pool injects (\"jupyterlab-gpu\", \"jupyterlab-gpu-shared\", and \"vscode-gpu\" with enable_default_vscode_app)."
+      error_message = "workspace_templates names must be unique, including the configs enable_default_gpu_pool injects (\"jupyterlab-gpu\", \"jupyterlab-gpu-shared\" with enable_shared_workspaces, and \"vscode-gpu\" with enable_default_vscode_app)."
     }
     precondition {
       # The WebSocket access strategy a VS Code card references exists only with the flag.
