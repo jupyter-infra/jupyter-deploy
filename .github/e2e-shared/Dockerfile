@@ -53,7 +53,8 @@ USER testuser
 RUN cd /workspace && uv sync --all-packages
 
 # --- Playwright layer (cached when playwright version unchanged) ---
-RUN cd /workspace && uv run playwright install firefox && \
+# Each `playwright install` retries 3 times: the browser download is a network fetch.
+RUN cd /workspace && { for i in 1 2 3; do uv run playwright install firefox && break; [ "$i" = 3 ] && exit 1; sleep 15; done; } && \
     mkdir -p ~/.local/bin && \
     ln -sf ~/.cache/ms-playwright/firefox-*/firefox/firefox ~/.local/bin/firefox
 
@@ -90,13 +91,13 @@ RUN if [ "$INSTALL_MODE" = "pypi" ]; then \
         # Drop the now-unused pyproject templates so the image ships no stale copies.
         rm -rf .github/e2e-base .github/e2e-eks-oidc && \
         uv sync && \
-        .venv/bin/playwright install firefox && \
+        { for i in 1 2 3; do .venv/bin/playwright install firefox && break; [ "$i" = 3 ] && exit 1; sleep 15; done; } && \
         ln -sf ~/.cache/ms-playwright/firefox-*/firefox/firefox ~/.local/bin/firefox; \
     else \
         cd /workspace && \
         rm -rf .github/e2e-base .github/e2e-eks-oidc && \
         uv sync --all-packages && \
-        uv run playwright install firefox && \
+        { for i in 1 2 3; do uv run playwright install firefox && break; [ "$i" = 3 ] && exit 1; sleep 15; done; } && \
         ln -sf ~/.cache/ms-playwright/firefox-*/firefox/firefox ~/.local/bin/firefox; \
     fi
 

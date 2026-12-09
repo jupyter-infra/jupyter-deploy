@@ -67,7 +67,7 @@ def test_org_based_admit_negative(
     assert org_value == safe_org, f"Expected {safe_org}, got {org_value}"
 
     # Verify logged user gets unauthorized page
-    github_oauth_app.ensure_authenticated()
+    github_oauth_app.ensure_authenticated(expect_denied=True)
     verify_access_forbidden(github_oauth_app)
 
 
@@ -139,7 +139,7 @@ def test_team_based_admit_negative(
     assert teams_value == [safe_team], f"Expected [{safe_team}], got {teams_value}"
 
     # Verify logged user gets unauthorized page
-    github_oauth_app.ensure_authenticated()
+    github_oauth_app.ensure_authenticated(expect_denied=True)
     verify_access_forbidden(github_oauth_app)
 
 
@@ -175,7 +175,7 @@ def test_diff_org_team_admit_negative(
     assert teams_value == [logged_team], f"Expected [{logged_team}], got {teams_value}"
 
     # Verify logged user gets unauthorized page
-    github_oauth_app.ensure_authenticated()
+    github_oauth_app.ensure_authenticated(expect_denied=True)
     verify_access_forbidden(github_oauth_app)
 
 
@@ -271,7 +271,7 @@ def test_unset_org_admit_negative(
     assert output in ["null", '""', ""], f"Expected variable oauth_allowed_org to be null/empty, got: {output}"
 
     # Verify logged user gets unauthorized page (no longer admitted via org membership)
-    github_oauth_app.ensure_authenticated()
+    github_oauth_app.ensure_authenticated(expect_denied=True)
     verify_access_forbidden(github_oauth_app)
 
 
@@ -346,7 +346,7 @@ def test_add_team_when_there_was_none_restricts_access(
     assert teams_value == [safe_team], f"Expected [{safe_team}], got {teams_value}"
 
     # Verify logged user gets unauthorized page (org membership not sufficient)
-    github_oauth_app.ensure_authenticated()
+    github_oauth_app.ensure_authenticated(expect_denied=True)
     verify_access_forbidden(github_oauth_app)
 
 

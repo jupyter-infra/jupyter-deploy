@@ -56,12 +56,13 @@ class DexGitHubOAuth2ProxyApplication(GitHubOAuth2ProxyApplication):
         # mid-flow (GitHub/Dex) or on an error page.
         return self._is_on_app_domain()
 
-    def _try_auth_session(self) -> bool:
+    def _try_auth_session(self, expect_denied: bool = False) -> bool:
         """Try authenticating through the Dex OAuth flow with existing cookies.
 
         With skip-provider-button=true, oauth2-proxy auto-redirects to Dex,
         which auto-redirects to GitHub. If cookies are valid at each stage,
-        the flow completes without user interaction.
+        the flow completes without user interaction. A single attempt either way,
+        so expect_denied changes nothing here.
         """
         self._navigate_with_retry(self.jupyterlab_url, timeout=60000)
 
@@ -70,9 +71,11 @@ class DexGitHubOAuth2ProxyApplication(GitHubOAuth2ProxyApplication):
             return True
         return False
 
-    def login_with_2fa(self, email: str, password: str, totp_fn: Callable[[], str]) -> None:
+    def login_with_2fa(
+        self, email: str, password: str, totp_fn: Callable[[], str], expect_denied: bool = False
+    ) -> None:
         """Login with 2FA via GitHub, then save session if redirected back."""
-        super().login_with_2fa(email, password, totp_fn)
+        super().login_with_2fa(email, password, totp_fn, expect_denied)
         if self._is_on_app_domain():
             self.save_storage_state()
 
