@@ -36,13 +36,13 @@ class ConnectionResult:
     skipped: bool = False
 
 
-def not_built_reason(enabled_by: str | None, enabled: bool | None) -> str | None:
-    """Why an image is not built, when its manifest entry names the variable that builds it.
+def not_built_reason(enabled_by: str | None, enabled: bool | None, enabled_hint: str | None = None) -> str | None:
+    """Why an image is not built, when its manifest entry names the variable that builds it or describes what does.
 
     `enabled` is that variable's configured value: set but not applied yet means only `jd up` is missing.
     """
     if not enabled_by:
-        return None
+        return f"needs {enabled_hint}" if enabled_hint else None
     if enabled:
         return f"{enabled_by} is set, run jd up"
     return f"needs {enabled_by} = true"
@@ -59,6 +59,7 @@ class ImageInfo:
     built: bool = True
     enabled_by: str | None = None
     enabled: bool | None = None
+    enabled_hint: str | None = None
 
 
 @dataclass

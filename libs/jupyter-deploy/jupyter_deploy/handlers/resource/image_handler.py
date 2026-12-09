@@ -79,7 +79,7 @@ class ImageHandler(BaseProjectHandler):
         output_def = self._output_handler.get_full_project_outputs().get(image_def.repository_output)
         if isinstance(output_def, StrTemplateOutputDefinition) and output_def.value == "":
             enabled = self._flag_states({name: image_def}).get(image_def.enabled_by or "")
-            raise ImageNotProvisionedError(name, image_def.enabled_by, enabled)
+            raise ImageNotProvisionedError(name, image_def.enabled_by, enabled, image_def.enabled_hint)
         repository_name = self._resolve_output(image_def.repository_output)
         tag = self._resolve_output(image_def.tag_output)
         return repository_name, tag
@@ -118,6 +118,7 @@ class ImageHandler(BaseProjectHandler):
                 built=name in built,
                 enabled_by=img.enabled_by,
                 enabled=flags.get(img.enabled_by or ""),
+                enabled_hint=img.enabled_hint,
             )
             for name, img in images.items()
         ]

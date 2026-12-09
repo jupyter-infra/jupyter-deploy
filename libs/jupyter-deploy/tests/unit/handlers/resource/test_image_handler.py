@@ -172,6 +172,7 @@ class TestImageHandler(unittest.TestCase):
         mock_retrieve_manifest: Mock,
         vscode_repository: str | None,
         jupyterlab_built: bool = True,
+        vscode_builder: dict[str, str] | None = None,
     ) -> ImageHandler:
         """A handler whose manifest declares jupyterlab, always built, and vscode behind a flag.
 
@@ -186,7 +187,7 @@ class TestImageHandler(unittest.TestCase):
                 **{
                     "repository-output": "vscode_ecr_repository_name",
                     "tag-output": "vscode_image_tag",
-                    "enabled-by": "enable_default_vscode_app",
+                    **(vscode_builder or {"enabled-by": "enable_default_vscode_app"}),
                 }
             ),
         }
@@ -246,6 +247,25 @@ class TestImageHandler(unittest.TestCase):
 
         self.assertEqual(raised.exception.image_name, "vscode")
         self.assertEqual(raised.exception.enabled_by, "enable_default_vscode_app")
+
+    @patch("jupyter_deploy.handlers.base_project_handler.retrieve_project_manifest")
+    @patch("jupyter_deploy.engine.terraform.tf_outputs.TerraformOutputsHandler")
+    @patch("jupyter_deploy.engine.terraform.tf_variables.TerraformVariablesHandler")
+    def test_image_commands_say_what_builds_an_image_no_variable_turns_on(
+        self, mock_tf_variables_handler: Mock, mock_tf_outputs_handler: Mock, mock_retrieve_manifest: Mock
+    ) -> None:
+        mock_tf_variables_handler.return_value = Mock()
+        hint = 'a workspace_templates card with app = "vscode"'
+        handler = self._handler_with_two_images(
+            mock_tf_outputs_handler, mock_retrieve_manifest, vscode_repository="", vscode_builder={"enabled-hint": hint}
+        )
+
+        with self.assertRaises(ImageNotProvisionedError) as raised:
+            handler.get_status("vscode")
+
+        self.assertIsNone(raised.exception.enabled_by)
+        self.assertEqual(raised.exception.enabled_hint, hint)
+        self.assertEqual({img.name: img for img in handler.list_images()}["vscode"].enabled_hint, hint)
 
     @patch("jupyter_deploy.handlers.base_project_handler.retrieve_project_manifest")
     @patch("jupyter_deploy.engine.terraform.tf_outputs.TerraformOutputsHandler")
