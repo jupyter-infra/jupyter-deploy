@@ -302,6 +302,19 @@ The template creates an IAM role for the EC2 instance with permissions for SSM, 
 deployment S3 bucket, write access to the certificate-pin SSM parameter, and (optionally) EFS
 access.
 
+With `bedrock_enabled` set to `true` (the default), the template also creates a `bedrock-app` IAM
+role carrying only the Bedrock inference policy: it may invoke the models matching
+`bedrock_model_patterns` through the inference profiles that `bedrock_inference_scope` selects, and
+only the instance role may assume it. A `bedrock-sidecar` container assumes it every 15 minutes and
+publishes the credentials to a file that the Jupyter container mounts read-only. The Jupyter
+container holds a fixed address on its own docker network, and a host firewall rule cuts that
+address off from the instance metadata service, so the default AWS SDK credential chain in the
+container (the agents, `boto3`) resolves to the `bedrock-app` credentials and not the instance
+role's. The instance requires IMDSv2
+with a hop limit of 2 so that the sidecar, one docker-bridge hop away, can read the instance role
+credentials. The Jupyter container still mounts `/var/run/docker.sock`, through which a user can
+reach the host and therefore the instance role; removing that mount is tracked separately.
+
 The template creates no secrets: authentication relies on short-lived AWS-identity tokens minted
 locally, so there is no OAuth client secret or certificate secret to store.
 
@@ -325,6 +338,12 @@ startup document. The EC2 instance configuration scripts `cloudinit.sh.tftpl` an
 | `pyproject.jupyter.toml` | Python dependencies for the Jupyter environment |
 | `pyproject.kernel.toml` | Python dependencies for an additional Jupyter kernel |
 | `jupyter_server_config.py` | Jupyter server settings |
+| `claude-managed-settings.json` | Claude Code system settings (Bedrock, no auto-update) |
+| `codex-config.toml` | Codex system configuration (Bedrock provider and model) |
+| `pick-codex-model.py` | Picks the Codex model from the Codex release's catalog at image build |
+| `bedrock-sidecar/Dockerfile` | Bedrock credential sidecar image (AWS CLI) |
+| `bedrock-sidecar/refresh.sh` | Assumes the `bedrock-app` role every 15 minutes and publishes its credentials |
+| `aws-config` | AWS config of the Jupyter container: reads the published credentials through `credential_process` |
 | `auth-sidecar/` | Go sources and Dockerfile for the AWS-identity token validator |
 | `dockerfile.logrotator` | Log rotation sidecar container |
 | `logrotator-start.sh.tftpl` | Logrotate configuration |
@@ -358,6 +377,17 @@ configurable size and retention settings.
 
 The template provides one variable preset:
 - **`defaults-all.tfvars`**: comprehensive preset with all recommended values
+
+### Requirements
+
+| Name | Version |
+|---|---|
+| terraform | >= 1.5.7 |
+| aws | >= 5.84 |
+| local | >= 2.0 |
+| null | >= 3.0 |
+| random | >= 3.0 |
+| time | >= 0.9 |
 
 ### Terraform Modules
 
@@ -393,6 +423,11 @@ The template provides one variable preset:
 | additional_ebs_mounts | `list(map(string))` | `[]` | Elastic block stores to mount on the notebook home directory |
 | additional_efs_mounts | `list(map(string))` | `[]` | Elastic file systems to mount on the notebook home directory |
 | ebs_snapshot_ids | `map(string)` | `{}` | Map of volume name to the EBS snapshot id to create that volume from |
+| claude_code_version | `string` | `2.1.325` | The Claude Code version installed in the Jupyter image |
+| codex_version | `string` | `0.169.0` | The Codex CLI version installed in the Jupyter image |
+| bedrock_enabled | `bool` | `true` | Whether Claude Code and Codex may call Amazon Bedrock, through the `bedrock-app` role |
+| bedrock_inference_scope | `string` | `geo` | The Bedrock inference profiles to use: `geo` (the region's geography) or `global` |
+| bedrock_model_patterns | `list(string)` | `["anthropic.claude-*", "openai.gpt-*"]` | The Bedrock model IDs the `bedrock-app` role may invoke, as IAM wildcards without the inference profile prefix |
 
 ### Outputs
 

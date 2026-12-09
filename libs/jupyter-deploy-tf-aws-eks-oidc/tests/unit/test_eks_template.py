@@ -1,5 +1,6 @@
 """Tests for the template module."""
 
+import filecmp
 import re
 from pathlib import Path
 
@@ -45,6 +46,29 @@ def test_mandatory_template_files_exist() -> None:
 
         assert full_path.exists(), f"missing file: {relative_path}"
         assert full_path.is_file(), f"not a file: {relative_path}"
+
+
+# The vscode image installs the coding agents the way the jupyterlab image does, from copies of
+# these files: the build module zips one directory per image, so the copies must not drift.
+SHARED_APPLICATION_FILES: list[str] = ["claude-managed-settings.json", "codex-config.toml", "pick-codex-model.py"]
+
+
+def test_vscode_image_shares_the_coding_agent_files_of_the_jupyterlab_image() -> None:
+    applications = TEMPLATE_PATH / "applications"
+    for name in SHARED_APPLICATION_FILES:
+        assert filecmp.cmp(applications / "jupyterlab" / name, applications / "vscode" / name, shallow=False), (
+            f"applications/vscode/{name} differs from applications/jupyterlab/{name}"
+        )
+
+
+def test_vscode_ssh_server_listens_on_the_port_the_template_probes() -> None:
+    dockerfile = (TEMPLATE_PATH / "applications" / "vscode" / "Dockerfile").read_text()
+    listens_on = re.search(r'ENTRYPOINT \[.*"--port", "(\d+)"', dockerfile)
+    assert listens_on is not None, "the vscode Dockerfile must start the SSH server with --port"
+    remote_access_tf = (TEMPLATE_PATH / "engine" / "workspace_remote_access.tf").read_text()
+    probed = re.search(r"remote_access_ssh_port\s*=\s*(\d+)", remote_access_tf)
+    assert probed is not None
+    assert listens_on.group(1) == probed.group(1)
 
 
 def test_chart_versions_match_template_version() -> None:
@@ -340,6 +364,37 @@ def test_csi_volume_reaper_outlives_nodes_on_destroy() -> None:
     reaper = frozenset({"null_resource.reap_csi_volumes"})
     for holder in ("aws_eks_node_group.platform", "null_resource.wait_for_lb_cleanup"):
         assert _reaches(graph, holder, reaper), f"{holder} must depend on null_resource.reap_csi_volumes"
+
+
+def test_snapshot_policy_destroyed_before_reaper() -> None:
+    """The DLM policy MUST depend on the snapshot reaper, so on destroy the policy goes first;
+    otherwise DLM can take a snapshot after the reaper listed them, which then survives `jd down`."""
+    graph, _ = _build_depends_on_graph()
+    assert _reaches(
+        graph,
+        "aws_dlm_lifecycle_policy.workspace_volumes",
+        frozenset({"null_resource.reap_workspace_volume_snapshots"}),
+    ), "aws_dlm_lifecycle_policy.workspace_volumes must depend on null_resource.reap_workspace_volume_snapshots"
+
+
+def test_snapshot_reaper_filters_on_the_policy_tag() -> None:
+    """The reaper may only read `self`, so it repeats the SnapshotPolicy tag the DLM policy adds as a
+    literal; a drift would make `jd down` leave every snapshot behind."""
+    content = (TEMPLATE_PATH / "engine" / "workspace_snapshots.tf").read_text()
+    added = re.search(r'^\s*SnapshotPolicy\s*=\s*"([^"]+)"', content, re.MULTILINE)
+    assert added, "local.workspace_snapshot_tags must set SnapshotPolicy"
+    assert f'"Name=tag:SnapshotPolicy,Values={added[1]}"' in content, (
+        f"the snapshot reaper must filter on SnapshotPolicy={added[1]}"
+    )
+
+
+def test_router_chart_waits_for_storage_class_sync() -> None:
+    """The router chart MUST depend on the ebs-sc sync, so a StorageClass with stale parameters is
+    deleted before the chart upgrade; otherwise the upgrade fails on its immutable parameters."""
+    graph, _ = _build_depends_on_graph()
+    assert _reaches(graph, "helm_release.workspace_router", frozenset({"null_resource.sync_ebs_storage_class"})), (
+        "helm_release.workspace_router must depend on null_resource.sync_ebs_storage_class"
+    )
 
 
 def _extract_braced_attribute(body: str, name: str) -> str:

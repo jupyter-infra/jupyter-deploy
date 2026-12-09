@@ -64,8 +64,17 @@ variables (this template does not use the `jd users`/`jd teams` commands).
   team, so list `default` explicitly to keep using it. The first entry is the default namespace
   of the web app and of `jd server`; `jd component`/`jd health` read the `jupyterlab` template
   from `default` when listed, else from the first entry. `templates` adds `workspace_templates`
-  configs to the built-in `jupyterlab` card in that namespace; `bedrock: "false"` withholds
-  Bedrock credentials.
+  configs, the built-in `jupyterlab-shared` card (with `enable_shared_workspaces`) and the
+  built-in `vscode` card (with `enable_default_vscode_app`) to the built-in `jupyterlab` card in
+  that namespace; `bedrock: "false"` withholds Bedrock credentials.
+
+Every card pins who uses its workspaces, and the operator refuses a workspace that asks otherwise:
+the built-in `jupyterlab`, `vscode` and GPU cards, and `workspace_templates` configs by default
+(`access: private`), pin `OwnerOnly`, so only the owner opens and manages a workspace; the
+built-in shared cards (`enable_shared_workspaces`) and configs with `access: shared` pin
+`Public`, so every member of the namespace does. Cards also lock the pod and container security
+contexts: the workspace container runs as uid 1000, non-root, without privilege escalation or
+capabilities.
 
 A team must be in both: `jd config` refuses a namespace team missing from `oauth_allowed_teams`,
 and warns about an allowed team no namespace lists (its members sign in but cannot create workspaces).
@@ -152,6 +161,25 @@ accept an agreement or submit the form on their behalf.
 
 Changes reach a workspace on its next start.
 
+### Workspace volume snapshots
+
+With `workspace_volume_snapshots_enabled: true` (the default), an Amazon Data Lifecycle Manager
+(DLM) policy snapshots each workspace home volume every `workspace_volume_snapshot_interval_hours`
+and keeps the latest `workspace_volume_snapshot_retain_count` snapshots, so the user can restore a
+deleted workspace or namespace from them. List them with
+`aws ec2 describe-snapshots --owner-ids self --filters Name=tag:DeploymentId,Values=$(jd show -o deployment_id --text)`.
+IMPORTANT: `jd down` deletes every snapshot the deployment's DLM policy took; warn the user before a
+teardown if they may still need one. To keep a snapshot, copy it: the copy carries no
+tags, so neither `jd down` nor the DLM retention rule deletes it.
+
+```bash
+aws ec2 copy-snapshot --source-region <region> --source-snapshot-id <snapshot-id> --description "<why>"
+```
+
+Removing the `DeploymentId` tag (`aws ec2 delete-tags --resources <snapshot-id> --tags Key=DeploymentId`)
+also spares it from `jd down`, but DLM's retention rule still deletes it until the policy is gone, so
+only do it right before the teardown.
+
 ### View the full terraform logs
 
 {{ history-logs-instructions }}
@@ -205,6 +233,27 @@ The JupyterLab image installs the coding agent CLIs at the versions passed as Do
 `jupyterlab/claude-managed-settings.json` and `jupyterlab/codex-config.toml` (copied under `/etc`,
 since `/home/jovyan` is the data volume). Codex's model is rendered into its config at build time
 from the installed release's own catalog (`codex debug models`, see `pick-codex-model.py`).
+
+### Remote access: VS Code, Cursor or Kiro over SSH
+
+With `enable_default_vscode_app: true`, the template builds a second workspace image from
+`applications/vscode/`, the JupyterLab image's base and coding agents with the SSH server as the
+main process, and offers a VS Code card in the namespaces that list `vscode` in their `templates`
+(the single default namespace when none are declared), plus a VS Code GPU card
+when `enable_default_gpu_pool` is on. The aws-oidc chart's WebSocket access strategy adds a `ws-proxy`
+sidecar to each VS Code workspace pod; the operator signs a five-minute token per connection and
+Authmiddleware verifies it. The sidecar image is copied from its published digest into the
+deployment's ECR beside the VS Code image, and `jd image` lists both as `vscode` and `ws-proxy`.
+Users connect with the kubectl-workspace plugin
+(https://github.com/jupyter-infra/kubectl-workspace): `kubectl workspace ssh-config --write` once
+per cluster, then `kubectl workspace open <workspace> --editor <vscode|cursor|kiro>`.
+
+VS Code workspaces have no idle shutdown yet, since nothing in the pod reports editor activity, so
+`workspace_templates` configs with `app: vscode` refuse `idle_minutes`. The Web UI's Open button
+leads to the browser URL, which nothing answers in a VS Code workspace. Turning the flag off removes
+the VS Code cards. Delete the VS Code workspaces first: `jd config` refuses to remove a template a
+live workspace still uses. With a `workspace_namespaces` mapping, remove `vscode` from each entry's
+`templates` in the same change: a listing without the flag is refused at plan time.
 
 ### Charts directory
 

@@ -37,7 +37,7 @@ variable "kubernetes_version" {
 
     Refer to: https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html
 
-    Recommended: 1.36
+    Recommended: 1.37
   EOT
   type        = string
 }
@@ -186,7 +186,7 @@ variable "karpenter_version" {
 
     Refer to: https://github.com/aws/karpenter-provider-aws/releases
 
-    Recommended: 1.15.0
+    Recommended: 1.15.1
   EOT
   type        = string
 }
@@ -211,7 +211,7 @@ variable "prometheus_version" {
 
     Refer to: https://github.com/prometheus-community/helm-charts/releases
 
-    Recommended: 29.37.0
+    Recommended: 29.40.0
   EOT
   type        = string
 }
@@ -238,7 +238,9 @@ variable "routing_max_memory" {
 
 variable "workspace_nodepools" {
   description = <<-EOT
-    Workspace Karpenter NodePools, one NodePool + EC2NodeClass pair per entry. Keys: name, instance_families, disk_size_gb, max_cpu, max_memory, accelerator, role, max_gpus, templates.
+    NodePools. Keys: name, instance_families, disk_size_gb, max_cpu, max_memory, accelerator, role, max_gpus, templates.
+
+    Each entry is a workspace Karpenter NodePool + EC2NodeClass pair.
 
     Supports multiple pools (e.g. CPU + GPU).
 
@@ -367,7 +369,7 @@ variable "workspace_nodepools" {
 
 variable "workspace_templates" {
   description = <<-EOT
-    Named workspace template configurations. Keys: name, gpus, cpu, memory, idle_minutes, display_name, description.
+    Workspace template configurations. Keys: name, app, access, gpus, cpu, memory, idle_minutes, display_name, description.
 
     A workspace_nodepools entry adopts a config by listing its name in the
     entry's templates key; each (entry, config) pairing renders one
@@ -381,8 +383,16 @@ variable "workspace_templates" {
 
     Required keys per entry (all strings):
       name         - WorkspaceTemplate name (e.g. "jupyterlab-gpu-p"); unique,
-                     "jupyterlab" is reserved for the built-in default template
+                     "jupyterlab", "jupyterlab-shared" and "vscode" are reserved for
+                     the built-in cards
     Optional keys per entry (all strings):
+      app          - application the card runs: "jupyterlab" (default) or "vscode",
+                     which needs enable_default_vscode_app and has no idle shutdown yet,
+                     so idle_minutes is refused with it
+      access       - who uses the card's workspaces, pinned on every workspace:
+                     "private" (default) - only the owner opens and manages them;
+                     "shared" - every member of the namespace opens and manages them
+                     (not offered with app = "vscode")
       gpus         - nvidia.com/gpu count the template pins (e.g. "1");
                      requires cpu and memory, and only accelerator pools may
                      offer the config
@@ -393,9 +403,9 @@ variable "workspace_templates" {
       display_name - UI card title (defaults to the config name)
       description  - UI card description (defaults to a generic line)
 
-    A config without cpu/memory (legal only without gpus) inherits the base
-    jupyterlab shape: the card is the standard adjustable workspace, pinned to
-    the pool that lists it, with its own idle policy.
+    A config without cpu/memory (legal only without gpus) inherits its app's
+    base shape: the card is the standard adjustable workspace, pinned to the
+    pool that lists it, with its own idle policy.
 
     Example (a P-family pool with its own template; enable_default_gpu_pool
     provides the equivalent G-family stack built in):
@@ -425,8 +435,40 @@ variable "workspace_templates" {
   }
 
   validation {
-    condition     = !contains([for t in var.workspace_templates : lookup(t, "name", "")], "jupyterlab")
-    error_message = "\"jupyterlab\" is reserved for the built-in default template."
+    condition     = length(setintersection(toset([for t in var.workspace_templates : lookup(t, "name", "")]), toset(["jupyterlab", "jupyterlab-shared", "vscode"]))) == 0
+    error_message = "\"jupyterlab\", \"jupyterlab-shared\" and \"vscode\" are reserved for the built-in cards."
+  }
+
+  validation {
+    condition = alltrue([
+      for t in var.workspace_templates : contains(["jupyterlab", "vscode"], lookup(t, "app", "jupyterlab"))
+    ])
+    error_message = "Each workspace_templates app, when set, must be \"jupyterlab\" or \"vscode\"."
+  }
+
+  validation {
+    condition = alltrue([
+      for t in var.workspace_templates : contains(["private", "shared"], lookup(t, "access", "private"))
+    ])
+    error_message = "Each workspace_templates access, when set, must be \"private\" or \"shared\"."
+  }
+
+  validation {
+    # A shared VS Code workspace would let every namespace member in over SSH as one
+    # identity; not offered until that model is designed.
+    condition = alltrue([
+      for t in var.workspace_templates : lookup(t, "app", "jupyterlab") != "vscode" || lookup(t, "access", "private") == "private"
+    ])
+    error_message = "workspace_templates configs with app = \"vscode\" cannot set access = \"shared\": VS Code workspaces are private only."
+  }
+
+  validation {
+    # VS Code workspaces report no activity the operator can read yet, so a timeout
+    # would never fire.
+    condition = alltrue([
+      for t in var.workspace_templates : lookup(t, "app", "jupyterlab") != "vscode" || !contains(keys(t), "idle_minutes")
+    ])
+    error_message = "workspace_templates configs with app = \"vscode\" cannot set idle_minutes: VS Code workspaces have no idle shutdown yet."
   }
 
   validation {
@@ -470,8 +512,10 @@ variable "enable_default_gpu_pool" {
     Whether to provision the built-in default GPU workspace stack.
 
     When true, the template appends the built-in workspace-gpu entry to
-    workspace_nodepools and its jupyterlab-gpu config to workspace_templates:
-    one GPU pool, the NVIDIA device plugin, and one GPU workspace card.
+    workspace_nodepools and its jupyterlab-gpu config to workspace_templates, the
+    jupyterlab-gpu-shared config when enable_shared_workspaces is on, and the
+    vscode-gpu config when enable_default_vscode_app is on: one GPU pool, the NVIDIA
+    device plugin, and one GPU workspace card per application.
     Combining the flag with your own accelerator entries is a plan-time
     error: configure GPU support either through this flag or through
     workspace_nodepools + workspace_templates, not both. Delete GPU
@@ -488,9 +532,10 @@ variable "enable_default_gpu_pool" {
 
 variable "nvidia_device_plugin_version" {
   description = <<-EOT
-    Helm chart version of the NVIDIA device plugin, installed when any
-    workspace_nodepools entry sets accelerator = "nvidia" (the built-in GPU
-    pool does).
+    Helm chart version of the NVIDIA device plugin.
+
+    The template installs it when any workspace_nodepools entry sets
+    accelerator = "nvidia" (the built-in GPU pool does).
 
     Refer to: https://github.com/NVIDIA/k8s-device-plugin/releases
 
@@ -549,10 +594,12 @@ variable "node_expire_after" {
 
 variable "workspace_namespaces" {
   description = <<-EOT
-    Kubernetes namespaces for workspaces, each with the GitHub teams allowed to use it. Keys: name, teams, templates, bedrock.
+    Workspace namespaces with allow-listed GitHub teams. Keys: name, teams, templates, bedrock.
 
     Leave empty to use a single namespace: every workspace lives in "default",
-    and every team in oauth_allowed_teams may create workspaces there.
+    every team in oauth_allowed_teams may create workspaces there, and it offers
+    every card, the built-in shared ones included when enable_shared_workspaces
+    is on.
 
     Pass a list to isolate teams: each entry creates a namespace (or adopts the built-in
     "default"), and only its listed teams may create, manage and access workspaces in it.
@@ -574,16 +621,19 @@ variable "workspace_namespaces" {
                   (e.g. "my-org:ml,my-org:research"); each team must appear in
                   oauth_allowed_teams
     Optional keys per entry (all strings):
-      templates - comma-separated workspace_templates config names offered in this
-                  namespace, on top of the built-in "jupyterlab" template; each
-                  config must be offered by a workspace_nodepools entry
+      templates - comma-separated cards offered in this namespace on top of the
+                  built-in "jupyterlab" card every namespace offers: workspace_templates
+                  config names, each offered by a workspace_nodepools entry, and the
+                  built-in "jupyterlab-shared" card (shared workspaces, with
+                  enable_shared_workspaces) and "vscode" card (with
+                  enable_default_vscode_app)
       bedrock   - "false" to withhold Bedrock credentials from this namespace's
                   workspaces when workspace_bedrock_enabled is true (default "true")
 
     Example:
       workspace_namespaces = [
         { name = "default", teams = "my-org:platform" },
-        { name = "team-ml", teams = "my-org:ml,my-org:research", templates = "jupyterlab-gpu" },
+        { name = "team-ml", teams = "my-org:ml,my-org:research", templates = "jupyterlab-shared,jupyterlab-gpu" },
         { name = "guests", teams = "my-org:guests", bedrock = "false" },
       ]
   EOT
@@ -857,7 +907,7 @@ variable "cluster_autoscaler_chart_version" {
     the cluster's Kubernetes minor version.
     Refer to: https://github.com/kubernetes/autoscaler/releases
 
-    Recommended: 9.59.0
+    Recommended: 9.60.0
   EOT
   type        = string
 }
@@ -880,8 +930,9 @@ variable "enable_component_logging" {
 
 variable "component_log_retention_days" {
   description = <<-EOT
-    Retention in days for the CloudWatch log groups of the components, the
-    workspaces and the image builds.
+    Retention in days for the components, workspaces and image builds logs.
+
+    Applies to their CloudWatch log groups.
 
     This is distinct from cluster_log_retention_days, which controls the EKS
     control-plane logs. The component and workspace log groups exist only when
@@ -907,42 +958,6 @@ variable "fluentbit_chart_version" {
     Recommended: 0.2.0
   EOT
   type        = string
-}
-
-variable "workspaces_default_access_type" {
-  description = <<-EOT
-    The default access type for new workspaces.
-
-    Controls who can access the workspace's URL:
-    - "OwnerOnly": only the workspace creator can access it
-    - "Public": any authenticated user can access it
-
-    Recommended: OwnerOnly
-  EOT
-  type        = string
-
-  validation {
-    condition     = contains(["OwnerOnly", "Public"], var.workspaces_default_access_type)
-    error_message = "workspaces_default_access_type must be 'OwnerOnly' or 'Public'."
-  }
-}
-
-variable "workspaces_default_ownership_type" {
-  description = <<-EOT
-    The default ownership type for new workspaces.
-
-    Controls who can manage (update, delete) the workspace:
-    - "OwnerOnly": only the workspace creator can manage it
-    - "Public": any authorized user can manage it
-
-    Recommended: OwnerOnly
-  EOT
-  type        = string
-
-  validation {
-    condition     = contains(["OwnerOnly", "Public"], var.workspaces_default_ownership_type)
-    error_message = "workspaces_default_ownership_type must be 'OwnerOnly' or 'Public'."
-  }
 }
 
 variable "workspaces_idle_shutdown_enabled" {
@@ -1047,7 +1062,7 @@ variable "workspace_app_jupyterlab_image_name" {
     upgrade builds into a new repo while previous images stay available for
     running workspaces.
 
-    Example: jupyterlab-v0.4.1
+    Example: jupyterlab-v0.4.4
   EOT
   type        = string
 }
@@ -1098,10 +1113,109 @@ variable "workspace_app_codex_version" {
   }
 }
 
+variable "enable_shared_workspaces" {
+  description = <<-EOT
+    Whether users may create shared workspaces, which every member of the namespace opens and manages.
+
+    When true, the template offers a "JupyterLab (shared)" card (jupyterlab-shared),
+    plus a "JupyterLab GPU (shared)" card (jupyterlab-gpu-shared) when
+    enable_default_gpu_pool is on, in the single default namespace when no
+    namespaces are declared, or in the namespaces whose workspace_namespaces entry
+    lists them in templates. Shared workspaces pin the Public access and ownership
+    types; every other built-in card is private.
+
+    When false, no card creates shared workspaces: the template refuses
+    workspace_templates configs with access = "shared" and workspace_namespaces
+    entries listing a built-in shared card. Delete the shared workspaces before
+    turning it off, since a template a live workspace uses cannot be removed.
+
+    Recommended: true
+  EOT
+  type        = bool
+}
+
+variable "enable_default_vscode_app" {
+  description = <<-EOT
+    Whether to offer the built-in VS Code application, opened over SSH from desktop editors.
+
+    When true, the template builds the vscode workspace image, copies the ws-proxy
+    sidecar image into ECR and offers a VS Code card in the namespaces whose
+    workspace_namespaces entry lists "vscode" in templates, or in the single default
+    namespace when no namespaces are declared (plus a VS Code GPU card when
+    enable_default_gpu_pool is on). Each VS Code workspace runs an SSH server on
+    its pod's loopback interface and a sidecar that relays the SSH stream from the
+    HTTPS ingress to it; the operator signs a short-lived token per connection and
+    the auth middleware verifies it. Users connect from their machine with the
+    kubectl-workspace plugin: https://github.com/jupyter-infra/kubectl-workspace
+
+    Turning it on restarts the operator and the auth middleware once; running
+    workspaces keep running. Turning it off removes the VS Code cards; delete the
+    VS Code workspaces first, since a template a live workspace uses cannot be
+    removed, and drop "vscode" from every workspace_namespaces entry in the same
+    change, since a listing without the flag is refused at plan time.
+
+    Recommended: false
+  EOT
+  type        = bool
+}
+
+variable "workspace_app_vscode_image_name" {
+  description = <<-EOT
+    The ECR repository name for the VS Code workspace image.
+
+    Changing this value creates a new ECR repository. The default,
+    'vscode-v<template version>', follows each template release, so an
+    upgrade builds into a new repo while previous images stay available for
+    running workspaces. Used when enable_default_vscode_app is true.
+
+    Example: vscode-v0.4.4
+  EOT
+  type        = string
+}
+
+variable "workspace_app_vscode_image_build" {
+  description = <<-EOT
+    The build tag for the VS Code workspace image.
+
+    Increment this to trigger a rebuild of the same application version
+    (e.g. to pick up dependency updates or Dockerfile changes).
+
+    Example: v1
+  EOT
+  type        = string
+}
+
+variable "workspace_app_ws_proxy_image_name" {
+  description = <<-EOT
+    The ECR repository name for the ws-proxy sidecar copy.
+
+    VS Code workspace pods run the sidecar beside the workspace container.
+    Changing this value creates a new ECR repository. The default,
+    'ws-proxy-v<template version>', follows each template release like the
+    workspace image names. Used when enable_default_vscode_app is true.
+
+    Example: ws-proxy-v0.4.4
+  EOT
+  type        = string
+}
+
+variable "workspace_app_ws_proxy_image_build" {
+  description = <<-EOT
+    The build tag for the ws-proxy sidecar copy.
+
+    Increment this to copy the image again under a new tag; the copy is also
+    refreshed when a template release changes the pinned sidecar digest.
+
+    Example: v1
+  EOT
+  type        = string
+}
+
 variable "workspace_bedrock_enabled" {
   description = <<-EOT
-    Whether workspaces get AWS credentials to call Amazon Bedrock, so that Claude
-    Code and Codex work out of the box in a workspace terminal.
+    Whether workspaces get AWS credentials to call Amazon Bedrock.
+
+    Claude Code and Codex then work out of the box in a workspace terminal.
 
     When enabled, each workspace namespace gets its own IAM role, limited to
     Bedrock inference on the models matching workspace_bedrock_model_patterns,
@@ -1143,8 +1257,9 @@ variable "workspace_bedrock_inference_scope" {
 
 variable "workspace_bedrock_model_patterns" {
   description = <<-EOT
-    Bedrock model IDs workspaces may invoke, as IAM wildcard patterns without the
-    inference profile prefix (e.g. "anthropic.claude-sonnet-*").
+    Bedrock model IDs workspaces may invoke, as IAM wildcard patterns.
+
+    Patterns omit the inference profile prefix (e.g. "anthropic.claude-sonnet-*").
 
     Covers both Claude Code (anthropic.*) and Codex (openai.*) models. Claude Code picks
     its default model per release, which the patterns must keep allowed; Codex uses the
@@ -1162,5 +1277,57 @@ variable "workspace_bedrock_model_patterns" {
   validation {
     condition     = alltrue([for p in var.workspace_bedrock_model_patterns : can(regex("^[a-z0-9][a-z0-9.*:-]*$", p))])
     error_message = "workspace_bedrock_model_patterns entries must be model IDs or IAM wildcards (lowercase letters, digits, '.', '-', ':', '*'), without an inference profile prefix or ARN."
+  }
+}
+
+variable "workspace_volume_snapshots_enabled" {
+  description = <<-EOT
+    Whether to snapshot workspace volumes on a schedule.
+
+    An Amazon Data Lifecycle Manager policy snapshots every EBS volume the ebs-sc
+    StorageClass provisions (workspace home volumes) every
+    workspace_volume_snapshot_interval_hours, keeping the latest
+    workspace_volume_snapshot_retain_count per volume. Snapshots outlive their volume,
+    so a deleted workspace or namespace can be restored from them.
+
+    `jd down` deletes every snapshot of this deployment, whatever this value.
+
+    Recommended: true
+  EOT
+  type        = bool
+}
+
+variable "workspace_volume_snapshot_interval_hours" {
+  description = <<-EOT
+    Hours between two snapshots of a workspace volume.
+
+    Applies when workspace_volume_snapshots_enabled is true.
+
+    One of 1, 2, 3, 4, 6, 8, 12 or 24.
+
+    Recommended: 24
+  EOT
+  type        = number
+
+  validation {
+    condition     = contains([1, 2, 3, 4, 6, 8, 12, 24], var.workspace_volume_snapshot_interval_hours)
+    error_message = "workspace_volume_snapshot_interval_hours must be one of 1, 2, 3, 4, 6, 8, 12 or 24."
+  }
+}
+
+variable "workspace_volume_snapshot_retain_count" {
+  description = <<-EOT
+    Number of scheduled snapshots to keep per workspace volume.
+
+    Applies when workspace_volume_snapshots_enabled is true; DLM deletes the oldest
+    snapshot past this count.
+
+    Recommended: 7
+  EOT
+  type        = number
+
+  validation {
+    condition     = var.workspace_volume_snapshot_retain_count >= 1 && var.workspace_volume_snapshot_retain_count <= 1000 && floor(var.workspace_volume_snapshot_retain_count) == var.workspace_volume_snapshot_retain_count
+    error_message = "workspace_volume_snapshot_retain_count must be a whole number between 1 and 1000."
   }
 }

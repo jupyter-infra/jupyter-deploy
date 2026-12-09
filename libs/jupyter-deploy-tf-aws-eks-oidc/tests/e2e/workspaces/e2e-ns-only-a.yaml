@@ -6,5 +6,3 @@ metadata:
 spec:
   displayName: "E2E NS Only A"
   desiredStatus: Running
-  ownershipType: Public
-  accessType: Public

@@ -2,7 +2,7 @@ schema_version: 1
 template:
   name: tf-aws-eks-oidc
   engine: terraform
-  version: 0.4.1
+  version: 0.4.4
 health:
   active: true
   expected-status-code: 302
@@ -250,6 +250,16 @@ images:
     description: JupyterLab workspace image
     repository-output: jupyterlab_ecr_repository_name
     tag-output: jupyterlab_image_tag
+  vscode:
+    description: VS Code workspace image, built with enable_default_vscode_app
+    repository-output: vscode_ecr_repository_name
+    tag-output: vscode_image_tag
+    enabled-by: enable_default_vscode_app
+  ws-proxy:
+    description: WebSocket proxy sidecar of VS Code workspaces, copied into ECR with enable_default_vscode_app
+    repository-output: ws_proxy_ecr_repository_name
+    tag-output: ws_proxy_image_tag
+    enabled-by: enable_default_vscode_app
 secrets:
 - name: oauth_app_client_secret
   source: output
@@ -1413,6 +1423,20 @@ components:
     description: Periodic web-app session key rotation
     scope: workspace_router_namespace
     query: "app=web-app-session-rotator"
+    verbs:
+      status:
+        method: k8s.batch.get-cronjob-status
+      show:
+        method: k8s.batch.get-cronjob
+      logs:
+        method: k8s.batch.get-job-logs
+      trigger:
+        method: k8s.batch.create-job-from-cronjob
+  oauth2-proxy-cert-restart:
+    type: CronJob
+    description: Periodic oauth2-proxy restart to serve its renewed internal TLS certificate
+    scope: workspace_router_namespace
+    query: "app=oauth2-proxy-cert-restart"
     verbs:
       status:
         method: k8s.batch.get-cronjob-status

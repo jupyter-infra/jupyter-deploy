@@ -31,6 +31,10 @@ terraform {
       source  = "hashicorp/archive"
       version = ">= 2.0"
     }
+    null = {
+      source  = "hashicorp/null"
+      version = ">= 3.0"
+    }
   }
 }
 
@@ -114,7 +118,7 @@ resource "random_id" "postfix" {
 
 locals {
   template_name    = "tf-aws-eks-oidc"
-  template_version = "0.4.1"
+  template_version = "0.4.4"
 
   default_tags = {
     Source       = "jupyter-deploy"

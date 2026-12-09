@@ -25,6 +25,7 @@ authenticates and authorizes each request based on your AWS credentials.
 prerequisites
 user-guide
 architecture
+bedrock-integration
 details
 ```
 

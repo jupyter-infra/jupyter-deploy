@@ -12,10 +12,14 @@ spec:
   description: {{ .description | quote }}
   defaultImage: {{ .imageUri }}
   appType: {{ .appType }}
+  # Every card pins its sharing types and security contexts: a workspace can neither
+  # change who reaches it nor run with a security context of its own (e.g. privileged).
   defaultAccessType: {{ .accessType }}
   defaultOwnershipType: {{ .ownershipType }}
+  allowCustomAccessType: false
+  allowCustomOwnershipType: false
   defaultAccessStrategy:
-    name: {{ $.Values.accessStrategy.name }}
+    name: {{ .accessStrategy | default $.Values.accessStrategy.name }}
     namespace: {{ $.Values.sharedNamespace }}
   defaultResources:
     {{- .defaultResources | toYaml | nindent 4 }}
@@ -32,13 +36,33 @@ spec:
   # operator does not flip status.condition[Available]=True before the server is
   # up. Complements the access-strategy startupProbe.
   defaultReadinessProbe:
+    {{- if .readinessProbe.command }}
+    exec:
+      command:
+        {{- .readinessProbe.command | toYaml | nindent 8 }}
+    {{- else }}
     tcpSocket:
       port: {{ .readinessProbe.port }}
+    {{- end }}
     initialDelaySeconds: {{ .readinessProbe.initialDelaySeconds }}
     periodSeconds: {{ .readinessProbe.periodSeconds }}
     failureThreshold: {{ .readinessProbe.failureThreshold }}
   defaultPodSecurityContext:
     fsGroup: 1000
+  # The workspace container runs as jovyan (uid 1000), whatever user its image declares.
+  # runAsNonRoot needs the numeric runAsUser: the images name their user. Pod-level
+  # settings would also bind the VS Code ws-proxy sidecar.
+  defaultContainerSecurityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    runAsNonRoot: true
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
+  podSecurityContextOverrides:
+    allow: false
+  containerSecurityContextOverrides:
+    allow: false
   {{- with .baseEnv }}
   baseEnv:
     {{- toYaml . | nindent 4 }}
@@ -47,19 +71,21 @@ spec:
     {{- .nodeSelector | toYaml | nindent 4 }}
   defaultTolerations:
     {{- .tolerations | toYaml | nindent 4 }}
+  {{- with .idleShutdown }}
   defaultIdleShutdown:
-    enabled: {{ .idleShutdown.enabled }}
-    idleTimeoutInMinutes: {{ .idleShutdown.timeoutMinutes }}
+    enabled: {{ .enabled }}
+    idleTimeoutInMinutes: {{ .timeoutMinutes }}
     detection:
       httpGet:
-        path: /api/status
-        port: 8888
+        path: {{ .detection.path }}
+        port: {{ .detection.port }}
         transport: network
         lastActivityTimestamp:
-          responseBodyPath: last_activity
-          format: RFC3339
+          responseBodyPath: {{ .detection.responseBodyPath }}
+          format: {{ .detection.format }}
   idleShutdownOverrides:
     allow: true
-    minIdleTimeoutInMinutes: {{ .idleShutdown.minTimeoutMinutes }}
-    maxIdleTimeoutInMinutes: {{ .idleShutdown.maxTimeoutMinutes }}
+    minIdleTimeoutInMinutes: {{ .minTimeoutMinutes }}
+    maxIdleTimeoutInMinutes: {{ .maxTimeoutMinutes }}
+  {{- end }}
 {{- end }}

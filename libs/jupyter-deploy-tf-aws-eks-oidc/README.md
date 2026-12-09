@@ -216,6 +216,8 @@ A single `jupyter-deploy/role` Kubernetes label drives pod placement: every node
 
 Each workspace gets a dedicated EBS persistent volume mounted at `/home/jovyan`. Data persists across workspace stop/start cycles and pod restarts.
 
+Amazon Data Lifecycle Manager (DLM) snapshots each workspace volume automatically, once a day by default (`workspace_volume_snapshot_interval_hours`), and keeps the latest 7 snapshots of each volume (`workspace_volume_snapshot_retain_count`). Snapshots outlive a deleted workspace; `jd down` deletes them.
+
 ### Custom workspace images
 
 The template optionally creates ECR repositories and a CodeBuild project for building custom workspace images from Dockerfiles in the `applications/` directory.
@@ -236,9 +238,24 @@ The NLB then **re-encrypts** to Traefik, so nothing crosses the VPC in plaintext
 
 The NLB registers only nodes labeled `jupyter-deploy/role=routing` as targets, matching where Traefik runs.
 
+Behind Traefik, every hop to the routing components (Dex, OAuth2 Proxy, Authmiddleware, web UI) also uses TLS 1.3, with certificates from the same private CA.
+
 ### Compute
 
 The template creates a single `platform` EKS managed node group for control-plane-only pods, and Karpenter NodePools for the routing and workspace tiers. The managed node group auto-detects the appropriate EKS-optimized AMI type for its instance type; Karpenter nodes use the `al2023@latest` AMI alias.
+
+### Workspace Storage
+
+The EBS CSI driver provisions each workspace home volume as an EBS volume of the `ebs-sc` StorageClass.
+
+An Amazon Data Lifecycle Manager (DLM) policy snapshots each workspace volume:
+- when `workspace_volume_snapshots_enabled` is `true` (the default)
+- every `workspace_volume_snapshot_interval_hours` hours
+- keeping the latest `workspace_volume_snapshot_retain_count` snapshots of each volume.
+
+Snapshots outlive their volume, so you can restore a deleted workspace from them.
+
+`jd down` deletes the snapshots this policy took, which it tags `SnapshotPolicy = workspace-volumes`, including those from an earlier version of the policy.
 
 ### Application Images
 
@@ -246,6 +263,8 @@ The template creates infrastructure for building custom workspace images:
 - **ECR repository** — One repository per application type. Stores the built container images.
 - **CodeBuild project** — Builds Dockerfiles from the `applications/` directory and pushes to ECR.
 - **IAM role** — CodeBuild service role with permissions for ECR push and CloudWatch Logs.
+
+The template builds the JupyterLab image on the first deploy. With `enable_default_vscode_app = true`, it also builds the VS Code image, whose workspaces users open over SSH from VS Code, Cursor or Kiro.
 
 ### IAM
 
@@ -289,7 +308,7 @@ The template provides two variable presets:
 |---|---|---|---|
 | cluster_name_prefix | `string` | `jupyter-deploy-eks` | Prefix for the EKS cluster name (template appends a unique suffix) |
 | region | `string` | `us-west-2` | AWS region where to deploy the resources |
-| kubernetes_version | `string` | `1.36` | Kubernetes version for the EKS cluster |
+| kubernetes_version | `string` | `1.37` | Kubernetes version for the EKS cluster |
 | domain | `string` | Required | Domain name for workspace URLs (must have a Route 53 hosted zone) |
 | subdomain | `string` | Required | Subdomain prefix for workspace URLs |
 | oauth_app_client_id | `string` | Required | Client ID of the GitHub OAuth app |
@@ -319,8 +338,6 @@ The template provides two variable presets:
 | workspace_router_chart_oci | `string` | See preset | OCI reference for the aws-oidc router chart |
 | workspace_router_chart_version | `string` | See preset | Version of the aws-oidc chart |
 | traefik_crd_chart_version | `string` | `1.15.0` | Version of the Traefik CRDs chart |
-| workspaces_default_access_type | `string` | `OwnerOnly` | Default access type for new workspaces (`OwnerOnly` or `Public`) |
-| workspaces_default_ownership_type | `string` | `OwnerOnly` | Default ownership type for new workspaces |
 | workspaces_idle_shutdown_enabled | `bool` | `true` | Enable automatic idle shutdown for workspaces |
 | workspaces_idle_shutdown_timeout_default | `number` | `60` | Default idle timeout in minutes (5-1440) |
 | workspaces_idle_shutdown_timeout_min | `number` | `15` | Minimum idle timeout users can set (advanced; lower values mainly serve testing) |
@@ -331,11 +348,20 @@ The template provides two variable presets:
 | workspace_app_jupyterlab_image_build | `string` | `v1` | Build tag (increment to trigger rebuild) |
 | workspace_app_claude_code_version | `string` | See preset | Claude Code version installed in the JupyterLab image |
 | workspace_app_codex_version | `string` | See preset | Codex CLI version installed in the JupyterLab image |
+| enable_shared_workspaces | `bool` | `true` | Let users create shared workspaces, which every member of the namespace opens and manages: offers the built-in shared cards (`jupyterlab-shared`, and `jupyterlab-gpu-shared` with `enable_default_gpu_pool`) in the single `default` namespace or the namespaces that list them; when off, `workspace_templates` configs with `access = "shared"` are refused |
+| enable_default_vscode_app | `bool` | `false` | Build the VS Code image and offer the VS Code card in the namespaces that list it, whose workspaces users open in VS Code, Cursor or Kiro over SSH with the `kubectl workspace` plugin |
+| workspace_app_vscode_image_name | `string` | See preset | ECR repository name for the VS Code image |
+| workspace_app_vscode_image_build | `string` | `v1` | Build tag (increment to trigger rebuild) |
+| workspace_app_ws_proxy_image_name | `string` | See preset | ECR repository name for the ws-proxy sidecar copy |
+| workspace_app_ws_proxy_image_build | `string` | `v1` | Build tag of the sidecar copy (increment to copy again) |
 | workspace_bedrock_enabled | `bool` | `true` | Give workspaces Bedrock credentials for Claude Code and Codex; a `workspace_namespaces` entry opts out with `bedrock = "false"` |
 | workspace_bedrock_inference_scope | `string` | `geo` | Inference profiles workspaces use: `geo` (requests stay in the region's geography) or `global` |
 | workspace_bedrock_model_patterns | `list(string)` | `["anthropic.claude-*", "openai.gpt-*"]` | Bedrock model IDs workspaces may invoke (IAM wildcards) |
-| workspace_templates | `list(map(string))` | `[]` | Named workspace template configs that pool entries offer as cards via their `templates` key |
-| enable_default_gpu_pool | `bool` | `false` | Append the built-in `workspace-gpu` entry and its `jupyterlab-gpu` template config; combining it with your own accelerator entries raises a plan-time error |
+| workspace_volume_snapshots_enabled | `bool` | `true` | Snapshot workspace volumes on a schedule (Data Lifecycle Manager); `jd down` deletes the snapshots |
+| workspace_volume_snapshot_interval_hours | `number` | `24` | Hours between two snapshots of a workspace volume (1, 2, 3, 4, 6, 8, 12 or 24) |
+| workspace_volume_snapshot_retain_count | `number` | `7` | Scheduled snapshots kept per workspace volume |
+| workspace_templates | `list(map(string))` | `[]` | Named workspace template configs that pool entries offer as cards via their `templates` key; `app = "vscode"` makes a config a VS Code card, `access = "shared"` a card whose workspaces every namespace member opens |
+| enable_default_gpu_pool | `bool` | `false` | Append the built-in `workspace-gpu` entry and its `jupyterlab-gpu` template config, `jupyterlab-gpu-shared` with `enable_shared_workspaces`, and `vscode-gpu` when `enable_default_vscode_app` is on; combining it with your own accelerator entries raises a plan-time error |
 | nvidia_device_plugin_version | `string` | `0.20.1` | Version of the NVIDIA device plugin chart (the template installs it when any pool entry sets `accelerator = "nvidia"`) |
 
 ## Outputs
@@ -357,6 +383,8 @@ The template provides two variable presets:
 | `get_started_url` | URL to the web UI |
 | `secret_arn` | ARN of the Secrets Manager secret storing the OAuth app client secret |
 | `jupyterlab_image_uri` | ECR image URI for the JupyterLab workspace image |
+| `vscode_image_uri` | ECR image URI for the VS Code workspace image; empty unless `enable_default_vscode_app` is true |
+| `ws_proxy_image_uri` | ECR image URI of the ws-proxy sidecar copy run by VS Code workspace pods; empty unless `enable_default_vscode_app` is true |
 | `kubeconfig_path` | Path to the local kubeconfig file for this cluster |
 | `workspace_bedrock_roles` | JSON-encoded map of workspace namespace to the IAM role granting its workspaces Bedrock |
 | `acm_certificate_arn` | ARN of the ACM certificate for the deployment domain |

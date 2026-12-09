@@ -32,6 +32,21 @@ EBS volumes cannot cross availability zones, so changing `availability_zone` on 
 
 The template creates an IAM role for the EC2 instance with permissions for SSM, Route 53, S3, and (optionally) EFS access.
 
+With `bedrock_enabled` set to `true` (the default), the template also creates a `bedrock-app` IAM
+role carrying only the Bedrock inference policy: it may invoke the models matching
+`bedrock_model_patterns` through the inference profiles that `bedrock_inference_scope` selects, and
+only the instance role may assume it. A `bedrock-sidecar` container assumes it every 15 minutes and
+publishes the credentials to a file that the Jupyter container mounts read-only. The Jupyter
+container holds a fixed address on its own docker network, and a host firewall rule cuts that
+address off from the instance metadata service, so the default AWS SDK credential chain in the
+container (the agents, `boto3`) resolves to the `bedrock-app` credentials and not the instance
+role's. The instance requires IMDSv2
+with a hop limit of 2 so that the sidecar and Traefik (Route 53 ACME), one docker-bridge hop away,
+can read the instance role credentials: Traefik shares the Jupyter network to route to it but
+keeps its own address there, which the rule does not match. The Jupyter container still mounts `/var/run/docker.sock`,
+through which a user can reach the host and therefore the instance role; removing that mount is
+tracked separately.
+
 The template creates two AWS Secrets Manager secrets:
 - One to store the OAuth App client secret
 - One to store TLS certificates from Let's Encrypt, ensuring they persist across instance replacements
@@ -54,6 +69,12 @@ The template creates an SSM startup document that orchestrates instance configur
 | `jupyter-reset.sh` | Fallback if Jupyter fails to start |
 | `pyproject.jupyter.toml` | Python dependencies for the Jupyter environment |
 | `jupyter_server_config.py` | Jupyter server settings |
+| `claude-managed-settings.json` | Claude Code system settings (Bedrock, no auto-update) |
+| `codex-config.toml` | Codex system configuration (Bedrock provider and model) |
+| `pick-codex-model.py` | Picks the Codex model from the Codex release's catalog at image build |
+| `bedrock-sidecar/Dockerfile` | Bedrock credential sidecar image (AWS CLI) |
+| `bedrock-sidecar/refresh.sh` | Assumes the `bedrock-app` role every 15 minutes and publishes its credentials |
+| `aws-config` | AWS config of the Jupyter container: reads the published credentials through `credential_process` |
 | `dockerfile.logrotator` | Log rotation sidecar container |
 | `logrotator-start.sh.tftpl` | Logrotate configuration |
 | `fluent-bit.conf` | Fluent-bit log collection configuration |
@@ -85,6 +106,17 @@ Fluent-bit collects Docker service logs and writes them to `/var/log/services` o
 The template provides two variable presets:
 - **`defaults-all.tfvars`** — comprehensive preset with all recommended values
 - **`defaults-base.tfvars`** — minimal preset that prompts for instance type and volume size
+
+## Requirements
+
+| Name | Version |
+|---|---|
+| terraform | >= 1.5.7 |
+| aws | >= 5.84 |
+| local | >= 2.0 |
+| null | >= 3.0 |
+| random | >= 3.0 |
+| time | >= 0.9 |
 
 ## Terraform Modules
 
@@ -132,6 +164,11 @@ The template provides two variable presets:
 | additional_ebs_mounts | `list(map(string))` | `[]` | Elastic block stores to mount on the notebook home directory |
 | additional_efs_mounts | `list(map(string))` | `[]` | Elastic file systems to mount on the notebook home directory |
 | ebs_snapshot_ids | `map(string)` | `{}` | Map of volume name to the EBS snapshot to create it from; written by `jd config --restore-volumes` |
+| claude_code_version | `string` | `2.1.325` | The Claude Code version installed in the Jupyter image |
+| codex_version | `string` | `0.169.0` | The Codex CLI version installed in the Jupyter image |
+| bedrock_enabled | `bool` | `true` | Whether Claude Code and Codex may call Amazon Bedrock, through the `bedrock-app` role |
+| bedrock_inference_scope | `string` | `geo` | The Bedrock inference profiles to use: `geo` (the region's geography) or `global` |
+| bedrock_model_patterns | `list(string)` | `["anthropic.claude-*", "openai.gpt-*"]` | The Bedrock model IDs the `bedrock-app` role may invoke, as IAM wildcards without the inference profile prefix |
 
 ## Outputs
 

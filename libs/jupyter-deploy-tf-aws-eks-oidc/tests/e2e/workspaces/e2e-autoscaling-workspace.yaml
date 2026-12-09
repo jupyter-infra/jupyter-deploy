@@ -6,5 +6,3 @@ metadata:
 spec:
   displayName: "E2E Autoscaling Workspace"
   desiredStatus: Running
-  ownershipType: Public
-  accessType: Public

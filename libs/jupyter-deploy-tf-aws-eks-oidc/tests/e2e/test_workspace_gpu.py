@@ -4,11 +4,13 @@ One enable_default_gpu_pool on->off window: the first case turns the flag on
 (jd config + jd up), the ordered cases run the kubectl and UI critical paths
 (each running the torch/CUDA notebook) plus the scale-to-zero check, and the
 last case turns the flag off and verifies the pool tears down fully (#349).
-gpu_pool_flag_guard restores the flag if any case leaves the window open.
+gpu_pool_flag_guard restores the flag if any case leaves the window open. Both flips
+write the variables.yaml override: jd config exposes the flag only as a set-true option.
 Gated on JD_E2E_GPU_ENABLED (needs G/VT on-demand quota in the account).
 """
 
 import contextlib
+import os
 from collections.abc import Generator
 from pathlib import Path
 
@@ -23,8 +25,10 @@ from pytest_jupyter_deploy.polling import poll
 from pytest_jupyter_deploy.workspaces.kubectl import (
     kubectl_apply_workspace,
     kubectl_delete_workspace,
+    kubectl_delete_workspaces_of_templates,
     kubectl_get_workspace_access_url,
 )
+from pytest_jupyter_deploy.workspaces.template import get_template
 from pytest_jupyter_deploy.workspaces.web_app import WebAppNavigator
 
 from .constants import (
@@ -33,6 +37,7 @@ from .constants import (
     GPU_POOL_FLAG,
     GPU_ROLE,
     GPU_ROLE_SELECTOR,
+    GPU_SHARED_TEMPLATE_NAME,
     GPU_TEMPLATE_DISPLAY_NAME,
     GPU_TEMPLATE_NAME,
     GPU_WORKSPACE,
@@ -62,47 +67,26 @@ def _gpu_node_count() -> int:
     return len(get_node_names(GPU_ROLE_SELECTOR))
 
 
-def _apply_gpu_pool_flag(e2e_deployment: EndToEndDeployment, enabled: bool) -> None:
-    """Record the flag in variables.yaml, then apply with jd config + jd up.
-
-    jd config exposes the variable only as a set-true flag (typer generates no
-    --no- form for explicitly named bool options), so both directions go
-    through the variables.yaml override.
-    """
-    e2e_deployment.update_override_value(GPU_POOL_FLAG, enabled)
-    e2e_deployment.ensure_deployed_with([])
-
-
 @pytest.fixture(scope="module")
 def gpu_pool_flag_guard(e2e_deployment: EndToEndDeployment) -> Generator[None, None, None]:
     """Restore enable_default_gpu_pool to its pre-module value if a case left it flipped."""
     e2e_deployment.ensure_deployed()
-    original = bool(e2e_deployment.read_override_value(GPU_POOL_FLAG))
+    flag_was_on = e2e_deployment.get_bool_variable_value(GPU_POOL_FLAG)
+    overrides = e2e_deployment.snapshot_overrides([GPU_POOL_FLAG])
     yield
-    if bool(e2e_deployment.read_override_value(GPU_POOL_FLAG)) != original:
+    if e2e_deployment.get_bool_variable_value(GPU_POOL_FLAG) != flag_was_on:
         # A live GPU pod pins the pool; drop leftovers before the restoring apply.
-        # The UI case's workspace name is generated at create time, so select by the
-        # template label instead: the operator's defaulting webhook stamps it on every
-        # workspace and admission is failurePolicy=Fail, so it cannot be absent.
         with contextlib.suppress(Exception):
-            run_kubectl(
-                "delete",
-                "workspaces",
-                "-n",
-                WORKSPACE_NAMESPACE,
-                "-l",
-                f"workspace.jupyter.org/template-name={GPU_TEMPLATE_NAME}",
-                check=True,
-            )
-        _apply_gpu_pool_flag(e2e_deployment, original)
+            kubectl_delete_workspaces_of_templates([GPU_TEMPLATE_NAME, GPU_SHARED_TEMPLATE_NAME], WORKSPACE_NAMESPACE)
+        e2e_deployment.restore_overrides(overrides)
 
 
 @pytest.mark.order(ORDER_GPU)
 @skip_if_testvars_not_set(["JD_E2E_GPU_ENABLED"])
 def test_enable_gpu_pool(e2e_deployment: EndToEndDeployment) -> None:
-    """Enabling the flag creates the workspace-gpu pool and installs the device plugin."""
+    """Enabling the flag creates the workspace-gpu pool, the device plugin, and a private and a shared GPU card."""
     e2e_deployment.ensure_deployed()
-    _apply_gpu_pool_flag(e2e_deployment, True)
+    e2e_deployment.ensure_deployed_with_overrides({GPU_POOL_FLAG: True})
 
     assert not resource_absent("nodepools.karpenter.sh", GPU_NODEPOOL), (
         "workspace-gpu NodePool missing after enabling enable_default_gpu_pool"
@@ -118,6 +102,12 @@ def test_enable_gpu_pool(e2e_deployment: EndToEndDeployment) -> None:
         f"device plugin daemonset missing: {daemonset.stdout} {daemonset.stderr}"
     )
 
+    for name, pinned in ((GPU_TEMPLATE_NAME, "OwnerOnly"), (GPU_SHARED_TEMPLATE_NAME, "Public")):
+        spec = get_template(name, WORKSPACE_NAMESPACE)["spec"]
+        assert (spec["defaultAccessType"], spec["defaultOwnershipType"]) == (pinned, pinned), (
+            f"{name} should pin {pinned}: {spec['defaultAccessType']}/{spec['defaultOwnershipType']}"
+        )
+
 
 @pytest.mark.order(ORDER_GPU + 1)
 @skip_if_testvars_not_set(["JD_E2E_GPU_ENABLED", "JD_E2E_USER"])
@@ -125,6 +115,7 @@ def test_enable_gpu_pool(e2e_deployment: EndToEndDeployment) -> None:
 def test_kubectl_gpu_workspace_runs_cuda_notebook(
     e2e_deployment: EndToEndDeployment,
     dex_oauth_app: DexGitHubOAuth2ProxyApplication,
+    impersonation_group: str,
 ) -> None:
     """kubectl critical path: create from the GPU template, await, open, torch sees CUDA.
 
@@ -138,7 +129,10 @@ def test_kubectl_gpu_workspace_runs_cuda_notebook(
         kubectl_delete_workspace(GPU_WORKSPACE)
         poll(lambda: _gpu_node_count() == 0, timeout_s=300, msg="pre-test cleanup: gpu node did not terminate")
 
-    kubectl_apply_workspace(GPU_WORKSPACE, WORKSPACES_DIR)
+    # The GPU card pins OwnerOnly: the browser user creates the workspace it then opens.
+    kubectl_apply_workspace(
+        GPU_WORKSPACE, WORKSPACES_DIR, as_user=f"github:{os.environ['JD_E2E_USER']}", as_groups=[impersonation_group]
+    )
     try:
         # First start provisions a node and pulls the image; allow minutes.
         e2e_deployment.cli.poll_scoped_server_status(GPU_WORKSPACE, "Running", timeout_s=600)
@@ -258,7 +252,7 @@ def test_disable_gpu_pool_deletes_nodepool_and_ec2nodeclass(e2e_deployment: EndT
     """
     e2e_deployment.ensure_deployed()
 
-    _apply_gpu_pool_flag(e2e_deployment, False)
+    e2e_deployment.ensure_deployed_with_overrides({GPU_POOL_FLAG: False})
     poll(
         lambda: _gpu_node_count() == 0,
         timeout_s=300,
