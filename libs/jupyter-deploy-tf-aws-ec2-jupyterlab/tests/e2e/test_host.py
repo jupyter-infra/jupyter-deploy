@@ -34,6 +34,7 @@ proxy run. A test's name is part of its selection contract when `-k` is the only
 """
 
 import contextlib
+import re
 import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -242,7 +243,9 @@ def _observe_failure(e2e_deployment: EndToEndDeployment, cmd: list[str]) -> _Com
 
 
 def _plan_log(e2e_deployment: EndToEndDeployment) -> str:
-    """Run `jd config` and return its plan log, whitespace-collapsed for substring assertions.
+    """Run `jd config` and return its plan log, flattened for substring assertions.
+
+    The log keeps the engine's color codes, which split "must be replaced" mid-phrase.
 
     A failed `jd config` returns its error instead of raising: the host is stopped at this point,
     and aborting here would leave it stopped and lose every other observation of the cycle.
@@ -252,7 +255,7 @@ def _plan_log(e2e_deployment: EndToEndDeployment) -> str:
         log = e2e_deployment.cli.run_command(["jupyter-deploy", "history", "show", "config"]).stdout
     except JDCliError as e:
         log = str(e)
-    return " ".join(log.split())
+    return " ".join(re.sub(r"\x1b\[[0-9;]*m", "", log).split())
 
 
 def _flag_present(e2e_deployment: EndToEndDeployment, path: str) -> bool:
