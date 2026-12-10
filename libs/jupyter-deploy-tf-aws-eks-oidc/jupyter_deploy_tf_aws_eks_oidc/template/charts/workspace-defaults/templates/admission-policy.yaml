@@ -1,0 +1,64 @@
+{{- /*
+Keeps every workspace on the card it was created from, for the workspaces of the namespaces
+this deployment serves (the workspaces-enabled label). The operator lets an update change
+spec.templateRef and validates the result against the new card only, so one edit that also sets
+the new card's access and ownership types passes its pins. Moving between a private and a shared
+card would carry the home volume across: a namespace member's startup scripts would then run as
+the owner, with the owner's private storage, or the owner's private home would open to the
+namespace. Cluster admins may move a workspace. Runs after the operator's defaulting, which
+refills a cleared templateRef with the namespace's default card. Deletion-time updates
+(finalizer removal) are exempt.
+TODO: drop once the operator refuses such template changes itself (jupyter-infra/jupyter-k8s#523).
+*/}}
+{{- if .Values.admissionPolicy.create }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: jupyter-deploy-workspace-cards
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    # resourceRules is an atomic list: a field the server defaults inside it (scope)
+    # makes every kubectl apply replace the list, so the rule spells out each one.
+    resourceRules:
+      - apiGroups: ["workspace.jupyter.org"]
+        apiVersions: ["*"]
+        operations: ["UPDATE"]
+        resources: ["workspaces"]
+        scope: "*"
+  matchConditions:
+    - name: not-being-deleted
+      expression: "!has(object.metadata.deletionTimestamp)"
+  # The card is its name and namespace: the operator resolves a template in the workspace's
+  # namespace or the shared one, and an unset namespace means the workspace's own.
+  variables:
+    - name: oldTemplateNamespace
+      expression: >-
+        has(oldObject.spec.templateRef.namespace) && oldObject.spec.templateRef.namespace != '' ?
+        oldObject.spec.templateRef.namespace : oldObject.metadata.namespace
+    - name: newTemplateNamespace
+      expression: >-
+        has(object.spec.templateRef.namespace) && object.spec.templateRef.namespace != '' ?
+        object.spec.templateRef.namespace : object.metadata.namespace
+  validations:
+    - expression: >-
+        !has(oldObject.spec.templateRef) ||
+        (has(object.spec.templateRef) && object.spec.templateRef.name == oldObject.spec.templateRef.name &&
+          variables.newTemplateNamespace == variables.oldTemplateNamespace) ||
+        {{ .Values.admissionPolicy.adminGroup | quote }} in request.userInfo.groups
+      messageExpression: >-
+        'a workspace keeps the card it was created from (' + variables.oldTemplateNamespace + '/' +
+        oldObject.spec.templateRef.name + '): create a new workspace from the other card instead.'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: jupyter-deploy-workspace-cards
+spec:
+  policyName: jupyter-deploy-workspace-cards
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        workspace.jupyter.org/workspaces-enabled: "true"
+{{- end }}

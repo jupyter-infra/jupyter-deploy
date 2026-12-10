@@ -37,6 +37,59 @@ spec:
         - port: 8888
           protocol: TCP
 ---
+# Source: workspace-defaults/templates/admission-policy.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: jupyter-deploy-workspace-cards
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    # resourceRules is an atomic list: a field the server defaults inside it (scope)
+    # makes every kubectl apply replace the list, so the rule spells out each one.
+    resourceRules:
+      - apiGroups: ["workspace.jupyter.org"]
+        apiVersions: ["*"]
+        operations: ["UPDATE"]
+        resources: ["workspaces"]
+        scope: "*"
+  matchConditions:
+    - name: not-being-deleted
+      expression: "!has(object.metadata.deletionTimestamp)"
+  # The card is its name and namespace: the operator resolves a template in the workspace's
+  # namespace or the shared one, and an unset namespace means the workspace's own.
+  variables:
+    - name: oldTemplateNamespace
+      expression: >-
+        has(oldObject.spec.templateRef.namespace) && oldObject.spec.templateRef.namespace != '' ?
+        oldObject.spec.templateRef.namespace : oldObject.metadata.namespace
+    - name: newTemplateNamespace
+      expression: >-
+        has(object.spec.templateRef.namespace) && object.spec.templateRef.namespace != '' ?
+        object.spec.templateRef.namespace : object.metadata.namespace
+  validations:
+    - expression: >-
+        !has(oldObject.spec.templateRef) ||
+        (has(object.spec.templateRef) && object.spec.templateRef.name == oldObject.spec.templateRef.name &&
+          variables.newTemplateNamespace == variables.oldTemplateNamespace) ||
+        "cluster-workspace-admin" in request.userInfo.groups
+      messageExpression: >-
+        'a workspace keeps the card it was created from (' + variables.oldTemplateNamespace + '/' +
+        oldObject.spec.templateRef.name + '): create a new workspace from the other card instead.'
+---
+# Source: workspace-defaults/templates/admission-policy.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: jupyter-deploy-workspace-cards
+spec:
+  policyName: jupyter-deploy-workspace-cards
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        workspace.jupyter.org/workspaces-enabled: "true"
+---
 # Source: workspace-defaults/templates/workspace-template.yaml
 apiVersion: workspace.jupyter.org/v1alpha1
 kind: WorkspaceTemplate
@@ -89,14 +142,20 @@ spec:
     initialDelaySeconds: 2
     periodSeconds: 3
     failureThreshold: 30
+  # Private cards run as their owner, with the namespace gid as a supplemental group;
+  # shared (Public) cards run as the namespace. The operator allocates each user's uid
+  # and resolves these templates on every workspace create and update. The uid sits on
+  # the container, not the pod, so the VS Code ws-proxy sidecar keeps its own.
   defaultPodSecurityContext:
-    fsGroup: 1000
-  # The workspace container runs as jovyan (uid 1000), whatever user its image declares.
-  # runAsNonRoot needs the numeric runAsUser: the images name their user. Pod-level
-  # settings would also bind the VS Code ws-proxy sidecar.
+    runAsNonRoot: true
+    supplementalGroupsPolicy: Strict
+    fsGroupChangePolicy: OnRootMismatch
+    fsGroup: "{{ .User.Gid }}"
+    supplementalGroups:
+      - "{{ .Namespace.Gid }}"
   defaultContainerSecurityContext:
-    runAsUser: 1000
-    runAsGroup: 1000
+    runAsUser: "{{ .User.Uid }}"
+    runAsGroup: "{{ .User.Gid }}"
     runAsNonRoot: true
     allowPrivilegeEscalation: false
     capabilities:
@@ -105,6 +164,10 @@ spec:
     allow: false
   containerSecurityContextOverrides:
     allow: false
+  # Workspaces mount the card's volumes and nothing else, and run no init container of
+  # their own: either could reach a claim outside the card's directories.
+  allowSecondaryStorages: false
+  allowCustomInitContainers: false
   defaultNodeSelector:
     jupyter-deploy/role: workspaces
   defaultTolerations:
