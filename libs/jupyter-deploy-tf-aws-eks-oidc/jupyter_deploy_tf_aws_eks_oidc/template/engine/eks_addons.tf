@@ -51,6 +51,7 @@ resource "null_resource" "cluster_addons" {
     aws_eks_addon.ebs_csi_driver,
     aws_eks_addon.cert_manager,
     aws_eks_addon.external_dns,
+    aws_eks_addon.efs_csi_driver,
   ]
 }
 

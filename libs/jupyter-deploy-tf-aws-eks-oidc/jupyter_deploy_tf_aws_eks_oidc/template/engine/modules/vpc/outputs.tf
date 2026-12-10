@@ -43,3 +43,8 @@ output "private_subnet_ids" {
     aws_internet_gateway.this,
   ]
 }
+
+# Known at plan time, unlike private_subnet_ids, so a caller can count over the subnets.
+output "private_subnet_count" {
+  value = length(aws_subnet.private)
+}
