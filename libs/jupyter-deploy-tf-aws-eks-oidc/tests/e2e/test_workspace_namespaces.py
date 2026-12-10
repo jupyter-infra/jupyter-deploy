@@ -45,14 +45,15 @@ from .constants import (
     NS_SMALL_TEMPLATE,
     NS_SMALL_TEMPLATE_CONFIG,
     ORDER_NAMESPACES,
-    REMOTE_ACCESS_FLAG,
     ROUTER_NAMESPACE,
     ROUTER_POD_LABELS,
     SHARED_WORKSPACE_TEMPLATE,
     VSCODE_TEMPLATE_NAME,
+    WORKSPACE_NAMESPACE,
     WORKSPACE_STOP_PATCH,
     WORKSPACES_DIR,
 )
+from .overrides import offered_cards
 
 pytestmark = [
     pytest.mark.usefixtures("kubernetes_cluster_login"),
@@ -156,12 +157,12 @@ def test_team_mapped_to_no_namespace(mapped: dict[str, Any]) -> None:
 @pytest.mark.order(ORDER_NAMESPACES + 4)
 @skip_if_testvars_not_set(NS_REQUIRED_VARS)
 def test_templates_offered_per_namespace(e2e_deployment: EndToEndDeployment, mapped: dict[str, Any]) -> None:
-    """e2e-cpu-small runs in e2e-ns-a only; the VS Code card, when on, is offered where listed and not in e2e-ns-b."""
+    """e2e-cpu-small runs in e2e-ns-a only; a declared VS Code card is offered where listed, not in e2e-ns-b."""
     accepted, rejected_name = "e2e-ns-small-a", "e2e-ns-small-b"
     rbac = _rbac_team()
     # Every workspace namespace gets the JupyterLab card; the VS Code card only where the entry lists it.
     expected_a = {DEFAULT_WORKSPACE_TEMPLATE, NS_SMALL_TEMPLATE}
-    if e2e_deployment.get_bool_variable_value(REMOTE_ACCESS_FLAG):
+    if VSCODE_TEMPLATE_NAME in offered_cards(e2e_deployment):
         expected_a.add(VSCODE_TEMPLATE_NAME)
     try:
         assert list_template_names(NS_A, as_user=_user(), as_groups=_group(rbac)) == expected_a
@@ -274,27 +275,35 @@ def test_plan_time_validation(
 
 @pytest.mark.order(ORDER_NAMESPACES + 9)
 @skip_if_testvars_not_set(NS_REQUIRED_VARS)
-def test_vscode_card_listed_without_remote_access_is_refused(
-    e2e_deployment: EndToEndDeployment, mapped: dict[str, Any]
-) -> None:
-    """`jd config` refuses a namespace entry listing the built-in vscode card while enable_default_vscode_app is off."""
-    if e2e_deployment.get_bool_variable_value(REMOTE_ACCESS_FLAG):
-        pytest.skip("the deployment has enable_default_vscode_app on")
-    error = e2e_deployment.config_refused_with_override(
-        "workspace_namespaces",
-        [*mapped["workspace_namespaces"][:2], {**mapped["workspace_namespaces"][2], "templates": "vscode"}],
-    )
-    assert f'built-in "vscode" card, which needs enable_default_vscode_app = true: {NS_B}' in error, error
+def test_card_no_pool_lists_is_dormant(e2e_deployment: EndToEndDeployment, mapped: dict[str, Any]) -> None:
+    """A card no workspace_nodepools entry lists renders nowhere, though the default namespace's entry lists it.
+
+    The mapping gives default every declared card, the preset's VS Code card included unless a pool or
+    enable_default_vscode_app lists it. GPU cards are left out: the GPU flag lists them on the gpu pool
+    while it is on.
+    """
+    listed = offered_cards(e2e_deployment)
+    dormant = [
+        card["name"]
+        for card in e2e_deployment.get_list_of_maps_variable_value("workspace_templates")
+        if card["name"] not in listed and "gpus" not in card
+    ]
+    if not dormant:
+        pytest.skip("every declared card without gpus is listed by a pool")
+    offered = list_template_names(WORKSPACE_NAMESPACE)
+    assert not set(dormant) & offered, f"dormant cards rendered in {WORKSPACE_NAMESPACE}: {set(dormant) & offered}"
 
 
 @pytest.mark.order(ORDER_NAMESPACES + 9)
 @skip_if_testvars_not_set(NS_REQUIRED_VARS)
-def test_shared_card_listed_without_the_flag_is_refused(
+def test_card_mounting_an_undeclared_volume_is_refused(
     e2e_deployment: EndToEndDeployment, mapped: dict[str, Any]
 ) -> None:
-    """`jd config` refuses a namespace entry listing the shared card while enable_shared_workspaces is off."""
-    error = e2e_deployment.config_refused_with_override("enable_shared_workspaces", False)
-    assert "built-in shared card" in error and "needs enable_shared_workspaces = true: default" in error, error
+    """`jd config` refuses a card whose volumes key names an EFS volume workspace_volumes_efs does not declare."""
+    configs = e2e_deployment.get_list_of_maps_variable_value("workspace_templates")
+    default = {**configs[0], "volumes": "efs-e2e-undeclared"}
+    error = e2e_deployment.config_refused_with_override("workspace_templates", [default, *configs[1:]])
+    assert f"{default['name']} mounts efs-e2e-undeclared, which no workspace_volumes_efs entry declares" in error, error
 
 
 @pytest.mark.order(ORDER_NAMESPACES + 10)

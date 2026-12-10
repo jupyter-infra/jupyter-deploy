@@ -25,6 +25,9 @@ SEEDED_WORKSPACES = ["e2e-jupyterlab-other-public", "e2e-jupyterlab-other-privat
 # Ordered mutating GPU cases (test_workspace_gpu) run as one
 # enable_default_gpu_pool on->off window; the ordinal keeps them contiguous.
 ORDER_GPU = 10
+# Ordered mutating VS Code GPU cases (test_workspace_remote_gpu, gpu marker): both flags on->off,
+# right after the GPU window (10 to 14); CI runs both in its GPU job.
+ORDER_REMOTE_GPU = 15
 # Ordered mutating workspace-namespace cases: the single -> multi migration module
 # first, then test_workspace_namespaces, which applies one mapping for all its cases;
 # together they take the ordinals 20 to 31.
@@ -33,6 +36,8 @@ ORDER_NAMESPACES = 20
 GPU_POOL_FLAG = "enable_default_gpu_pool"
 # The preset pool with alias gpu, deployed with the flag; it offers the cards the flag adds.
 GPU_NODEPOOL = "workspace-gpu"
+# The preset's pool with alias cpu, where the CPU cards run.
+CPU_NODEPOOL = "workspace-cpu"
 GPU_WORKSPACE = "e2e-gpu-workspace"
 GPU_TEMPLATE_NAME = "jupyterlab-gpu"
 GPU_SHARED_TEMPLATE_NAME = "jupyterlab-gpu-shared"
@@ -88,7 +93,7 @@ WORKSPACE_START_PATCH = '{"spec":{"desiredStatus":"Running"}}'
 # exists while a pool lists a card with app = "vscode", which the flag does for the vscode card.
 ORDER_REMOTE_ACCESS = 40
 REMOTE_ACCESS_FLAG = "enable_default_vscode_app"
-# Lists the shared card on the first CPU pool, and the GPU pool's shared card.
+# Lists the shared card on the cpu pool, and the shared GPU card on the gpu pool.
 SHARED_WORKSPACES_FLAG = "enable_shared_workspaces"
 VSCODE_TEMPLATE_NAME = "vscode"
 VSCODE_TEMPLATE_CONFIG = {"name": VSCODE_TEMPLATE_NAME, "alias": "vscode", "app": "vscode", "display_name": "VS Code"}
@@ -96,7 +101,7 @@ VSCODE_TEMPLATE_CONFIG = {"name": VSCODE_TEMPLATE_NAME, "alias": "vscode", "app"
 JUPYTERLAB_IMAGE_NAME = "jupyterlab"
 VSCODE_IMAGE_NAME = "vscode"
 SIDECAR_IMAGE_NAME = "ws-proxy"
-# The VS Code GPU card the GPU pool offers while the vscode card is listed.
+# The VS Code GPU card the GPU flag lists on the gpu pool while enable_default_vscode_app is on.
 VSCODE_GPU_TEMPLATE_NAME = "vscode-gpu"
 VSCODE_GPU_TEMPLATE_CONFIG = {
     "name": VSCODE_GPU_TEMPLATE_NAME,
@@ -108,6 +113,7 @@ VSCODE_GPU_TEMPLATE_CONFIG = {
     "memory": "12Gi",
 }
 VSCODE_WORKSPACE = "e2e-vscode-workspace"
+VSCODE_GPU_WORKSPACE = "e2e-vscode-gpu-workspace"
 # A pool-bound VS Code config the first CPU pool offers during the window, pinned to a small shape.
 VSCODE_SMALL_TEMPLATE = "e2e-vscode-small"
 VSCODE_SMALL_TEMPLATE_CONFIG = {

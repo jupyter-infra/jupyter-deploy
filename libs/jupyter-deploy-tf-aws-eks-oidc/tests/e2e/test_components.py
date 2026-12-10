@@ -231,7 +231,7 @@ def test_helmrelease_component_status_deployed(e2e_deployment: EndToEndDeploymen
 
 @pytest.mark.usefixtures("kubernetes_cluster_login")
 def test_daemonset_component_status_ready(e2e_deployment: EndToEndDeployment) -> None:
-    """Verify DaemonSet components (aws-node, kube-proxy) report Ready (#298)."""
+    """Verify DaemonSet components (aws-node, kube-proxy, efs-csi-node) report Ready (#298)."""
     e2e_deployment.ensure_deployed()
 
     daemonset_names = _get_daemonset_names(e2e_deployment)
@@ -239,7 +239,7 @@ def test_daemonset_component_status_ready(e2e_deployment: EndToEndDeployment) ->
     assert "kube-proxy" in daemonset_names, f"Expected kube-proxy DaemonSet component, got: {daemonset_names}"
 
     # Core add-on DaemonSets are always present; fluent-bit only when logging is enabled.
-    for name in ("aws-node", "kube-proxy"):
+    for name in ("aws-node", "kube-proxy", "efs-csi-node"):
         _poll_component_status(e2e_deployment, name, "Ready")
 
 
