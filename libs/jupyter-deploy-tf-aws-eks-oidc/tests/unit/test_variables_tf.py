@@ -133,15 +133,17 @@ class TestWorkspaceTemplatesValidation(unittest.TestCase):
         )
 
     def test_vscode_config_without_idle_minutes_is_accepted(self) -> None:
-        result = self._plan('[{name = "vscode-p", app = "vscode", gpus = "1", cpu = "8", memory = "32Gi"}]')
+        result = self._plan(
+            '[{name = "jupyterlab"}, {name = "vscode-p", app = "vscode", gpus = "1", cpu = "8", memory = "32Gi"}]'
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_jupyterlab_config_accepts_idle_minutes(self) -> None:
-        result = self._plan('[{name = "jupyterlab-p", idle_minutes = "30"}]')
+        result = self._plan('[{name = "jupyterlab"}, {name = "jupyterlab-p", idle_minutes = "30"}]')
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_vscode_config_refuses_idle_minutes(self) -> None:
-        result = self._plan('[{name = "vscode-p", app = "vscode", idle_minutes = "30"}]')
+        result = self._plan('[{name = "jupyterlab"}, {name = "vscode-p", app = "vscode", idle_minutes = "30"}]')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
             'workspace_templates configs with app = "vscode" cannot set idle_minutes: '
@@ -150,47 +152,179 @@ class TestWorkspaceTemplatesValidation(unittest.TestCase):
         )
 
     def test_unknown_app_is_refused(self) -> None:
-        result = self._plan('[{name = "rstudio", app = "rstudio"}]')
+        result = self._plan('[{name = "jupyterlab"}, {name = "rstudio", app = "rstudio"}]')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
             'Each workspace_templates app, when set, must be "jupyterlab" or "vscode".', _diagnostic_text(result)
         )
 
-    def test_built_in_card_names_are_reserved(self) -> None:
-        for name in ("jupyterlab", "jupyterlab-shared", "vscode"):
-            with self.subTest(name=name):
-                result = self._plan(f'[{{name = "{name}"}}]')
+    def test_empty_list_is_refused(self) -> None:
+        result = self._plan("[]")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("workspace_templates must list at least one card", _diagnostic_text(result))
+
+    def test_default_card_must_be_named_jupyterlab(self) -> None:
+        result = self._plan('[{name = "lab"}, {name = "jupyterlab-shared", access = "shared"}]')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('must be named "jupyterlab"', _diagnostic_text(result))
+
+    def test_former_built_in_names_are_ordinary_cards(self) -> None:
+        result = self._plan(
+            '[{name = "jupyterlab"}, {name = "jupyterlab-shared", access = "shared"}, '
+            '{name = "vscode", app = "vscode"}]'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_unknown_key_is_refused(self) -> None:
+        result = self._plan('[{name = "jupyterlab", volume = "efs-team"}]')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Each workspace_templates entry may only set the keys", _diagnostic_text(result))
+
+    def test_volume_references_are_accepted(self) -> None:
+        result = self._plan('[{name = "jupyterlab", volumes = "efs-team, efs-home:.claude,efs-data:data_1"}]')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_malformed_volume_references_are_refused(self) -> None:
+        for volumes in ("team", "s3-team", "efs-Team", "efs-team:", "efs-team:../etc", "efs-team:a/b", "efs-team:.."):
+            with self.subTest(volumes=volumes):
+                result = self._plan(f'[{{name = "jupyterlab", volumes = "{volumes}"}}]')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(
-                    '"jupyterlab", "jupyterlab-shared" and "vscode" are reserved for the built-in cards.',
-                    _diagnostic_text(result),
+                    "Each workspace_templates volumes reference must read efs-<volume name>", _diagnostic_text(result)
                 )
 
     def test_both_access_values_are_accepted(self) -> None:
         for access in ("private", "shared"):
             with self.subTest(access=access):
-                result = self._plan(f'[{{name = "lab-team", access = "{access}"}}]')
+                result = self._plan(f'[{{name = "jupyterlab"}}, {{name = "lab-team", access = "{access}"}}]')
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_unknown_access_is_refused(self) -> None:
-        result = self._plan('[{name = "lab-team", access = "public"}]')
+        result = self._plan('[{name = "jupyterlab"}, {name = "lab-team", access = "public"}]')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
             'Each workspace_templates access, when set, must be "private" or "shared".', _diagnostic_text(result)
         )
 
     def test_private_vscode_config_is_accepted(self) -> None:
-        result = self._plan('[{name = "vscode-team", app = "vscode", access = "private"}]')
+        result = self._plan('[{name = "jupyterlab"}, {name = "vscode-team", app = "vscode", access = "private"}]')
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_shared_vscode_config_is_refused(self) -> None:
-        result = self._plan('[{name = "vscode-team", app = "vscode", access = "shared"}]')
+        result = self._plan('[{name = "jupyterlab"}, {name = "vscode-team", app = "vscode", access = "shared"}]')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
             'workspace_templates configs with app = "vscode" cannot set access = "shared": '
             "VS Code workspaces are private only.",
             _diagnostic_text(result),
         )
+
+
+@_SKIP_WITHOUT_TERRAFORM
+class TestWorkspaceVolumesEfsValidation(unittest.TestCase):
+    """The workspace_volumes_efs validation rules, evaluated by terraform."""
+
+    root: ClassVar[tempfile.TemporaryDirectory[str]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.root = tempfile.TemporaryDirectory()
+        (Path(cls.root.name) / "variables.tf").write_text(_variable_block("workspace_volumes_efs"))
+        init = _terraform(cls.root.name, "init", "-backend=false", "-input=false")
+        assert init.returncode == 0, init.stderr
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.root.cleanup()
+
+    def _plan(self, volumes: str) -> subprocess.CompletedProcess[str]:
+        return _terraform(
+            self.root.name, "plan", "-refresh=false", "-input=false", f"-var=workspace_volumes_efs={volumes}"
+        )
+
+    def test_one_volume_per_sharing_mode_is_accepted(self) -> None:
+        for volumes in ("[]", '[{name = "team"}, {name = "home", sharing = "user", default_mount_point = ".claude"}]'):
+            with self.subTest(volumes=volumes):
+                result = self._plan(volumes)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_two_volumes_of_one_sharing_mode_are_refused(self) -> None:
+        for volumes in (
+            '[{name = "a"}, {name = "b", sharing = "namespace"}]',
+            '[{name = "a", sharing = "user"}, {name = "b", sharing = "user"}]',
+        ):
+            with self.subTest(volumes=volumes):
+                result = self._plan(volumes)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(
+                    "workspace_volumes_efs holds at most one volume per sharing mode", _diagnostic_text(result)
+                )
+
+    def test_unknown_sharing_mode_is_refused(self) -> None:
+        result = self._plan('[{name = "org", sharing = "multiple"}]')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            'Each workspace_volumes_efs sharing, when set, must be "namespace" or "user".', _diagnostic_text(result)
+        )
+
+    def test_invalid_names_are_refused(self) -> None:
+        for name in ("", "Team", "-team", "team_a", "a" * 33):
+            with self.subTest(name=name):
+                result = self._plan(f'[{{name = "{name}"}}]')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Each workspace_volumes_efs entry must set name", _diagnostic_text(result))
+
+    def test_invalid_mount_points_are_refused(self) -> None:
+        for mount_point in ("a/b", "..", "", "~x"):
+            with self.subTest(mount_point=mount_point):
+                result = self._plan(f'[{{name = "team", default_mount_point = "{mount_point}"}}]')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(
+                    "Each workspace_volumes_efs default_mount_point must be a directory name", _diagnostic_text(result)
+                )
+
+    def test_duplicate_names_are_refused(self) -> None:
+        result = self._plan('[{name = "team"}, {name = "team", sharing = "user"}]')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("workspace_volumes_efs names must be unique.", _diagnostic_text(result))
+
+
+@_SKIP_WITHOUT_TERRAFORM
+class TestWorkspaceNamespacesGidValidation(unittest.TestCase):
+    """A namespace gid override must lie in a range the operator leaves to the deployer."""
+
+    root: ClassVar[tempfile.TemporaryDirectory[str]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.root = tempfile.TemporaryDirectory()
+        (Path(cls.root.name) / "variables.tf").write_text(_variable_block("workspace_namespaces"))
+        init = _terraform(cls.root.name, "init", "-backend=false", "-input=false")
+        assert init.returncode == 0, init.stderr
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.root.cleanup()
+
+    def _plan(self, gid: str) -> subprocess.CompletedProcess[str]:
+        namespaces = f'[{{name = "team-a", teams = "org:a", gid = "{gid}"}}]'
+        return _terraform(
+            self.root.name, "plan", "-refresh=false", "-input=false", f"-var=workspace_namespaces={namespaces}"
+        )
+
+    def test_deployer_range_gids_are_accepted(self) -> None:
+        for gid in ("1000", "1048575", "1343225856", "2147483647"):
+            with self.subTest(gid=gid):
+                result = self._plan(gid)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_reserved_and_operator_range_gids_are_refused(self) -> None:
+        # Below 1000 and nobody are reserved; between the deployer ranges lie user uids.
+        for gid in ("999", "65534", "1048576", "1343225855", "2147483648", "abc"):
+            with self.subTest(gid=gid):
+                result = self._plan(gid)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("workspace_namespaces gid must be an integer in", _diagnostic_text(result))
 
 
 @_SKIP_WITHOUT_TERRAFORM

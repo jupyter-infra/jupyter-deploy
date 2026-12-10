@@ -259,8 +259,8 @@ variable "workspace_nodepools" {
       role        - node label/taint value; only workspace templates tolerating this
                     role schedule onto the pool (defaults to "workspaces", or to the
                     pool name when accelerator is set; an accelerator entry must not
-                    use "workspaces", the base jupyterlab template's role, and no
-                    entry may use "routing", the routing pool's role)
+                    use "workspaces", the default role, and no entry may use
+                    "routing", the routing pool's role)
       max_gpus    - fleet GPU ceiling, the NodePool limit for nvidia.com/gpu
                     (e.g. "4"); optional, absent means unbounded (the account's
                     G/VT service quota is the backstop); requires accelerator
@@ -268,12 +268,16 @@ variable "workspace_nodepools" {
       templates   - comma-separated workspace_templates config names this pool
                     offers as cards; each referenced config renders one
                     WorkspaceTemplate pinned to this pool's role (see the
-                    workspace_templates variable)
+                    workspace_templates variable). A config no pool lists is
+                    dormant: it renders nothing. enable_default_vscode_app and
+                    enable_shared_workspaces add vscode and jupyterlab-shared to
+                    the first entry without accelerator
 
     Example (a customized GPU pool; enable_default_gpu_pool = true provides the
     equivalent built in):
       workspace_nodepools = [
-        { name = "workspace-cpu", instance_families = "c6i,m6i,r6i", disk_size_gb = "50", max_cpu = "512", max_memory = "2048Gi" },
+        { name = "workspace-cpu", instance_families = "c6i,m6i,r6i", disk_size_gb = "50", max_cpu = "512", max_memory = "2048Gi",
+          templates = "jupyterlab" },
         { name = "workspace-gpu", instance_families = "g4dn,g5,g6,g6e,g7,g7e", disk_size_gb = "100", max_cpu = "64", max_memory = "256Gi",
           max_gpus = "4", accelerator = "nvidia", templates = "jupyterlab-gpu" },
       ]
@@ -369,51 +373,68 @@ variable "workspace_nodepools" {
 
 variable "workspace_templates" {
   description = <<-EOT
-    Workspace template configurations. Keys: name, app, access, gpus, cpu, memory, idle_minutes, display_name, description.
+    Workspace cards. Keys: name, app, access, volumes, gpus, cpu, memory, idle_minutes, display_name, description.
 
-    A workspace_nodepools entry adopts a config by listing its name in the
-    entry's templates key; each (entry, config) pairing renders one
-    WorkspaceTemplate card, where the config
-    supplies the shape and card copy and the entry supplies placement (its
-    role). A config referenced by no entry renders nothing. Entries sharing a
-    role may share a config; entries with different roles need distinct
-    configs, since a WorkspaceTemplate pins one node selector. With
-    workspace_namespaces set, a namespace offers a config only when its
-    templates key lists it.
+    Each entry is a card users create workspaces from. The first entry is the
+    default card and must be named "jupyterlab": every namespace offers it, and a
+    workspace created without a card gets it. A namespace offers the others when its workspace_namespaces
+    entry lists them in templates, or every card when no namespaces are declared.
+
+    A workspace_nodepools entry offers a card by listing its name in the entry's
+    templates key; the pool supplies placement (its role), the card its shape
+    and copy. A card no pool lists is dormant: it renders nothing and, with
+    app = "vscode", builds nothing; the default card must be listed.
+    enable_default_vscode_app and enable_shared_workspaces list the vscode and
+    jupyterlab-shared cards on the first pool without accelerator. A card with
+    gpus needs an accelerator pool: the built-in GPU pool (enable_default_gpu_pool)
+    lists every card with gpus, a VS Code or shared one only while a pool without
+    accelerator lists a card of that kind. The preset's vscode, jupyterlab-gpu,
+    jupyterlab-gpu-shared and vscode-gpu cards wait on those flags.
+    Pools sharing a role may list the same card; pools with
+    different roles need distinct cards, since a WorkspaceTemplate pins one node
+    selector.
 
     Required keys per entry (all strings):
-      name         - WorkspaceTemplate name (e.g. "jupyterlab-gpu-p"); unique,
-                     "jupyterlab", "jupyterlab-shared" and "vscode" are reserved for
-                     the built-in cards
+      name         - WorkspaceTemplate name (e.g. "jupyterlab-gpu-p"); unique
     Optional keys per entry (all strings):
       app          - application the card runs: "jupyterlab" (default) or "vscode",
-                     which needs enable_default_vscode_app and has no idle shutdown yet,
-                     so idle_minutes is refused with it
+                     opened over SSH from desktop editors; a vscode card a pool lists
+                     builds the VS Code image and turns on remote access (restarting the
+                     operator and the auth middleware once); it has no idle shutdown
+                     yet, so idle_minutes is refused with it
       access       - who uses the card's workspaces, pinned on every workspace:
-                     "private" (default) - only the owner opens and manages them;
-                     "shared" - every member of the namespace opens and manages them
-                     (not offered with app = "vscode")
+                     "private" (default) - only the owner opens and manages them,
+                     and they run as the owner;
+                     "shared" - every member of the namespace opens and manages them,
+                     and they run as the namespace (not offered with app = "vscode")
+      volumes      - comma-separated workspace_volumes_efs volumes the card mounts,
+                     as "efs-<name>" (at ~/<default_mount_point>) or
+                     "efs-<name>:<mount_point>" (at ~/<mount_point>); a shared card
+                     cannot mount a volume with sharing = "user"
       gpus         - nvidia.com/gpu count the template pins (e.g. "1");
                      requires cpu and memory, and only accelerator pools may
-                     offer the config
+                     offer the card
       cpu          - pinned cpu request/limit/bounds (e.g. "22"); set with memory
       memory       - pinned memory request/limit/bounds (e.g. "200Gi"); set with cpu
       idle_minutes - idle-shutdown default in minutes (defaults to
                      workspaces_idle_shutdown_timeout_default)
-      display_name - UI card title (defaults to the config name)
+      display_name - UI card title (defaults to the name)
       description  - UI card description (defaults to a generic line)
-
-    A config without cpu/memory (legal only without gpus) inherits its app's
-    base shape: the card is the standard adjustable workspace, pinned to the
-    pool that lists it, with its own idle policy.
-
-    Example (a P-family pool with its own template; enable_default_gpu_pool
-    provides the equivalent G-family stack built in):
+    A card without cpu and memory lets users size their workspaces within its app's
+    bounds (JupyterLab: 100m-8 cpu, 256Mi-32Gi memory; VS Code: 100m-8 cpu,
+    2Gi-32Gi memory); a card with them pins one size. Cards with gpus must set both.
+    Changing the first entry changes every namespace's default card; removing a
+    card a live workspace uses fails the plan.
+    Example:
       workspace_templates = [
-        { name = "jupyterlab-gpu-p", gpus = "1", cpu = "22", memory = "200Gi", idle_minutes = "30" },
+        { name = "jupyterlab", display_name = "JupyterLab", volumes = "efs-team,efs-home" },
+        { name = "jupyterlab-shared", access = "shared", display_name = "JupyterLab (shared)", volumes = "efs-team" },
+        { name = "vscode", app = "vscode", display_name = "VS Code", volumes = "efs-home" },
+        { name = "jupyterlab-gpu-p", gpus = "1", cpu = "22", memory = "200Gi", idle_minutes = "30", volumes = "efs-team:data" },
       ]
       workspace_nodepools = [
-        { name = "workspace-cpu", instance_families = "c6i,m6i,r6i", disk_size_gb = "50", max_cpu = "512", max_memory = "2048Gi" },
+        { name = "workspace-cpu", instance_families = "c6i,m6i,r6i", disk_size_gb = "50", max_cpu = "512", max_memory = "2048Gi",
+          templates = "jupyterlab,jupyterlab-shared,vscode" },
         { name = "workspace-gpu-p", instance_families = "p4d,p5,p5en", disk_size_gb = "200",
           max_cpu = "384", max_memory = "3000Gi", accelerator = "nvidia", templates = "jupyterlab-gpu-p" },
       ]
@@ -435,8 +456,34 @@ variable "workspace_templates" {
   }
 
   validation {
-    condition     = length(setintersection(toset([for t in var.workspace_templates : lookup(t, "name", "")]), toset(["jupyterlab", "jupyterlab-shared", "vscode"]))) == 0
-    error_message = "\"jupyterlab\", \"jupyterlab-shared\" and \"vscode\" are reserved for the built-in cards."
+    condition     = length(var.workspace_templates) >= 1
+    error_message = "workspace_templates must list at least one card: the first one is the default card of every namespace."
+  }
+
+  validation {
+    # The manifest's jupyterlab-template component reads the default card by this name (jd component, jd health).
+    condition     = try(var.workspace_templates[0]["name"], "jupyterlab") == "jupyterlab"
+    error_message = "the first workspace_templates card is the default card and must be named \"jupyterlab\": jd component and jd health read it by that name."
+  }
+
+  validation {
+    condition = alltrue([
+      for t in var.workspace_templates :
+      length(setsubtract(keys(t), ["name", "app", "access", "volumes", "gpus", "cpu", "memory", "idle_minutes", "display_name", "description"])) == 0
+    ])
+    error_message = "Each workspace_templates entry may only set the keys name, app, access, volumes, gpus, cpu, memory, idle_minutes, display_name and description."
+  }
+
+  validation {
+    # Each reference: efs-<volume name>, optionally :<mount point>. Whether the
+    # volume exists and whether the card may mount it is checked at plan time.
+    condition = alltrue(flatten([
+      for t in var.workspace_templates : [
+        for raw in split(",", lookup(t, "volumes", "")) :
+        can(regex("^efs-[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?(:\\.?[a-zA-Z0-9_-]+)?$", trimspace(raw))) if trimspace(raw) != ""
+      ]
+    ]))
+    error_message = "Each workspace_templates volumes reference must read efs-<volume name> or efs-<volume name>:<mount point>, the mount point a directory name under the home directory (letters, digits, _ and -, optionally after a leading dot)."
   }
 
   validation {
@@ -507,20 +554,69 @@ variable "workspace_templates" {
   }
 }
 
+variable "enable_shared_workspaces" {
+  description = <<-EOT
+    Whether to offer the shared JupyterLab card, whose workspaces every member of the namespace opens and manages.
+
+    When true, the template adds the jupyterlab-shared workspace_templates card to the
+    first workspace_nodepools entry without accelerator, and the built-in GPU pool offers
+    jupyterlab-gpu-shared (enable_default_gpu_pool). Shared workspaces pin the Public
+    access and ownership types and run as the namespace. The single default namespace
+    offers the card when no namespaces are declared; otherwise a workspace_namespaces
+    entry offers it by listing it in templates. Requires a jupyterlab-shared card in
+    workspace_templates (the preset declares it).
+
+    The flag only adds: a pool listing the card offers it with the flag off. Delete the
+    shared workspaces before turning it off, since a template a live workspace uses
+    cannot be removed.
+
+    Recommended: true
+  EOT
+  type        = bool
+}
+
+variable "enable_default_vscode_app" {
+  description = <<-EOT
+    Whether to offer the VS Code card, opened over SSH from desktop editors.
+
+    When true, the template adds the vscode workspace_templates card to the first
+    workspace_nodepools entry without accelerator, and the built-in GPU pool offers
+    vscode-gpu (enable_default_gpu_pool). A VS Code card a pool lists builds the vscode
+    workspace image, copies the ws-proxy sidecar image into ECR and turns on remote
+    access: each VS Code workspace runs an SSH server on its pod's loopback interface
+    and a sidecar that relays the SSH stream from the HTTPS ingress to it; the operator
+    signs a short-lived token per connection and the auth middleware verifies it. Users
+    connect from their machine with the kubectl-workspace plugin:
+    https://github.com/jupyter-infra/kubectl-workspace
+    The single default namespace offers the card when no namespaces are declared;
+    otherwise a workspace_namespaces entry offers it by listing it in templates.
+    Requires a vscode card in workspace_templates (the preset declares it).
+
+    The flag only adds: a pool listing a VS Code card turns remote access on with the
+    flag off. Turning it on restarts the operator and the auth middleware once; running
+    workspaces keep running. Delete the VS Code workspaces before turning it off, since
+    a template a live workspace uses cannot be removed.
+
+    Recommended: false
+  EOT
+  type        = bool
+}
+
 variable "enable_default_gpu_pool" {
   description = <<-EOT
-    Whether to provision the built-in default GPU workspace stack.
+    Whether to provision the built-in GPU pool.
 
-    When true, the template appends the built-in workspace-gpu entry to
-    workspace_nodepools and its jupyterlab-gpu config to workspace_templates, the
-    jupyterlab-gpu-shared config when enable_shared_workspaces is on, and the
-    vscode-gpu config when enable_default_vscode_app is on: one GPU pool, the NVIDIA
-    device plugin, and one GPU workspace card per application.
-    Combining the flag with your own accelerator entries is a plan-time
-    error: configure GPU support either through this flag or through
-    workspace_nodepools + workspace_templates, not both. Delete GPU
-    workspaces before turning this off: disabling removes the pool and the
-    template they depend on.
+    When true, the template appends the built-in workspace-gpu entry
+    (G-family instances, one NVIDIA device plugin) to workspace_nodepools. It
+    offers every workspace_templates card that sets gpus, a VS Code or shared one only
+    while a pool without accelerator lists a card of that kind: the preset's
+    jupyterlab-gpu (gpus = "1", cpu = "3", memory = "12Gi", which fits the smallest
+    G-family size), jupyterlab-gpu-shared with enable_shared_workspaces and vscode-gpu
+    with enable_default_vscode_app. Combining the flag with your own accelerator
+    entries is a plan-time error: configure GPU support either through this flag
+    or through your own accelerator workspace_nodepools entry, not both. Delete GPU
+    workspaces before turning this off: disabling removes the pool their cards
+    need.
 
     First GPU use on an AWS account without prior GPU usage requires raising
     the "Running On-Demand G and VT instances" service quota (defaults to 0).
@@ -594,12 +690,11 @@ variable "node_expire_after" {
 
 variable "workspace_namespaces" {
   description = <<-EOT
-    Workspace namespaces with allow-listed GitHub teams. Keys: name, teams, templates, bedrock.
+    Workspace namespaces with allow-listed GitHub teams. Keys: name, teams, templates, bedrock, gid.
 
     Leave empty to use a single namespace: every workspace lives in "default",
     every team in oauth_allowed_teams may create workspaces there, and it offers
-    every card, the built-in shared ones included when enable_shared_workspaces
-    is on.
+    every workspace_templates card.
 
     Pass a list to isolate teams: each entry creates a namespace (or adopts the built-in
     "default"), and only its listed teams may create, manage and access workspaces in it.
@@ -621,14 +716,16 @@ variable "workspace_namespaces" {
                   (e.g. "my-org:ml,my-org:research"); each team must appear in
                   oauth_allowed_teams
     Optional keys per entry (all strings):
-      templates - comma-separated cards offered in this namespace on top of the
-                  built-in "jupyterlab" card every namespace offers: workspace_templates
-                  config names, each offered by a workspace_nodepools entry, and the
-                  built-in "jupyterlab-shared" card (shared workspaces, with
-                  enable_shared_workspaces) and "vscode" card (with
-                  enable_default_vscode_app)
+      templates - comma-separated workspace_templates cards offered in this
+                  namespace on top of the default card (the first
+                  workspace_templates entry), which every namespace offers
       bedrock   - "false" to withhold Bedrock credentials from this namespace's
                   workspaces when workspace_bedrock_enabled is true (default "true")
+      gid       - the namespace's POSIX group id, which owns its shared files and
+                  under which its shared workspaces run; in [1000, 1048575] or
+                  [1343225856, 2147483647]. Defaults to a hash of the name; set it
+                  only to resolve a collision, before the namespace's first
+                  workspace: the gid of a namespace never changes
 
     Example:
       workspace_namespaces = [
@@ -642,9 +739,24 @@ variable "workspace_namespaces" {
   validation {
     condition = alltrue([
       for e in var.workspace_namespaces :
-      length(setsubtract(keys(e), ["name", "teams", "templates", "bedrock"])) == 0
+      length(setsubtract(keys(e), ["name", "teams", "templates", "bedrock", "gid"])) == 0
     ])
-    error_message = "Each workspace_namespaces entry may only set the keys name, teams, templates and bedrock."
+    error_message = "Each workspace_namespaces entry may only set the keys name, teams, templates, bedrock and gid."
+  }
+
+  validation {
+    # The ranges the operator leaves to the deployer: below are reserved ids, between
+    # are the user uids it allocates.
+    condition = alltrue([
+      for e in var.workspace_namespaces : !contains(keys(e), "gid") || (
+        # Terraform does not short-circuit: a non-numeric gid reads as -1, not an error.
+        can(regex("^[0-9]{4,10}$", e["gid"])) && (
+          (try(tonumber(e["gid"]), -1) >= 1000 && try(tonumber(e["gid"]), -1) <= 1048575 && try(tonumber(e["gid"]), -1) != 65534) ||
+          (try(tonumber(e["gid"]), -1) >= 1343225856 && try(tonumber(e["gid"]), -1) <= 2147483647)
+        )
+      )
+    ])
+    error_message = "workspace_namespaces gid must be an integer in [1000, 1048575] (65534 excluded) or [1343225856, 2147483647]."
   }
 
   validation {
@@ -1113,52 +1225,6 @@ variable "workspace_app_codex_version" {
   }
 }
 
-variable "enable_shared_workspaces" {
-  description = <<-EOT
-    Whether users may create shared workspaces, which every member of the namespace opens and manages.
-
-    When true, the template offers a "JupyterLab (shared)" card (jupyterlab-shared),
-    plus a "JupyterLab GPU (shared)" card (jupyterlab-gpu-shared) when
-    enable_default_gpu_pool is on, in the single default namespace when no
-    namespaces are declared, or in the namespaces whose workspace_namespaces entry
-    lists them in templates. Shared workspaces pin the Public access and ownership
-    types; every other built-in card is private.
-
-    When false, no card creates shared workspaces: the template refuses
-    workspace_templates configs with access = "shared" and workspace_namespaces
-    entries listing a built-in shared card. Delete the shared workspaces before
-    turning it off, since a template a live workspace uses cannot be removed.
-
-    Recommended: true
-  EOT
-  type        = bool
-}
-
-variable "enable_default_vscode_app" {
-  description = <<-EOT
-    Whether to offer the built-in VS Code application, opened over SSH from desktop editors.
-
-    When true, the template builds the vscode workspace image, copies the ws-proxy
-    sidecar image into ECR and offers a VS Code card in the namespaces whose
-    workspace_namespaces entry lists "vscode" in templates, or in the single default
-    namespace when no namespaces are declared (plus a VS Code GPU card when
-    enable_default_gpu_pool is on). Each VS Code workspace runs an SSH server on
-    its pod's loopback interface and a sidecar that relays the SSH stream from the
-    HTTPS ingress to it; the operator signs a short-lived token per connection and
-    the auth middleware verifies it. Users connect from their machine with the
-    kubectl-workspace plugin: https://github.com/jupyter-infra/kubectl-workspace
-
-    Turning it on restarts the operator and the auth middleware once; running
-    workspaces keep running. Turning it off removes the VS Code cards; delete the
-    VS Code workspaces first, since a template a live workspace uses cannot be
-    removed, and drop "vscode" from every workspace_namespaces entry in the same
-    change, since a listing without the flag is refused at plan time.
-
-    Recommended: false
-  EOT
-  type        = bool
-}
-
 variable "workspace_app_vscode_image_name" {
   description = <<-EOT
     The ECR repository name for the VS Code workspace image.
@@ -1166,7 +1232,7 @@ variable "workspace_app_vscode_image_name" {
     Changing this value creates a new ECR repository. The default,
     'vscode-v<template version>', follows each template release, so an
     upgrade builds into a new repo while previous images stay available for
-    running workspaces. Used when enable_default_vscode_app is true.
+    running workspaces. Used when a workspace_templates card has app = "vscode".
 
     Example: vscode-v0.4.4
   EOT
@@ -1192,7 +1258,7 @@ variable "workspace_app_ws_proxy_image_name" {
     VS Code workspace pods run the sidecar beside the workspace container.
     Changing this value creates a new ECR repository. The default,
     'ws-proxy-v<template version>', follows each template release like the
-    workspace image names. Used when enable_default_vscode_app is true.
+    workspace image names. Used when a workspace_templates card has app = "vscode".
 
     Example: ws-proxy-v0.4.4
   EOT
@@ -1277,6 +1343,88 @@ variable "workspace_bedrock_model_patterns" {
   validation {
     condition     = alltrue([for p in var.workspace_bedrock_model_patterns : can(regex("^[a-z0-9][a-z0-9.*:-]*$", p))])
     error_message = "workspace_bedrock_model_patterns entries must be model IDs or IAM wildcards (lowercase letters, digits, '.', '-', ':', '*'), without an inference profile prefix or ARN."
+  }
+}
+
+variable "workspace_volumes_efs" {
+  description = <<-EOT
+    EFS volumes workspaces mount, whose files outlive the workspaces. Keys: name, sharing, default_mount_point.
+
+    The template creates one encrypted EFS file system in the cluster VPC when the
+    list holds a volume, and none when it is empty. A workspace_templates card
+    mounts a volume by listing "efs-<name>" in its volumes key; a namespace gets a
+    volume only through the cards it offers. Files carry the uid of their author.
+    Workspaces never act as root on the file system: only the admin_role_names and
+    admin_user_names principals may, from outside the cluster.
+    Required keys per entry (all strings):
+      name                - volume name (e.g. "team"), referenced as "efs-<name>";
+                            unique; lowercase letters, digits and -, max 32 chars
+    Optional keys per entry (all strings):
+      sharing             - who reads and writes the volume's files:
+                            "namespace" (default) - one directory per namespace,
+                            read-write for every member, the namespace's group on
+                            every file;
+                            "user" - one directory per user, the same in every
+                            namespace, which no one else can list or open; a
+                            shared card cannot mount it
+      default_mount_point - directory under the home directory where cards mount
+                            the volume (defaults to the name); letters, digits, _
+                            and -, optionally after a leading dot (e.g. ".claude");
+                            a card may override it with "efs-<name>:<mount point>"
+    At most one volume per sharing mode, and a volume keeps its mode: declare a new
+    name to change it. Removing a volume keeps its files on the file system, where an
+    admin deletes them; removing the last one deletes the file system and every file
+    on it, as does `jd down`. A guard refuses the plan while a workspace still mounts
+    the volume. New workspaces mount a card's new volumes; existing ones keep theirs
+    until an admin refills them (the plan warns, with the command).
+    Example:
+      workspace_volumes_efs = [
+        { name = "team" },
+        { name = "home", sharing = "user", default_mount_point = "private" },
+      ]
+  EOT
+  type        = list(map(string))
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_efs : length(setsubtract(keys(v), ["name", "sharing", "default_mount_point"])) == 0
+    ])
+    error_message = "Each workspace_volumes_efs entry may only set the keys name, sharing and default_mount_point."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_efs : can(regex("^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$", lookup(v, "name", "")))
+    ])
+    error_message = "Each workspace_volumes_efs entry must set name: lowercase letters, digits and -, starting and ending with a letter or digit, max 32 chars."
+  }
+
+  validation {
+    condition     = length(distinct([for v in var.workspace_volumes_efs : lookup(v, "name", "")])) == length(var.workspace_volumes_efs)
+    error_message = "workspace_volumes_efs names must be unique."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_efs : contains(["namespace", "user"], lookup(v, "sharing", "namespace"))
+    ])
+    error_message = "Each workspace_volumes_efs sharing, when set, must be \"namespace\" or \"user\"."
+  }
+
+  validation {
+    condition = alltrue([
+      for mode in ["namespace", "user"] :
+      length([for v in var.workspace_volumes_efs : v if lookup(v, "sharing", "namespace") == mode]) <= 1
+    ])
+    error_message = "workspace_volumes_efs holds at most one volume per sharing mode: one \"namespace\" and one \"user\" volume."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_efs :
+      can(regex("^\\.?[a-zA-Z0-9_-]+$", lookup(v, "default_mount_point", lookup(v, "name", ""))))
+    ])
+    error_message = "Each workspace_volumes_efs default_mount_point must be a directory name under the home directory: letters, digits, _ and -, optionally after a leading dot."
   }
 }
 
