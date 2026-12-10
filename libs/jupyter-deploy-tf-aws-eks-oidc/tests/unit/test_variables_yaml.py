@@ -240,22 +240,24 @@ class TestVariablesYaml(unittest.TestCase):
                 self.assertIs(self.DEFAULTS_ALL_TFVARS[flag], False, f"{flag} must default to false")
 
     def test_preset_nodepools_carry_only_base_keys(self) -> None:
-        """Preset pool entries must not carry the optional GPU keys.
+        """Preset CPU pool entries must not carry the optional GPU keys.
 
         An optional key (role, max_gpus, gpu) on a preset pool would change its
         rendered NodePool, and Karpenter drift-replaces the nodes of a changed
-        pool — restarting every workspace on them on upgrade. The built-in GPU
-        entry is synthesized in terraform, never written into the preset.
+        pool — restarting every workspace on them on upgrade. The gpu pool sets
+        them by design: it is deployed only with enable_default_gpu_pool.
         """
-        # templates only places cards: it never reaches the rendered NodePool.
-        base_keys = {"name", "instance_families", "disk_size_gb", "max_cpu", "max_memory", "templates"}
+        # alias and templates only pick and place: they never reach the rendered NodePool.
+        base_keys = {"name", "alias", "instance_families", "disk_size_gb", "max_cpu", "max_memory", "templates"}
         for pool in self.DEFAULTS_ALL_TFVARS["workspace_nodepools"]:
+            if pool.get("alias") == "gpu":
+                continue
             extra = set(pool.keys()) - base_keys
             self.assertEqual(
                 len(extra),
                 0,
                 f"preset pool '{pool['name']}' carries non-base keys {extra} — move GPU pool "
-                "settings to the enable_default_gpu_pool synthesis or a deployment override, not the preset",
+                "settings to the gpu pool or a deployment override",
             )
 
     @classmethod
@@ -304,11 +306,25 @@ class TestPresetCards(unittest.TestCase):
         self.assertEqual(next(iter(self.cards)), "jupyterlab")
         self.assertEqual(self.listed, {"jupyterlab"}, "the flags list the other cards")
 
+    def test_preset_declares_the_pools_the_flags_pick(self) -> None:
+        pools = {pool.get("alias"): pool for pool in self.tfvars["workspace_nodepools"]}
+        self.assertEqual(set(pools), {"cpu", "gpu"})
+        self.assertNotIn("accelerator", pools["cpu"])
+        self.assertEqual(pools["gpu"]["accelerator"], "nvidia")
+        self.assertEqual(pools["gpu"]["role"], "workspaces-gpu")
+        self.assertNotIn("templates", pools["gpu"], "the GPU flag lists the gpu pool's cards")
+
     def test_preset_declares_the_cards_the_flags_list(self) -> None:
         for name in ("jupyterlab-shared", "vscode", "jupyterlab-gpu", "jupyterlab-gpu-shared", "vscode-gpu"):
             self.assertIn(name, self.cards)
         self.assertEqual(self.cards["jupyterlab-shared"]["access"], "shared")
         self.assertEqual(self.cards["vscode"]["app"], "vscode")
+
+    def test_each_card_is_named_after_its_alias(self) -> None:
+        aliases = {"jupyterlab", "jupyterlab-shared", "jupyterlab-gpu", "jupyterlab-gpu-shared", "vscode", "vscode-gpu"}
+        self.assertEqual({card.get("alias") for card in self.cards.values()}, aliases)
+        for name, card in self.cards.items():
+            self.assertEqual(card["alias"], name)
 
     def test_flags_offer_shared_workspaces_only(self) -> None:
         self.assertTrue(self.tfvars["enable_shared_workspaces"])

@@ -60,40 +60,62 @@ routing_instance_categories     = ["c", "m"]
 routing_instance_generation_min = "6"
 routing_disk_size_gb            = 50
 
+# The flags pick the pools by alias: the cpu pool takes the cards of
+# enable_shared_workspaces and enable_default_vscode_app; the gpu pool is deployed only
+# with enable_default_gpu_pool, and takes its cards. Its role is explicit: the accelerator
+# default would yield "workspace-gpu" (the pool name), and tests, fixtures and docs pin
+# "workspaces-gpu".
 workspace_nodepools = [
   {
     name              = "workspace-cpu"
+    alias             = "cpu"
     instance_families = "c6i,m6i,r6i,c7i,m7i,r7i"
     disk_size_gb      = "50"
     max_cpu           = "512"
     max_memory        = "2048Gi"
     templates         = "jupyterlab"
+  },
+  {
+    name              = "workspace-gpu"
+    alias             = "gpu"
+    instance_families = "g4dn,g5,g6,g6e,g7,g7e"
+    disk_size_gb      = "100"
+    max_cpu           = "64"
+    max_memory        = "256Gi"
+    max_gpus          = "4"
+    accelerator       = "nvidia"
+    role              = "workspaces-gpu"
   }
 ]
 
-# Cards no pool lists are dormant. enable_shared_workspaces and enable_default_vscode_app
-# list jupyterlab-shared and vscode on the workspace-cpu pool; enable_default_gpu_pool lists
-# jupyterlab-gpu, plus jupyterlab-gpu-shared and vscode-gpu with those flags.
+# Cards no pool lists are dormant. The flags list the cards by alias:
+# enable_shared_workspaces and enable_default_vscode_app list jupyterlab-shared and vscode
+# on the cpu pool; enable_default_gpu_pool lists jupyterlab-gpu on the gpu pool, plus
+# jupyterlab-gpu-shared and vscode-gpu with those flags.
 workspace_templates = [
   {
     name         = "jupyterlab"
+    alias        = "jupyterlab"
     display_name = "JupyterLab"
     description  = "JupyterLab workspace with persistent EBS storage"
   },
   {
     name         = "jupyterlab-shared"
+    alias        = "jupyterlab-shared"
     access       = "shared"
     display_name = "JupyterLab (shared)"
     description  = "Shared JupyterLab workspace that every member of the namespace can open, with persistent EBS storage"
   },
   {
     name         = "vscode"
+    alias        = "vscode"
     app          = "vscode"
     display_name = "VS Code"
     description  = "Workspace for VS Code, Cursor or Kiro over SSH, with persistent EBS storage"
   },
   {
     name         = "jupyterlab-gpu"
+    alias        = "jupyterlab-gpu"
     display_name = "JupyterLab GPU"
     description  = "JupyterLab workspace with one NVIDIA GPU and persistent EBS storage"
     gpus         = "1"
@@ -102,6 +124,7 @@ workspace_templates = [
   },
   {
     name         = "jupyterlab-gpu-shared"
+    alias        = "jupyterlab-gpu-shared"
     access       = "shared"
     display_name = "JupyterLab GPU (shared)"
     description  = "Shared JupyterLab workspace with one NVIDIA GPU that every member of the namespace can open, with persistent EBS storage"
@@ -111,6 +134,7 @@ workspace_templates = [
   },
   {
     name         = "vscode-gpu"
+    alias        = "vscode-gpu"
     app          = "vscode"
     display_name = "VS Code GPU"
     description  = "Workspace for VS Code, Cursor or Kiro over SSH, with one NVIDIA GPU and persistent EBS storage"

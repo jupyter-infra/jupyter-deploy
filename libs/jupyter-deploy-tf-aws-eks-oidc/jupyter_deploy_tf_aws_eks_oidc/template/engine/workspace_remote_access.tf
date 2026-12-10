@@ -44,18 +44,6 @@ locals {
     # Nothing in the pod reports editor activity yet, so the card carries no idle policy.
     idleDetection = null
   }
-
-  # The VS Code counterpart of gpu_template_builtin (platform_karpenter.tf), without
-  # idle_minutes.
-  vscode_gpu_template_builtin = {
-    name         = "vscode-gpu"
-    app          = "vscode"
-    display_name = "VS Code GPU"
-    description  = "Workspace for VS Code, Cursor or Kiro over SSH, with one NVIDIA GPU and persistent EBS storage"
-    gpus         = local.gpu_template_builtin.gpus
-    cpu          = local.gpu_template_builtin.cpu
-    memory       = local.gpu_template_builtin.memory
-  }
 }
 
 # The chart versions remote access needs: the aws-oidc chart carries the WebSocket
@@ -79,3 +67,17 @@ locals {
     operator = module.operator_chart_floor.at_floor
   }
 }
+
+# ── VS Code teardown guard ────────────────────────────────────────────────────
+# Removing the last card with app = "vscode" removes the WebSocket strategy, the token
+# signing and both images. Refuse while a workspace connects through the strategy
+# (precondition on helm_release.workspace_router; the reads resolve at plan, workspaces.tf).
+locals {
+  # Workspaces connecting through the WebSocket strategy, while this change removes it.
+  workspace_vscode_dropped_in_use = local.workspace_vscode_enabled ? [] : [
+    for w in flatten([for ns, d in data.kubernetes_resources.live_workspaces : d.objects]) :
+    "${w.metadata.namespace}/${w.metadata.name}"
+    if try(w.spec.accessStrategy.name, "") == local.remote_access_strategy_name
+  ]
+}
+

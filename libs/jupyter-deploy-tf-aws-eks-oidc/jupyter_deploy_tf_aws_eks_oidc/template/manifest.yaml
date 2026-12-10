@@ -1228,6 +1228,16 @@ components:
         method: k8s.apps.get-daemonset-status
       show:
         method: k8s.apps.get-daemonset
+  efs-csi-node:
+    type: DaemonSet
+    description: EFS CSI node plugin, which mounts the EFS volumes into workspace pods
+    resource-name: efs-csi-node
+    scope: kube_system_namespace
+    verbs:
+      status:
+        method: k8s.apps.get-daemonset-status
+      show:
+        method: k8s.apps.get-daemonset
   fluent-bit:
     type: DaemonSet
     description: Ships component and workspace pod logs to CloudWatch
@@ -1242,6 +1252,20 @@ components:
     type: Deployment
     description: Scales managed node groups on pending pods
     resource-name: cluster-autoscaler
+    scope: kube_system_namespace
+    verbs:
+      status:
+        method: k8s.apps.get-deployment-status
+      show:
+        method: k8s.apps.get-deployment
+      logs:
+        method: k8s.core.deployment-logs
+      restart:
+        method: k8s.apps.rollout-restart
+  efs-csi-controller:
+    type: Deployment
+    description: EFS CSI controller of the EFS volumes
+    resource-name: efs-csi-controller
     scope: kube_system_namespace
     verbs:
       status:

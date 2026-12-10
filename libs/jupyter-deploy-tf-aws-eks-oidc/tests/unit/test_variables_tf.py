@@ -1,3 +1,4 @@
+import itertools
 import json
 import os
 import re
@@ -6,7 +7,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
+
+from jupyter_deploy.engine.terraform.tf_varfiles import parse_dot_tfvars_to_dict
 
 from jupyter_deploy_tf_aws_eks_oidc.template import TEMPLATE_PATH
 
@@ -158,15 +161,10 @@ class TestWorkspaceTemplatesValidation(unittest.TestCase):
             'Each workspace_templates app, when set, must be "jupyterlab" or "vscode".', _diagnostic_text(result)
         )
 
-    def test_empty_list_is_refused(self) -> None:
-        result = self._plan("[]")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("workspace_templates must list at least one card", _diagnostic_text(result))
-
-    def test_default_card_must_be_named_jupyterlab(self) -> None:
-        result = self._plan('[{name = "lab"}, {name = "jupyterlab-shared", access = "shared"}]')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('must be named "jupyterlab"', _diagnostic_text(result))
+    def test_alias_key_is_accepted(self) -> None:
+        # The alias rules themselves run at plan (test_workspace_builtin_validations.py).
+        result = self._plan('[{name = "jupyterlab", alias = "jupyterlab"}]')
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_former_built_in_names_are_ordinary_cards(self) -> None:
         result = self._plan(
@@ -402,3 +400,222 @@ class TestRemoteAccessChartFloors(unittest.TestCase):
                 pinned = re.search(rf'^{variable}\s*=\s*"([^"]+)"', preset, re.M)
                 assert floor is not None and pinned is not None
                 self.assertIs(self._at_floor(pinned.group(1), [int(n) for n in floor.group(1).split(",")]), True)
+
+
+# ── Built-in card aliases ─────────────────────────────────────────────────────
+# engine/workspace_builtin_validations.tf reads only workspace_templates, workspace_nodepools
+# and the three flags, so a root module made of it and those variable blocks plans with no
+# provider.
+VALIDATIONS_TF = TEMPLATE_PATH / "engine" / "workspace_builtin_validations.tf"
+FLAGS = ("enable_shared_workspaces", "enable_default_vscode_app", "enable_default_gpu_pool")
+
+
+def _preset(variable: str) -> list[dict[str, str]]:
+    tfvars = parse_dot_tfvars_to_dict((TEMPLATE_PATH / "engine" / "presets" / "defaults-all.tfvars").read_text())
+    entries: list[dict[str, str]] = tfvars[variable]
+    return entries
+
+
+def _preset_cards() -> list[dict[str, str]]:
+    return _preset("workspace_templates")
+
+
+def _preset_pools() -> list[dict[str, str]]:
+    return _preset("workspace_nodepools")
+
+
+def _without(cards: list[dict[str, str]], alias: str) -> list[dict[str, str]]:
+    return [c for c in cards if c.get("alias") != alias]
+
+
+def _replace(cards: list[dict[str, str]], alias: str, **changes: str) -> list[dict[str, str]]:
+    return [{**c, **changes} if c.get("alias") == alias else c for c in cards]
+
+
+@_SKIP_WITHOUT_TERRAFORM
+class TestWorkspaceBuiltinValidations(unittest.TestCase):
+    root: ClassVar[tempfile.TemporaryDirectory[str]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.root = tempfile.TemporaryDirectory()
+        root = Path(cls.root.name)
+        (root / "variables.tf").write_text(
+            "".join(_variable_block(n) for n in ("workspace_templates", "workspace_nodepools", *FLAGS))
+        )
+        shutil.copy(VALIDATIONS_TF, root / VALIDATIONS_TF.name)
+        init = _terraform(cls.root.name, "init", "-backend=false", "-input=false")
+        assert init.returncode == 0, init.stderr
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.root.cleanup()
+
+    def _plan(
+        self,
+        cards: list[dict[str, str]],
+        shared: bool = False,
+        vscode: bool = False,
+        gpu: bool = False,
+        pools: list[dict[str, str]] | None = None,
+    ) -> tuple[int, str]:
+        values: dict[str, Any] = {
+            "workspace_templates": cards,
+            "workspace_nodepools": _preset_pools() if pools is None else pools,
+            "enable_shared_workspaces": shared,
+            "enable_default_vscode_app": vscode,
+            "enable_default_gpu_pool": gpu,
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".tfvars.json", dir=self.root.name, delete=False) as f:
+            json.dump(values, f)
+        try:
+            result = _terraform(self.root.name, "plan", "-refresh=false", "-input=false", f"-var-file={f.name}")
+        finally:
+            Path(f.name).unlink()
+        return result.returncode, _diagnostic_text(result)
+
+    def _assert_refused(self, outcome: tuple[int, str], message: str) -> None:
+        code, text = outcome
+        self.assertNotEqual(code, 0, f"plan was accepted, expected: {message}")
+        self.assertIn(message, text)
+
+    def test_preset_cards_pass_every_flag_combination(self) -> None:
+        cards = _preset_cards()
+        for shared, vscode, gpu in itertools.product((False, True), repeat=3):
+            with self.subTest(shared=shared, vscode=vscode, gpu=gpu):
+                code, text = self._plan(cards, shared=shared, vscode=vscode, gpu=gpu)
+                self.assertEqual(code, 0, text)
+
+    def test_custom_cards_without_alias_are_accepted(self) -> None:
+        cards = [*_preset_cards(), {"name": "lab-big", "cpu": "8", "memory": "32Gi"}]
+        self.assertEqual(self._plan(cards)[0], 0)
+
+    def test_unknown_alias_is_refused(self) -> None:
+        cards = [*_preset_cards(), {"name": "lab-big", "alias": "jupyterlab-big"}]
+        self._assert_refused(self._plan(cards), "unknown: jupyterlab-big")
+
+    def test_duplicate_alias_is_refused(self) -> None:
+        cards = [*_preset_cards(), {"name": "team", "alias": "jupyterlab-shared", "access": "shared"}]
+        self._assert_refused(self._plan(cards), "one card only: jupyterlab-shared (jupyterlab-shared, team)")
+
+    def test_alias_on_a_card_of_another_kind_is_refused(self) -> None:
+        cases = {
+            "shared alias on a private card": (
+                _replace(_preset_cards(), "jupyterlab-shared", access="private"),
+                'jupyterlab-shared has alias jupyterlab-shared, which needs app = "jupyterlab", access = "shared"',
+            ),
+            "gpu alias without gpus": (
+                [
+                    {k: v for k, v in c.items() if c.get("alias") != "jupyterlab-gpu" or k != "gpus"}
+                    for c in _preset_cards()
+                ],
+                "jupyterlab-gpu has alias jupyterlab-gpu, which needs",
+            ),
+            "vscode alias on a jupyterlab card": (
+                _replace(_preset_cards(), "vscode", app="jupyterlab"),
+                'vscode has alias vscode, which needs app = "vscode"',
+            ),
+            "default alias with gpus": (
+                _replace(_preset_cards(), "jupyterlab", gpus="1", cpu="3", memory="12Gi"),
+                "jupyterlab has alias jupyterlab, which needs",
+            ),
+        }
+        for case, (cards, message) in cases.items():
+            with self.subTest(case=case):
+                self._assert_refused(self._plan(cards), message)
+
+    def test_default_alias_is_always_required(self) -> None:
+        self._assert_refused(
+            self._plan(_without(_preset_cards(), "jupyterlab")),
+            "need workspace_templates cards with the aliases jupyterlab ",
+        )
+
+    def test_default_card_must_be_named_jupyterlab(self) -> None:
+        cards = _replace(_preset_cards(), "jupyterlab", name="lab")
+        self._assert_refused(self._plan(cards), 'must be named "jupyterlab"')
+
+    def test_each_flag_combination_requires_its_aliases(self) -> None:
+        # (flags, the alias removed, refused?)
+        cases = [
+            ({"shared": True}, "jupyterlab-shared", True),
+            ({"vscode": True}, "vscode", True),
+            ({"gpu": True}, "jupyterlab-gpu", True),
+            ({"gpu": True, "shared": True}, "jupyterlab-gpu-shared", True),
+            ({"gpu": True, "vscode": True}, "vscode-gpu", True),
+            # An alias whose flags are off is dormant: removing it is fine.
+            ({"shared": True}, "jupyterlab-gpu-shared", False),
+            ({"gpu": True}, "jupyterlab-gpu-shared", False),
+            ({"gpu": True}, "vscode-gpu", False),
+            ({"vscode": True}, "vscode-gpu", False),
+            ({}, "jupyterlab-gpu", False),
+        ]
+        for flags, alias, refused in cases:
+            with self.subTest(flags=flags, removed=alias):
+                outcome = self._plan(_without(_preset_cards(), alias), **flags)
+                if refused:
+                    self._assert_refused(outcome, f"need workspace_templates cards with the aliases {alias} ")
+                else:
+                    self.assertEqual(outcome[0], 0, outcome[1])
+
+    def test_missing_aliases_are_listed_together(self) -> None:
+        cards = [c for c in _preset_cards() if c.get("alias") in ("jupyterlab", "jupyterlab-shared")]
+        code, text = self._plan(cards, shared=True, vscode=True, gpu=True)
+        self.assertNotEqual(code, 0)
+        listed = re.search(r"the aliases (.*?) \(the jupyterlab alias always", text)
+        assert listed is not None, text
+        self.assertEqual(listed.group(1), "vscode, jupyterlab-gpu, jupyterlab-gpu-shared, vscode-gpu")
+
+    def test_cards_named_freely_behind_their_alias(self) -> None:
+        cards = [{**c, "name": f"team-{c['name']}"} if c.get("alias") != "jupyterlab" else c for c in _preset_cards()]
+        code, text = self._plan(cards, shared=True, vscode=True, gpu=True)
+        self.assertEqual(code, 0, text)
+
+    def test_custom_pools_without_alias_are_accepted(self) -> None:
+        pools = [*_preset_pools(), {**_preset_pools()[0], "name": "workspace-big"}]
+        pools[-1].pop("alias")
+        self.assertEqual(self._plan(_preset_cards(), pools=pools)[0], 0)
+
+    def test_unknown_pool_alias_is_refused(self) -> None:
+        pools = [{**p, "alias": "tpu"} if p.get("alias") == "gpu" else p for p in _preset_pools()]
+        self._assert_refused(self._plan(_preset_cards(), pools=pools), "unknown: tpu")
+
+    def test_duplicate_pool_alias_is_refused(self) -> None:
+        pools = [*_preset_pools(), {**_preset_pools()[0], "name": "workspace-big"}]
+        self._assert_refused(
+            self._plan(_preset_cards(), pools=pools), "one entry only: cpu (workspace-cpu, workspace-big)"
+        )
+
+    def test_pool_alias_on_a_pool_of_another_kind_is_refused(self) -> None:
+        cases = {
+            "cpu alias on an accelerator pool": (
+                _replace(_preset_pools(), "cpu", accelerator="nvidia", role="workspaces-big-gpu"),
+                "workspace-cpu has alias cpu, which needs no accelerator",
+            ),
+            "gpu alias without accelerator": (
+                [{k: v for k, v in p.items() if k not in ("accelerator", "max_gpus", "role")} for p in _preset_pools()],
+                'workspace-gpu has alias gpu, which needs accelerator = "nvidia"',
+            ),
+        }
+        for case, (pools, message) in cases.items():
+            with self.subTest(case=case):
+                self._assert_refused(self._plan(_preset_cards(), pools=pools), message)
+
+    def test_cpu_pool_is_always_required(self) -> None:
+        for shared, vscode, gpu in itertools.product((False, True), repeat=3):
+            with self.subTest(shared=shared, vscode=vscode, gpu=gpu):
+                pools = _without(_preset_pools(), "cpu")
+                outcome = self._plan(_preset_cards(), shared=shared, vscode=vscode, gpu=gpu, pools=pools)
+                self._assert_refused(outcome, "workspace_nodepools needs entries with the aliases cpu")
+
+    def test_gpu_pool_is_required_by_the_gpu_flag_only(self) -> None:
+        pools = _without(_preset_pools(), "gpu")
+        self._assert_refused(
+            self._plan(_preset_cards(), gpu=True, pools=pools), "workspace_nodepools needs entries with the aliases gpu"
+        )
+        code, text = self._plan(_preset_cards(), pools=pools)
+        self.assertEqual(code, 0, text)
+
+    def test_pools_named_freely_behind_their_alias(self) -> None:
+        pools = [{**p, "name": f"team-{p['name']}"} for p in _preset_pools()]
+        code, text = self._plan(_preset_cards(), shared=True, vscode=True, gpu=True, pools=pools)
+        self.assertEqual(code, 0, text)
