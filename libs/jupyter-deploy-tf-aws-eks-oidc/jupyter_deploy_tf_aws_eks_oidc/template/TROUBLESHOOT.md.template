@@ -185,6 +185,28 @@ existing cluster, apply the CRDs that match the installed controller version, th
 restart the controller so it reloads the schema.
 
 
+## `jd config` fails with "Failed to determine resource GroupVersion"
+
+The plan reads the live workspaces to guard changes that would remove what they use. If the
+`workspaces.workspace.jupyter.org` CRD was deleted outside of `jd` (for instance by
+uninstalling the operator by hand), every plan fails on that read, and an unchanged operator
+release does not reinstall it. Mark the operator release and the marker that gates the reads
+for replacement, then reconfigure and apply:
+
+```bash
+cd engine
+terraform taint helm_release.jupyter_k8s
+terraform taint terraform_data.operator_installed
+cd ..
+jd config
+jd up
+```
+
+The reads then wait for the reinstalled operator, and resolve at plan again from the next run.
+Make no other change in that run: with the reads deferred, the plan cannot refuse a change that
+removes a volume or the VS Code infra still in use.
+
+
 ## A workspace does not start
 
 ```bash
@@ -199,13 +221,44 @@ jd server logs --name <workspace-name> --scope <namespace>
 ```
 
 A workspace stuck in `Starting` is often waiting on a node. GPU workspaces require
-an accelerator pool entry in `workspace_nodepools` with a template config offered
-through its `templates` key (`enable_default_gpu_pool: true` provides the built-in
-pair: the `workspace-gpu` Karpenter pool, the NVIDIA device plugin, and the
-`jupyterlab-gpu` card) and sufficient G/VT vCPU quota (see above). Inspect the
+a `workspace_templates` card that sets `gpus`, an accelerator pool entry in
+`workspace_nodepools` listing it in its `templates` key (`enable_default_gpu_pool: true`
+deploys the `workspace-gpu` pool, alias `gpu`, with the NVIDIA device plugin, and lists
+the built-in GPU cards on it), and sufficient G/VT vCPU quota (see above). Inspect the
 device plugin with `kubectl get daemonset nvidia-device-plugin -n kube-system`;
 it reports desired count 0 while the GPU pool is scaled to zero, which is idle,
 not failing.
+
+## A workspace does not start after its card's volumes changed
+
+A workspace keeps the volumes it was created with, and the operator refuses to start one whose
+`spec.volumes` no longer matches its card. The plan that changed the card lists them; refill each
+so the operator copies the card's volumes again:
+
+```bash
+kubectl patch workspace <name> -n <namespace> --type json -p '[{"op":"remove","path":"/spec/volumes"}]'
+```
+
+`jd config` refuses to remove a volume, or every card that brings it to a namespace, while a
+workspace's `spec.volumes` still names its `efs-<name>` claim. Removing a volume keeps its files on
+the file system.
+
+
+## Fix files on the EFS file system
+
+Root is squashed for workspaces. To delete a leaked secret, `chown -R` after a uid conflict or clear
+a full directory, mount the file system as an `admin_role_names` role or `admin_user_names` user,
+from an instance in a private subnet with the cluster security group:
+
+```bash
+sudo mount -t efs -o tls,iam,awsprofile=<admin-profile> \
+  $(jd show -o workspace_efs_file_system_id --text):/ /mnt/efs
+```
+
+Namespace volumes live under `/volumes/<name>/<namespace>`, user volumes under
+`/volumes/<name>/<uid>`. Find a user's uid with `kubectl get posixidentities`; never delete one
+while files carry its uid.
+
 
 ## Claude Code or Codex cannot reach Bedrock
 
