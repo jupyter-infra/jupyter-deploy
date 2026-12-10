@@ -2,6 +2,7 @@
 
 import filecmp
 import re
+import unittest
 from pathlib import Path
 
 import yaml
@@ -428,3 +429,14 @@ def test_destroy_provisioners_do_not_store_scripts_in_triggers() -> None:
         f"{offenders} render a script in triggers; render it in the destroy provisioner's "
         "command from self.triggers instead."
     )
+
+
+class TestWorkspaceEntrypointCopies(unittest.TestCase):
+    """Both workspace images start through the same identity entrypoint."""
+
+    def test_jupyterlab_and_vscode_copies_match(self) -> None:
+        apps = TEMPLATE_PATH / "applications"
+        self.assertEqual(
+            (apps / "jupyterlab" / "workspace-entrypoint.sh").read_text(),
+            (apps / "vscode" / "workspace-entrypoint.sh").read_text(),
+        )

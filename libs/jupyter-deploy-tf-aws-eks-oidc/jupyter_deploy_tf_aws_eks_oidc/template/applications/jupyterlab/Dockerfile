@@ -51,14 +51,27 @@ RUN python3 /tmp/pick-codex-model.py "$CODEX_PROFILE_PREFIX" "$CODEX_MODEL_PATTE
 
 COPY jupyter-start.sh /usr/local/bin/
 COPY jupyter-reset.sh /usr/local/bin/
+COPY workspace-entrypoint.sh /usr/local/bin/
 
 RUN chmod -R a+r /opt/uv
 RUN chmod -R a+r /etc/jupyter /etc/claude-code /etc/codex
 RUN chmod +x /usr/local/bin/jupyter-start.sh
 RUN chmod +x /usr/local/bin/jupyter-reset.sh
+RUN chmod +x /usr/local/bin/workspace-entrypoint.sh
+# The entrypoint names the uid the template assigns (see workspace-entrypoint.sh), so
+# every user may edit passwd and group. A name grants nothing, as the kernel checks
+# numeric ids only; the risk is a root entry with a known password followed by su.
+# The workspace template already refuses that: its locked security contexts set
+# allowPrivilegeEscalation false, which makes the kernel ignore setuid bits, drop
+# every capability and forbid uid 0 (charts/workspace-defaults). Stripping the
+# setuid and setgid bits keeps the image safe wherever else it runs.
+RUN chmod a+w /etc/passwd /etc/group \
+    && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 RUN chown -R jovyan:jovyan /home/jovyan
 
 WORKDIR /home/jovyan
 USER jovyan
+ENV HOME=/home/jovyan
 
-ENTRYPOINT ["/usr/local/bin/jupyter-start.sh"]
+# The template picks the uid (see workspace-entrypoint.sh); jovyan only owns the build.
+ENTRYPOINT ["/usr/local/bin/workspace-entrypoint.sh", "/usr/local/bin/jupyter-start.sh"]

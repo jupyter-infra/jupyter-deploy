@@ -50,6 +50,17 @@ RUN python3 /tmp/pick-codex-model.py "$CODEX_PROFILE_PREFIX" "$CODEX_MODEL_PATTE
     rm /tmp/pick-codex-model.py
 
 RUN chmod -R a+r /etc/claude-code /etc/codex
+COPY workspace-entrypoint.sh /usr/local/bin/
+RUN chmod +x /usr/local/bin/workspace-entrypoint.sh
+# The entrypoint names the uid the template assigns (see workspace-entrypoint.sh), so
+# every user may edit passwd and group. A name grants nothing, as the kernel checks
+# numeric ids only; the risk is a root entry with a known password followed by su.
+# The workspace template already refuses that: its locked security contexts set
+# allowPrivilegeEscalation false, which makes the kernel ignore setuid bits, drop
+# every capability and forbid uid 0 (charts/workspace-defaults). Stripping the
+# setuid and setgid bits keeps the image safe wherever else it runs.
+RUN chmod a+w /etc/passwd /etc/group \
+    && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 
 WORKDIR /home/jovyan
 USER jovyan
@@ -57,4 +68,5 @@ ENV HOME=/home/jovyan
 
 # Loopback only: the ws-proxy sidecar is the one client. The host key persists in
 # /home/jovyan/.ssh on the workspace volume, so a restart keeps the fingerprint.
-ENTRYPOINT ["/usr/local/bin/remote-access-server", "--port", "2222"]
+# The template picks the uid (see workspace-entrypoint.sh); jovyan only owns the build.
+ENTRYPOINT ["/usr/local/bin/workspace-entrypoint.sh", "/usr/local/bin/remote-access-server", "--port", "2222"]
