@@ -74,21 +74,39 @@ You control node pools through admin variables:
 | `platform_min_size` / `platform_max_size` | `2` / `3` | Size range for the platform node group. |
 | `routing_instance_categories` | `["c", "m"]` | Instance categories Karpenter may pick for routing nodes. |
 | `routing_max_cpu` / `routing_max_memory` | `32` / `128Gi` | Ceiling on total routing-pool capacity. |
-| `workspace_nodepools` | one `workspace-cpu` pool | List of workspace pools, each with its own instance families and CPU/memory ceilings. |
-| `workspace_templates` | `[]` | Named workspace template configs; a pool entry offers them as cards through its `templates` key. |
-| `enable_default_gpu_pool` | `false` | Appends the built-in `workspace-gpu` entry and its `jupyterlab-gpu` template config (and `jupyterlab-gpu-shared` with `enable_shared_workspaces`); the pool, the NVIDIA device plugin, and the GPU cards all derive from them. |
+| `workspace_nodepools` | `workspace-cpu` (alias `cpu`) and `workspace-gpu` (alias `gpu`) | List of workspace pools, each with its own instance families, CPU/memory ceilings and the cards it offers (`templates`); `alias` names the built-in pool the flags pick. |
+| `workspace_templates` | `jupyterlab`, `jupyterlab-shared`, `vscode` and three GPU cards | Workspace cards; a card no pool entry's `templates` key lists is dormant. |
+| `enable_shared_workspaces` / `enable_default_vscode_app` | `true` / `false` | Add the `jupyterlab-shared` / `vscode` card to the pool with alias `cpu`. |
+| `enable_default_gpu_pool` | `false` | Deploys the pool with alias `gpu` and the NVIDIA device plugin, and adds the GPU cards to it. |
 | `node_expire_after` | `504h` | Maximum node lifetime before Karpenter recycles it. |
 
 Add a CPU workspace pool by appending an entry to `workspace_nodepools`: no new
-variables required.
+variables required. The `alias` key names the two built-in pools: `cpu`, which every
+deployment needs and which takes the cards of the CPU flags, and `gpu`, which
+`enable_default_gpu_pool` deploys. Set each alias on one entry at most; the template always
+deploys a pool without an alias.
 
 ### GPU nodes
 
 By default, this template does not provide access to GPU nodes.
 
 To let users create workspaces on GPU nodes, set the `enable_default_gpu_pool` template variable to `true`.
-It appends a built-in `workspace-gpu` entry (`g4dn` to `g7e` on-demand instances), sets a fleet ceiling `max_gpus: "4"` and
-configures the `jupyterlab-gpu` template.
+The flag deploys the preset's `workspace-gpu` entry, the pool with alias `gpu` (`g4dn` to `g7e`
+on-demand instances, fleet ceiling `max_gpus: "4"`), which is dormant until the flag is on. The flag adds
+the preset's GPU cards to it by their `alias`: `jupyterlab-gpu`, `jupyterlab-gpu-shared` with
+`enable_shared_workspaces`, and `vscode-gpu` with `enable_default_vscode_app` (see
+[Remote Access](remote-access.md)).
+
+```yaml
+overrides:
+  enable_default_gpu_pool: true
+```
+
+To offer another GPU shape, add a card that sets `gpus` to `workspace_templates`, and list its name in
+the `templates` of the `gpu` pool; overriding `workspace_templates` or `workspace_nodepools` replaces the
+preset list, so restate the entries you keep.
+A card with `gpus` must also set `cpu` and `memory`; this shape fits `g4dn.xlarge`, the smallest size.
+With a `workspace_namespaces` mapping, list the GPU card in the `templates` of each namespace that offers it.
 
 ```{note}
 An AWS account that has never used GPU instances must first raise its
@@ -97,14 +115,14 @@ An AWS account that has never used GPU instances must first raise its
 
 ### Advanced configuration
 
-You can also configure GPU node pools yourself. In that case, leave the flag off and
-write the `workspace_templates` and `workspace_nodepools` entries directly. In each
-`workspace_nodepools` entry:
+You can also configure GPU node pools yourself: write the `workspace_templates` and
+`workspace_nodepools` entries directly. The template deploys a pool without an `alias` whether
+the flag is on or off. In each `workspace_nodepools` entry:
 - `accelerator: nvidia` installs the NVIDIA device plugin on the nodes and adds the
   `nvidia.com/gpu.present` label the plugin selects on;
 - the optional `max_gpus` caps the fleet (absent means unbounded, up to the account's
   service quota);
-- `templates` lists the `workspace_templates` configs to offer as cards, each
+- `templates` lists the `workspace_templates` cards the pool offers, each
   rendered as a workspace template pinned to the pool's role.
 
 Here is an example of a custom GPU pool with its own card and idle workspace rule:
@@ -117,7 +135,7 @@ workspace_templates:
     memory: "200Gi"
     idle_minutes: "30"
 workspace_nodepools:
-  # ... the CPU pool ...
+  # ... the cpu pool, and the gpu pool if you keep the flag ...
   - name: workspace-gpu-p
     instance_families: p4d,p5,p5en
     disk_size_gb: "200"
@@ -129,7 +147,7 @@ workspace_nodepools:
 
 ```{warning}
 Delete GPU workspaces before removing their entry or turning the flag off:
-doing so removes the pool and the template they depend on.
+doing so removes the pool their cards depend on.
 ```
 
 ## Inspect node pools

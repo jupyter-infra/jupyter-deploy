@@ -192,9 +192,9 @@ The template provides two variable presets:
 | routing_disk_size_gb | `number` | `50` | Root volume size for routing nodes |
 | routing_max_cpu | `string` | `32` | Ceiling on total vCPU of the routing pool |
 | routing_max_memory | `string` | `128Gi` | Ceiling on total memory of the routing pool |
-| workspace_nodepools | `list(map(string))` | one `workspace-cpu` pool | Karpenter workspace pools, each with its own instance families and CPU/memory ceilings |
+| workspace_nodepools | `list(map(string))` | `workspace-cpu` (alias `cpu`), `workspace-gpu` (alias `gpu`) | Karpenter workspace pools, each with its own instance families, CPU/memory ceilings and the `workspace_templates` cards it offers (`templates`); `alias` names the built-in pool the flags pick: `cpu`, always required, takes the CPU flags' cards, and only `enable_default_gpu_pool` deploys `gpu` |
 | node_expire_after | `string` | `504h` | Maximum node lifetime before Karpenter recycles it |
-| workspace_namespaces | `list(map(string))` | `[]` | Workspace namespaces and the GitHub teams granted each; empty = every team in `default` |
+| workspace_namespaces | `list(map(string))` | `[]` | Workspace namespaces and the GitHub teams granted each; empty = every team in `default`, offered every card; an entry's `templates` lists the cards it offers on top of the default card |
 | admin_role_names | `list(string)` | `[]` | IAM role names to grant cluster and workspace admin (list all callers for stable state) |
 | admin_user_names | `list(string)` | `[]` | IAM user names to grant cluster and workspace admin (list all callers for stable state) |
 | cluster_log_retention_days | `number` | `30` | Days to retain EKS cluster CloudWatch logs |
@@ -217,8 +217,6 @@ The template provides two variable presets:
 | workspace_app_jupyterlab_image_build | `string` | `v1` | Build tag (increment to trigger rebuild) |
 | workspace_app_claude_code_version | `string` | See preset | Claude Code version installed in the JupyterLab image |
 | workspace_app_codex_version | `string` | See preset | Codex CLI version installed in the JupyterLab image |
-| enable_shared_workspaces | `bool` | `true` | Let users create shared workspaces, which every member of the namespace opens and manages: offers the built-in shared cards (`jupyterlab-shared`, and `jupyterlab-gpu-shared` with `enable_default_gpu_pool`) in the single `default` namespace or the namespaces that list them; when off, `workspace_templates` configs with `access = "shared"` are refused |
-| enable_default_vscode_app | `bool` | `false` | Build the VS Code image and offer the VS Code card in the namespaces that list it, whose workspaces users open in VS Code, Cursor or Kiro over SSH with the `kubectl workspace` plugin |
 | workspace_app_vscode_image_name | `string` | See preset | ECR repository name for the VS Code image |
 | workspace_app_vscode_image_build | `string` | `v1` | Build tag (increment to trigger rebuild) |
 | workspace_app_ws_proxy_image_name | `string` | See preset | ECR repository name for the ws-proxy sidecar copy |
@@ -229,8 +227,11 @@ The template provides two variable presets:
 | workspace_volume_snapshots_enabled | `bool` | `true` | Snapshot workspace volumes on a schedule (Data Lifecycle Manager); `jd down` deletes the snapshots |
 | workspace_volume_snapshot_interval_hours | `number` | `24` | Hours between two snapshots of a workspace volume (1, 2, 3, 4, 6, 8, 12 or 24) |
 | workspace_volume_snapshot_retain_count | `number` | `7` | Scheduled snapshots kept per workspace volume |
-| workspace_templates | `list(map(string))` | `[]` | Named workspace template configs that pool entries offer as cards via their `templates` key; `app = "vscode"` makes a config a VS Code card, `access = "shared"` a card whose workspaces every namespace member opens |
-| enable_default_gpu_pool | `bool` | `false` | Append the built-in `workspace-gpu` entry and its `jupyterlab-gpu` template config, `jupyterlab-gpu-shared` with `enable_shared_workspaces`, and `vscode-gpu` when `enable_default_vscode_app` is on; combining it with your own accelerator entries raises a plan-time error |
+| workspace_templates | `list(map(string))` | `jupyterlab`, `jupyterlab-shared`, `vscode`, `jupyterlab-gpu`, `jupyterlab-gpu-shared`, `vscode-gpu` | Workspace cards; `alias` names the built-in role a card plays; `app = "vscode"` makes a VS Code card (and builds its image), `access = "shared"` a card whose workspaces every namespace member opens, `volumes` the `workspace_volumes_efs` volumes it mounts |
+| workspace_volumes_efs | `list(map(string))` | `[]` | EFS volumes cards mount through their `volumes` key, one directory per namespace (`sharing = "namespace"`) or per user (`sharing = "user"`); empty = no file system |
+| enable_shared_workspaces | `bool` | `true` | Add the card with alias `jupyterlab-shared`, whose workspaces every member of the namespace opens and manages, to the `workspace_nodepools` entry with alias `cpu`, and `jupyterlab-gpu-shared` to the one with alias `gpu` |
+| enable_default_vscode_app | `bool` | `false` | Add the card with alias `vscode` to the `workspace_nodepools` entry with alias `cpu`, which builds the VS Code image; users open its workspaces in VS Code, Cursor or Kiro over SSH with the `kubectl workspace` plugin |
+| enable_default_gpu_pool | `bool` | `false` | Deploy the `workspace_nodepools` entry with alias `gpu` |
 | nvidia_device_plugin_version | `string` | `0.20.1` | Version of the NVIDIA device plugin chart (the template installs it when any pool entry sets `accelerator = "nvidia"`) |
 
 ## Outputs
@@ -252,8 +253,10 @@ The template provides two variable presets:
 | `get_started_url` | URL to the web UI |
 | `secret_arn` | ARN of the Secrets Manager secret storing the OAuth app client secret |
 | `jupyterlab_image_uri` | ECR image URI for the JupyterLab workspace image |
-| `vscode_image_uri` | ECR image URI for the VS Code workspace image; empty unless `enable_default_vscode_app` is true |
-| `ws_proxy_image_uri` | ECR image URI of the ws-proxy sidecar copy run by VS Code workspace pods; empty unless `enable_default_vscode_app` is true |
+| `vscode_image_uri` | ECR image URI for the VS Code workspace image; empty unless a pool lists a `workspace_templates` card with `app = "vscode"` (`enable_default_vscode_app`) |
+| `ws_proxy_image_uri` | ECR image URI of the ws-proxy sidecar copy run by VS Code workspace pods; empty unless a pool lists a `workspace_templates` card with `app = "vscode"` (`enable_default_vscode_app`) |
 | `kubeconfig_path` | Path to the local kubeconfig file for this cluster |
 | `workspace_bedrock_roles` | JSON-encoded map of workspace namespace to the IAM role granting its workspaces Bedrock |
 | `acm_certificate_arn` | ARN of the ACM certificate for the deployment domain |
+| `workspace_efs_file_system_id` | ID of the EFS file system holding the `workspace_volumes_efs` volumes; empty when the list is empty |
+| `workspace_namespace_gids` | JSON-encoded map of workspace namespace to its POSIX gid |
