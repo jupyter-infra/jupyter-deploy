@@ -225,3 +225,27 @@ resource "aws_eks_addon" "external_dns" {
 
   depends_on = [aws_eks_addon.pod_identity_agent, time_sleep.wait_for_nodes]
 }
+
+# Mounts the EFS volumes (workspace_storage_efs.tf). Installed with or without them, like the
+# EBS driver, so declaring the first volume or removing the last never installs or
+# uninstalls a driver in the same apply.
+resource "aws_eks_addon" "efs_csi_driver" {
+  cluster_name = module.eks_cluster.cluster_name
+  addon_name   = "aws-efs-csi-driver"
+  tags         = local.combined_tags
+
+  # The controller Deployment on the platform node group; the node plugin is a
+  # DaemonSet on every node, like the EBS one.
+  configuration_values = jsonencode({
+    controller = {
+      nodeSelector = local.components_node_selector
+    }
+  })
+
+  pod_identity_association {
+    role_arn        = module.efs_csi_node_role.role_arn
+    service_account = "efs-csi-node-sa"
+  }
+
+  depends_on = [aws_eks_addon.pod_identity_agent, time_sleep.wait_for_nodes]
+}
