@@ -582,7 +582,7 @@ class ImageNotProvisionedError(JupyterDeployError, ValueError):
         image_name: The image name
         enabled_by: The template variable that makes the deployment build it, when the manifest names one
         enabled: That variable's configured value, when known; True means it is set but not applied yet
-        enabled_hint: What the deployment needs to build it, when the manifest names no variable but describes that
+        enabled_hint: The instruction that builds it, when the manifest names no variable but describes that
     """
 
     def __init__(

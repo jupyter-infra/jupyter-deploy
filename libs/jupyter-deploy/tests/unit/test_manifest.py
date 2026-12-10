@@ -429,13 +429,15 @@ class TestJupyterDeployManifestV1Images(unittest.TestCase):
                 "vscode": {
                     "repository-output": "vscode_repo",
                     "tag-output": "vscode_tag",
-                    "enabled-hint": 'a workspace_templates card with app = "vscode"',
+                    "enabled-hint": 'Add a workspace_templates card with app = "vscode"',
                 },
             }
         )
 
         self.assertIsNone(manifest.get_image("vscode").enabled_by)
-        self.assertEqual(manifest.get_image("vscode").enabled_hint, 'a workspace_templates card with app = "vscode"')
+        self.assertEqual(
+            manifest.get_image("vscode").enabled_hint, 'Add a workspace_templates card with app = "vscode"'
+        )
 
     def test_get_image_returns_definition(self) -> None:
         manifest = self._make_manifest(

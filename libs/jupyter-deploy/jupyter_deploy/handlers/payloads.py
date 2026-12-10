@@ -42,7 +42,7 @@ def not_built_reason(enabled_by: str | None, enabled: bool | None, enabled_hint:
     `enabled` is that variable's configured value: set but not applied yet means only `jd up` is missing.
     """
     if not enabled_by:
-        return f"needs {enabled_hint}" if enabled_hint else None
+        return enabled_hint
     if enabled:
         return f"{enabled_by} is set, run jd up"
     return f"needs {enabled_by} = true"
