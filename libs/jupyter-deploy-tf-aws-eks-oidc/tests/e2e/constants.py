@@ -8,7 +8,7 @@ WORKSPACES_DIR = Path(__file__).parent / "workspaces"
 # Default WorkspaceTemplate this template ships (the fallback for workspaces that
 # do not name a template). Its idle-timeout floor gates test_workspace_idleshutdown.
 DEFAULT_WORKSPACE_TEMPLATE = "jupyterlab"
-# The built-in shared card, pinned Public: every other card pins OwnerOnly, so a Public
+# The preset shared card, pinned Public: every other card pins OwnerOnly, so a Public
 # workspace names it in templateRef and a namespace mapping keeps offering it.
 SHARED_WORKSPACE_TEMPLATE = "jupyterlab-shared"
 SHARED_WORKSPACE_TEMPLATE_DISPLAY_NAME = "JupyterLab (shared)"
@@ -31,14 +31,30 @@ ORDER_GPU = 10
 ORDER_NAMESPACES = 20
 
 GPU_POOL_FLAG = "enable_default_gpu_pool"
-# The Karpenter NodePool the flag synthesizes.
+# The preset pool with alias gpu, deployed with the flag; it offers the cards the flag adds.
 GPU_NODEPOOL = "workspace-gpu"
 GPU_WORKSPACE = "e2e-gpu-workspace"
 GPU_TEMPLATE_NAME = "jupyterlab-gpu"
 GPU_SHARED_TEMPLATE_NAME = "jupyterlab-gpu-shared"
-# Display name of the default GPU WorkspaceTemplate the flag synthesizes
-# (engine/platform_karpenter.tf), rendered as a card on the create page.
+# Display name of the GPU card, rendered on the create page.
 GPU_TEMPLATE_DISPLAY_NAME = "JupyterLab GPU"
+# The GPU cards the module declares with the flag: a shape under the g4dn.xlarge
+# allocatable, the smallest size of the pool.
+GPU_TEMPLATE_CONFIG = {
+    "name": GPU_TEMPLATE_NAME,
+    "alias": "jupyterlab-gpu",
+    "display_name": GPU_TEMPLATE_DISPLAY_NAME,
+    "gpus": "1",
+    "cpu": "3",
+    "memory": "12Gi",
+}
+GPU_SHARED_TEMPLATE_CONFIG = {
+    **GPU_TEMPLATE_CONFIG,
+    "name": GPU_SHARED_TEMPLATE_NAME,
+    "alias": "jupyterlab-gpu-shared",
+    "access": "shared",
+    "display_name": "JupyterLab GPU (shared)",
+}
 GPU_ROLE = "workspaces-gpu"
 GPU_ROLE_SELECTOR = f"jupyter-deploy/role={GPU_ROLE}"
 # The karpenter-nodepools chart names each pool's EC2NodeClass after the pool.
@@ -68,16 +84,29 @@ WORKSPACE_STOP_PATCH = '{"spec":{"desiredStatus":"Stopped"}}'
 WORKSPACE_START_PATCH = '{"spec":{"desiredStatus":"Running"}}'
 
 # Ordered mutating remote-access cases (test_workspace_remote_access) run as one
-# enable_default_vscode_app off->on->off window after the namespace modules.
+# enable_default_vscode_app off->on->off window after the namespace modules. Remote access
+# exists while a pool lists a card with app = "vscode", which the flag does for the vscode card.
 ORDER_REMOTE_ACCESS = 40
 REMOTE_ACCESS_FLAG = "enable_default_vscode_app"
+# Lists the shared card on the first CPU pool, and the GPU pool's shared card.
+SHARED_WORKSPACES_FLAG = "enable_shared_workspaces"
 VSCODE_TEMPLATE_NAME = "vscode"
+VSCODE_TEMPLATE_CONFIG = {"name": VSCODE_TEMPLATE_NAME, "alias": "vscode", "app": "vscode", "display_name": "VS Code"}
 # The manifest's entries for the images, the names `jd image` commands take.
 JUPYTERLAB_IMAGE_NAME = "jupyterlab"
 VSCODE_IMAGE_NAME = "vscode"
 SIDECAR_IMAGE_NAME = "ws-proxy"
-# The VS Code counterpart of the built-in GPU card, offered when both flags are on.
+# The VS Code GPU card the GPU pool offers while the vscode card is listed.
 VSCODE_GPU_TEMPLATE_NAME = "vscode-gpu"
+VSCODE_GPU_TEMPLATE_CONFIG = {
+    "name": VSCODE_GPU_TEMPLATE_NAME,
+    "alias": "vscode-gpu",
+    "app": "vscode",
+    "display_name": "VS Code GPU",
+    "gpus": "1",
+    "cpu": "3",
+    "memory": "12Gi",
+}
 VSCODE_WORKSPACE = "e2e-vscode-workspace"
 # A pool-bound VS Code config the first CPU pool offers during the window, pinned to a small shape.
 VSCODE_SMALL_TEMPLATE = "e2e-vscode-small"
@@ -94,3 +123,30 @@ WEBSOCKET_STRATEGY = "websocket-access-strategy"
 SIDECAR_CONTAINER = "ws-proxy"
 SIDECAR_PORT = 8080
 WORKSPACE_APP_PORT = 8888
+
+# Ordered mutating shared-storage cases (test_workspace_shared_storage) run as one
+# workspace_volumes_efs empty->two volumes->empty window after the remote-access modules.
+ORDER_SHARED_STORAGE = 50
+# The two volumes of the window: the user's own (sharing = "user", linked at ~/private) and
+# the namespace's (~/shared). The private cards mount both, the shared card the namespace's.
+STORAGE_VOLUMES = [
+    {"name": "home", "sharing": "user", "default_mount_point": "private"},
+    {"name": "team", "default_mount_point": "shared"},
+]
+STORAGE_PRIVATE_CARD_VOLUMES = "efs-home,efs-team"
+STORAGE_SHARED_CARD_VOLUMES = "efs-team"
+# The claims (efs-<volume>, engine/workspace_storage_efs.tf) and where the cards mount them.
+SHARED_STORAGE_USERS_CLAIM = "efs-home"
+SHARED_STORAGE_NAMESPACE_CLAIM = "efs-team"
+SHARED_STORAGE_USERS_MOUNT = "/mnt/shared-storage/private"
+SHARED_STORAGE_PRIVATE_LINK = "/home/jovyan/private"
+SHARED_STORAGE_NAMESPACE_MOUNT = "/home/jovyan/shared"
+# Two private workspaces of two synthetic users and one shared workspace.
+STORAGE_USER_A = IMPERSONATED_USER
+STORAGE_USER_B = "github:e2e-storage-user-b"
+STORAGE_WORKSPACE_A = "e2e-storage-alice"
+STORAGE_WORKSPACE_B = "e2e-storage-bob"
+STORAGE_WORKSPACE_SHARED = "e2e-storage-team"
+# The label the operator reads a namespace's gid from, and the one it stamps a workspace's uid in.
+POSIX_GID_LABEL = "workspace.jupyter.org/posix-gid"
+POSIX_UID_LABEL = "workspace.jupyter.org/posix-uid"

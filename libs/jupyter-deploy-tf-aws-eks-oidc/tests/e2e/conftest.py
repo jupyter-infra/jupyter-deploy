@@ -20,9 +20,6 @@ from .constants import (
     ADMIN_WORKSPACES,
     DEFAULT_WORKSPACE_TEMPLATE,
     GPU_NODEPOOL,
-    GPU_POOL_FLAG,
-    GPU_SHARED_TEMPLATE_NAME,
-    GPU_TEMPLATE_NAME,
     IMPERSONATED_USER,
     NS_A,
     NS_B,
@@ -31,15 +28,12 @@ from .constants import (
     NS_ONLY_DEFAULT_TEAM,
     NS_SMALL_TEMPLATE,
     NS_SMALL_TEMPLATE_CONFIG,
-    REMOTE_ACCESS_FLAG,
     SEEDED_WORKSPACES,
-    SHARED_WORKSPACE_TEMPLATE,
-    VSCODE_GPU_TEMPLATE_NAME,
     VSCODE_TEMPLATE_NAME,
     WORKSPACE_NAMESPACE,
     WORKSPACES_DIR,
 )
-from .overrides import pools_offering
+from .overrides import offered_cards, pools_offering
 
 
 @pytest.fixture
@@ -277,15 +271,9 @@ def namespace_base_values(e2e_deployment: EndToEndDeployment, restored_namespace
     ]
     pools = e2e_deployment.get_list_of_maps_variable_value("workspace_nodepools")
 
-    # default keeps every card the pools offer, including the GPU cards the flags inject.
-    offered = [SHARED_WORKSPACE_TEMPLATE, *[t for p in pools for t in p.get("templates", "").split(",") if t]]
-    vscode_on = e2e_deployment.get_bool_variable_value(REMOTE_ACCESS_FLAG)
-    if vscode_on:
-        offered.append(VSCODE_TEMPLATE_NAME)
-    if e2e_deployment.get_bool_variable_value(GPU_POOL_FLAG):
-        offered += [GPU_TEMPLATE_NAME, GPU_SHARED_TEMPLATE_NAME]
-        if vscode_on:
-            offered.append(VSCODE_GPU_TEMPLATE_NAME)
+    # default keeps every card the empty mapping gives it: every declared card.
+    offered = [t["name"] for t in templates]
+    vscode_on = VSCODE_TEMPLATE_NAME in offered_cards(e2e_deployment)
 
     pools_with_small = pools_offering(pools, NS_SMALL_TEMPLATE)
 
