@@ -643,15 +643,24 @@ class EndToEndDeployment:
 
         Returns the refused command's flattened output, for substring assertions on the message.
         """
-        previous = self.read_override_value(key)
-        self.update_override_value(key, value)
+        return self.config_refused_with_overrides({key: value})
+
+    def config_refused_with_overrides(self, overrides: dict[str, Any]) -> str:
+        """Write several overrides, run `jd config` expecting a refusal, and put each override back as it was.
+
+        Returns the refused command's flattened output, for substring assertions on the message.
+        """
+        previous = {key: self.read_override_value(key) for key in overrides}
+        for key, value in overrides.items():
+            self.update_override_value(key, value)
         try:
             return self.cli.run_command_expecting_failure(["jupyter-deploy", "config"])
         finally:
-            if previous is None:
-                self.delete_override_value(key)
-            else:
-                self.update_override_value(key, previous)
+            for key, value in previous.items():
+                if value is None:
+                    self.delete_override_value(key)
+                else:
+                    self.update_override_value(key, value)
 
     def ensure_deployed_with_overrides(self, overrides: dict[str, Any], timeout_seconds: int | None = None) -> None:
         """Write each value to the overrides section of variables.yaml, then `jd config` + `jd up`.
