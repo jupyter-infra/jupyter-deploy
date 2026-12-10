@@ -141,12 +141,13 @@ SHARED_STORAGE_NAMESPACE_CLAIM = "efs-team"
 SHARED_STORAGE_USERS_MOUNT = "/mnt/shared-storage/private"
 SHARED_STORAGE_PRIVATE_LINK = "/home/jovyan/private"
 SHARED_STORAGE_NAMESPACE_MOUNT = "/home/jovyan/shared"
-# Two private workspaces of two synthetic users and one shared workspace.
+# Two users, each with a private workspace and a shared one.
 STORAGE_USER_A = IMPERSONATED_USER
 STORAGE_USER_B = "github:e2e-storage-user-b"
 STORAGE_WORKSPACE_A = "e2e-storage-alice"
 STORAGE_WORKSPACE_B = "e2e-storage-bob"
-STORAGE_WORKSPACE_SHARED = "e2e-storage-team"
+STORAGE_WORKSPACE_SHARED_A = "e2e-storage-team-alice"
+STORAGE_WORKSPACE_SHARED_B = "e2e-storage-team-bob"
 # The label the operator reads a namespace's gid from, and the one it stamps a workspace's uid in.
 POSIX_GID_LABEL = "workspace.jupyter.org/posix-gid"
 POSIX_UID_LABEL = "workspace.jupyter.org/posix-uid"
