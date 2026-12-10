@@ -379,6 +379,12 @@ def handle_cli_errors(console: Console) -> Generator[None, None, None]:
                 f":bulb: Set [bold cyan]{e.enabled_by}[/] to true, "
                 "then run [bold cyan]jd config[/] and [bold cyan]jd up[/]."
             )
+        elif e.enabled_hint:
+            console.line()
+            console.print(
+                f":bulb: {e.enabled_hint}, then run [bold cyan]jd config[/] and [bold cyan]jd up[/].",
+                highlight=False,
+            )
         raise typer.Exit(code=1) from None
 
     except InvalidComponentVerbError as e:

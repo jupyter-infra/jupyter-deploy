@@ -61,7 +61,7 @@ def list_images(
 def _built_cell(img: ImageInfo) -> str:
     if img.built:
         return "yes"
-    reason = not_built_reason(img.enabled_by, img.enabled)
+    reason = not_built_reason(img.enabled_by, img.enabled, img.enabled_hint)
     return f"no, {reason}" if reason else "no"
 
 
