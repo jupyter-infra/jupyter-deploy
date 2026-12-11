@@ -1439,6 +1439,25 @@ variable "workspace_volumes_efs" {
   }
 }
 
+variable "workspace_shared_storage_termination_protection" {
+  description = <<-EOT
+    Whether a plan may delete a shared storage file system along with its files.
+
+    "enabled" refuses a change that deletes one: removing the last
+    workspace_volumes_efs volume. "disabled" lets it through. `jd down` deletes
+    the file systems either way. AWS Backup keeps a deleted file system's daily
+    backups for 35 days.
+
+    Recommended: enabled
+  EOT
+  type        = string
+
+  validation {
+    condition     = contains(["enabled", "disabled"], var.workspace_shared_storage_termination_protection)
+    error_message = "workspace_shared_storage_termination_protection must be \"enabled\" or \"disabled\"."
+  }
+}
+
 variable "workspace_volume_snapshots_enabled" {
   description = <<-EOT
     Whether to snapshot workspace volumes on a schedule.

@@ -93,7 +93,9 @@ card mounts one with `efs-<name>[:<mount point>]` in its `volumes` key, at `~/<m
 `sharing: namespace` (default) is the namespace's `/ns.<name>.<namespace>` (mode 2770,
 namespace group), and `sharing: user` the user's own `/users.<name>/<uid>` in every namespace,
 which shared cards cannot mount. Root is squashed for workspaces, `sharing` is immutable, and
-removing the last volume or `jd down` deletes the file system. To refill a workspace's volumes or
+removing the last volume or `jd down` deletes the file system; with
+`workspace_shared_storage_termination_protection: enabled` (the default), `jd config` refuses the
+former. AWS Backup keeps daily backups for 35 days. To refill a workspace's volumes or
 fix files as an admin, refer to `TROUBLESHOOT.md`.
 
 A team must be in both: `jd config` refuses a namespace team missing from `oauth_allowed_teams`,

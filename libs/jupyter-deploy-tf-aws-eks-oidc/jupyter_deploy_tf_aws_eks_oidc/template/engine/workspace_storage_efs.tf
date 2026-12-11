@@ -19,7 +19,8 @@
 #                              the longest (a 32-character volume, a 63-character
 #                              namespace) fits the 100-character access point limit.
 # Removing a volume keeps its directory and files on the file system (an admin deletes
-# them); removing the last volume deletes the file system and every file on it.
+# them); removing the last volume deletes the file system and every file on it, which
+# workspace_shared_storage_termination_protection refuses.
 # Workspaces never act as root on the file system: the file system policy grants
 # mounts to the EFS CSI node role only, without ClientRootAccess, which only the
 # cluster admins hold (to remediate from outside the cluster).
@@ -106,4 +107,24 @@ resource "aws_efs_access_point" "namespaces" {
     }
   }
   tags = merge(local.combined_tags, { Name = "${local.resource_name_prefix}-ns-${each.key}" })
+}
+
+# ── Termination protection ────────────────────────────────────────────────────
+# With no volume left, the plan holds no handle on the file system, so it finds a live one
+# by its Name tag (unique: the prefix carries the cluster's random postfix) and refuses.
+data "aws_resourcegroupstaggingapi_resources" "workspace_efs" {
+  count = !local.workspace_efs_enabled && var.workspace_shared_storage_termination_protection == "enabled" ? 1 : 0
+
+  resource_type_filters = ["elasticfilesystem:file-system"]
+  tag_filter {
+    key    = "Name"
+    values = ["${local.resource_name_prefix}-efs"]
+  }
+
+  lifecycle {
+    postcondition {
+      condition     = length(self.resource_tag_mapping_list) == 0
+      error_message = "Removing the last workspace_volumes_efs volume deletes the EFS file system ${try(self.resource_tag_mapping_list[0].resource_arn, "")} and every file on it, which workspace_shared_storage_termination_protection refuses. Keep a volume, or set workspace_shared_storage_termination_protection to \"disabled\" for this change; AWS Backup keeps the file system's daily backups for 35 days."
+    }
+  }
 }

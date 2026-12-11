@@ -42,6 +42,8 @@ workspace_volume_snapshots_enabled       = true
 workspace_volume_snapshot_interval_hours = 24
 workspace_volume_snapshot_retain_count   = 7
 
+workspace_shared_storage_termination_protection = "enabled"
+
 platform_instance_types = ["m5.large"]
 platform_disk_size_gb   = 50
 platform_min_size       = 2

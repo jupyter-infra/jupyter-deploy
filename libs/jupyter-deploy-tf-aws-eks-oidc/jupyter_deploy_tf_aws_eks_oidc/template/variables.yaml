@@ -128,6 +128,7 @@ overrides:
   #     cpu: "3"
   #     memory: 12Gi
   # workspace_volumes_efs: []
+  # workspace_shared_storage_termination_protection: enabled
   # enable_default_gpu_pool: false
   # enable_shared_workspaces: true
   # enable_default_vscode_app: false
