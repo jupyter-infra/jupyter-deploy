@@ -122,6 +122,7 @@ locals {
 # a card that pins its volumes refuses every start whose volumes differ. A workspace whose
 # card changed its EFS volumes (added, removed or moved one) keeps the old ones and no
 # longer starts until they are refilled.
+# TODO: drop once the operator re-derives locked volumes from the card (jupyter-infra/jupyter-k8s#524).
 locals {
   workspace_storage_stale = [
     for w in flatten([for ns, d in data.kubernetes_resources.live_workspaces : d.objects]) :

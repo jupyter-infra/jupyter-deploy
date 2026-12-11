@@ -229,6 +229,8 @@ device plugin with `kubectl get daemonset nvidia-device-plugin -n kube-system`;
 it reports desired count 0 while the GPU pool is scaled to zero, which is idle,
 not failing.
 
+Workspaces created before version 0.5 keep `fsGroup: 1000` and fail to start under the POSIX identity: recreate them.
+
 ## A workspace does not start after its card's volumes changed
 
 A workspace keeps the volumes it was created with, and the operator refuses to start one whose
