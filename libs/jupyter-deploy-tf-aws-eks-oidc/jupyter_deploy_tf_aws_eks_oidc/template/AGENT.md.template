@@ -90,8 +90,8 @@ refuses a `spec.templateRef` change unless the caller is a cluster admin.
 
 `workspace_volumes_efs` declares EFS volumes on one file system, at most one per `sharing` mode; a
 card mounts one with `efs-<name>[:<mount point>]` in its `volumes` key, at `~/<mount point>`.
-`sharing: namespace` (default) is the namespace's `/volumes/<name>/<namespace>` (mode 2770,
-namespace group), and `sharing: user` the user's own `/volumes/<name>/<uid>` in every namespace,
+`sharing: namespace` (default) is the namespace's `/ns.<name>.<namespace>` (mode 2770,
+namespace group), and `sharing: user` the user's own `/users.<name>/<uid>` in every namespace,
 which shared cards cannot mount. Root is squashed for workspaces, `sharing` is immutable, and
 removing the last volume or `jd down` deletes the file system. To refill a workspace's volumes or
 fix files as an admin, refer to `TROUBLESHOOT.md`.

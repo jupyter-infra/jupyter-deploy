@@ -255,8 +255,8 @@ sudo mount -t efs -o tls,iam,awsprofile=<admin-profile> \
   $(jd show -o workspace_efs_file_system_id --text):/ /mnt/efs
 ```
 
-Namespace volumes live under `/volumes/<name>/<namespace>`, user volumes under
-`/volumes/<name>/<uid>`. Find a user's uid with `kubectl get posixidentities`; never delete one
+Namespace volumes live under `/ns.<name>.<namespace>`, user volumes under
+`/users.<name>/<uid>`. Find a user's uid with `kubectl get posixidentities`; never delete one
 while files carry its uid.
 
 
