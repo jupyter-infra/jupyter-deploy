@@ -1441,7 +1441,7 @@ variable "workspace_volumes_efs" {
 
 variable "workspace_shared_storage_termination_protection" {
   description = <<-EOT
-    Whether a plan may delete a shared storage file system along with its files.
+    Whether to refuse a plan that deletes a shared storage file system and its files.
 
     "enabled" refuses a change that deletes one: removing the last
     workspace_volumes_efs volume. "disabled" lets it through. `jd down` deletes
