@@ -102,15 +102,16 @@ def _flat(text: str) -> str:
     return " ".join(re.sub(r"\x1b\[[0-9;]*m", "", text).replace("│", " ").split())
 
 
-def _refused_by_config_or_up(e2e_deployment: EndToEndDeployment, key: str, value: Any) -> str:
-    """Write one override and return the refusal of `jd config`, else of `jd up`; then put the override back.
+def _refused_by_config_or_up(e2e_deployment: EndToEndDeployment, overrides: dict[str, Any]) -> str:
+    """Write the overrides and return the refusal of `jd config`, else of `jd up`; then put them back.
 
     The guards read the live workspaces at plan, so `jd config` refuses; they defer to apply only
     in the rare run that also changes the admin access entries, so a refusal from `jd up` passes
     too, and the restore then redeploys.
     """
-    previous = e2e_deployment.read_override_value(key)
-    e2e_deployment.update_override_value(key, value)
+    previous = e2e_deployment.snapshot_overrides(list(overrides))
+    for key, value in overrides.items():
+        e2e_deployment.update_override_value(key, value)
     applied = False
     try:
         try:
@@ -123,11 +124,13 @@ def _refused_by_config_or_up(e2e_deployment: EndToEndDeployment, key: str, value
         )
     finally:
         if applied:
-            e2e_deployment.restore_overrides({key: previous})
-        elif previous is None:
-            e2e_deployment.delete_override_value(key)
+            e2e_deployment.restore_overrides(previous)
         else:
-            e2e_deployment.update_override_value(key, previous)
+            for key, value in previous.items():
+                if value is None:
+                    e2e_deployment.delete_override_value(key)
+                else:
+                    e2e_deployment.update_override_value(key, value)
 
 
 def _vscode_on(e2e_deployment: EndToEndDeployment) -> bool:
@@ -472,12 +475,28 @@ def test_vscode_workspace_runs_with_the_sidecar_and_hands_out_an_ssh_connection(
             ), f"a namespace forging the router name should be denied the sidecar port {SIDECAR_PORT}"
 
         # Turning every VS Code card into a JupyterLab one keeps the card names but removes the
-        # strategy this workspace connects through: refused while it lives.
+        # strategy this workspace connects through: refused while it lives. The flag needs a VS Code
+        # card with the vscode alias, so it goes off, and the cpu pool lists the vscode card by name
+        # to keep its template rendered.
         cards = e2e_deployment.get_list_of_maps_variable_value("workspace_templates")
+        pools = e2e_deployment.get_list_of_maps_variable_value("workspace_nodepools")
         error = _refused_by_config_or_up(
             e2e_deployment,
-            "workspace_templates",
-            [{**card, "app": "jupyterlab"} if card.get("app") == "vscode" else card for card in cards],
+            {
+                REMOTE_ACCESS_FLAG: False,
+                "workspace_templates": [
+                    {**{k: v for k, v in card.items() if k != "alias"}, "app": "jupyterlab"}
+                    if card.get("app") == "vscode"
+                    else card
+                    for card in cards
+                ],
+                "workspace_nodepools": [
+                    {**pool, "templates": with_names(pool.get("templates", ""), [VSCODE_TEMPLATE_NAME])}
+                    if pool.get("alias") == "cpu"
+                    else pool
+                    for pool in pools
+                ],
+            },
         )
         assert "still connect through it" in error and VSCODE_WORKSPACE in error, error
         assert e2e_deployment.cli.get_str_output("ws_proxy_image_uri"), "the refused change removed the sidecar image"
