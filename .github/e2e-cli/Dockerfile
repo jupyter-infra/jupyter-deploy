@@ -48,7 +48,8 @@ USER testuser
 RUN cd /workspace && uv sync --all-packages
 
 # --- Playwright layer (cached when playwright version unchanged) ---
-RUN cd /workspace && uv run playwright install firefox && \
+# Each `playwright install` retries 3 times: the browser download is a network fetch.
+RUN cd /workspace && { for i in 1 2 3; do uv run playwright install firefox && break; [ "$i" = 3 ] && exit 1; sleep 15; done; } && \
     mkdir -p ~/.local/bin && \
     ln -sf ~/.cache/ms-playwright/firefox-*/firefox/firefox ~/.local/bin/firefox
 
@@ -86,7 +87,7 @@ RUN if [ "$INSTALL_MODE" = "pypi" ]; then \
         sed -i '/\[tool\.uv\.sources\.\(jupyter-deploy\|pytest-jupyter-deploy\)\]/,+1d' libs/jupyter-deploy-tf-aws-ec2-jupyterlab/pyproject.toml && \
         sed -i '/\[tool\.uv\.sources\.\(jupyter-deploy\|pytest-jupyter-deploy\)\]/,+1d' libs/jupyter-deploy-tf-aws-eks-oidc/pyproject.toml && \
         uv sync && \
-        .venv/bin/playwright install firefox && \
+        { for i in 1 2 3; do .venv/bin/playwright install firefox && break; [ "$i" = 3 ] && exit 1; sleep 15; done; } && \
         ln -sf ~/.cache/ms-playwright/firefox-*/firefox/firefox ~/.local/bin/firefox; \
     else \
         cd /workspace && \

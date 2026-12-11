@@ -247,6 +247,7 @@ class TestWorkspaceDefaultsFixtureEntries(unittest.TestCase):
         "values_workspace_defaults_two_templates.yaml": ["jupyterlab", "jupyterlab-gpu"],
         "values_workspace_defaults_custom_pool.yaml": ["jupyterlab", "jupyterlab-gpu-p"],
         "values_workspace_defaults_remote_access.yaml": ["jupyterlab", "vscode"],
+        "values_workspace_defaults_shared.yaml": ["jupyterlab", "jupyterlab-shared"],
     }
 
     def test_each_fixture_renders_its_entries_with_jupyterlab_unchanged(self) -> None:
@@ -257,6 +258,81 @@ class TestWorkspaceDefaultsFixtureEntries(unittest.TestCase):
                 templates = _workspace_template_docs(rendered)
                 self.assertEqual([doc["metadata"]["name"] for doc in templates], names)
                 self.assertEqual(next(doc for doc in templates if doc["metadata"]["name"] == "jupyterlab"), golden)
+
+
+@_SKIP_WITHOUT_HELM
+class TestWorkspaceDefaultsTemplatePolicies(unittest.TestCase):
+    """Every card pins its sharing types and security contexts, whatever the fixture."""
+
+    FIXTURES: ClassVar[list[str]] = [
+        "values_workspace_defaults_default.yaml",
+        "values_workspace_defaults_two_templates.yaml",
+        "values_workspace_defaults_custom_pool.yaml",
+        "values_workspace_defaults_multi_ns.yaml",
+        "values_workspace_defaults_remote_access.yaml",
+        "values_workspace_defaults_shared.yaml",
+    ]
+
+    def test_every_template_pins_its_sharing_types(self) -> None:
+        for values_file in self.FIXTURES:
+            for doc in _workspace_template_docs(
+                _helm_template("charts/workspace-defaults", "workspace-defaults", values_file)
+            ):
+                with self.subTest(values_file=values_file, template=doc["metadata"]["name"]):
+                    self.assertIs(doc["spec"]["allowCustomAccessType"], False)
+                    self.assertIs(doc["spec"]["allowCustomOwnershipType"], False)
+
+    def test_every_template_locks_both_security_contexts(self) -> None:
+        for values_file in self.FIXTURES:
+            for doc in _workspace_template_docs(
+                _helm_template("charts/workspace-defaults", "workspace-defaults", values_file)
+            ):
+                with self.subTest(values_file=values_file, template=doc["metadata"]["name"]):
+                    self.assertEqual(doc["spec"]["podSecurityContextOverrides"], {"allow": False})
+                    self.assertEqual(doc["spec"]["containerSecurityContextOverrides"], {"allow": False})
+
+    def test_every_template_runs_its_container_as_an_unprivileged_user(self) -> None:
+        for values_file in self.FIXTURES:
+            for doc in _workspace_template_docs(
+                _helm_template("charts/workspace-defaults", "workspace-defaults", values_file)
+            ):
+                with self.subTest(values_file=values_file, template=doc["metadata"]["name"]):
+                    context = doc["spec"]["defaultContainerSecurityContext"]
+                    self.assertIs(context["runAsNonRoot"], True)
+                    self.assertNotEqual(context["runAsUser"], 0)
+                    self.assertIs(context["allowPrivilegeEscalation"], False)
+                    self.assertEqual(context["capabilities"], {"drop": ["ALL"]})
+
+
+@_SKIP_WITHOUT_HELM
+class TestWorkspaceDefaultsSharedCardRender(unittest.TestCase):
+    """The built-in jupyterlab-shared card is the jupyterlab card pinned Public."""
+
+    templates: ClassVar[dict[str, dict[str, Any]]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        rendered = _helm_template(
+            "charts/workspace-defaults", "workspace-defaults", "values_workspace_defaults_shared.yaml"
+        )
+        cls.templates = {doc["metadata"]["name"]: doc for doc in _workspace_template_docs(rendered)}
+
+    def test_shared_card_pins_public(self) -> None:
+        spec = self.templates["jupyterlab-shared"]["spec"]
+        self.assertEqual((spec["defaultAccessType"], spec["defaultOwnershipType"]), ("Public", "Public"))
+
+    def test_jupyterlab_card_pins_owner_only(self) -> None:
+        spec = self.templates["jupyterlab"]["spec"]
+        self.assertEqual((spec["defaultAccessType"], spec["defaultOwnershipType"]), ("OwnerOnly", "OwnerOnly"))
+
+    def test_shared_card_is_not_the_default(self) -> None:
+        labels = self.templates["jupyterlab-shared"]["metadata"]["labels"]
+        self.assertEqual(labels["workspace.jupyter.org/default-template"], "false")
+
+    def test_shared_card_differs_from_jupyterlab_in_sharing_and_copy_only(self) -> None:
+        shared, private = self.templates["jupyterlab-shared"]["spec"], self.templates["jupyterlab"]["spec"]
+        differing = {key for key in shared.keys() | private.keys() if shared.get(key) != private.get(key)}
+        self.assertEqual(differing, {"displayName", "description", "defaultAccessType", "defaultOwnershipType"})
 
 
 @_SKIP_WITHOUT_HELM

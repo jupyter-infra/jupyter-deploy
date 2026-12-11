@@ -17,10 +17,15 @@ from __future__ import annotations
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 
 from ci_helpers import is_project_deployed, run_jd, run_jd_config
 from ci_restore_base import get_subdomain_from_ci, list_project_ids
+
+# `jd config` fetches the template's Helm charts from GHCR, which intermittently answers 503.
+RESTORE_SECRETS_ATTEMPTS = 3
+RESTORE_SECRETS_RETRY_DELAY_SECONDS = 30
 
 
 def find_eks_project_by_subdomain(subdomain: str, *, allow_missing: bool = False) -> str | None:
@@ -60,13 +65,29 @@ def restore_project(project_id: str, project_dir: Path) -> None:
 def restore_secrets(project_dir: Path, required: bool = True) -> None:
     """Restore all masked secrets in the EKS project via jd config --restore-secrets.
 
-    With required=False, a failure (e.g. the `secret_arn` output is gone because a
+    With required=True, a failure is retried: `jd config` only plans, so a rerun is safe,
+    and the usual cause is a transient chart-fetch error from the OCI registry.
+
+    With required=False, a single failure (e.g. the `secret_arn` output is gone because a
     prior destroy was interrupted mid-way) is logged and ignored. This is safe for
     the takedown path, where `jd down` uses destroy.tfvars and never reads the
     restored secret value.
     """
-    if not run_jd_config(["--restore-secrets"], str(project_dir), check=required) and not required:
-        print("⚠️  Secret restore failed — continuing (not required for takedown).")
+    attempts = RESTORE_SECRETS_ATTEMPTS if required else 1
+    for attempt in range(1, attempts + 1):
+        if run_jd_config(["--restore-secrets"], str(project_dir), check=False):
+            return
+        if attempt < attempts:
+            print(
+                f"⚠️  jd config --restore-secrets failed (attempt {attempt}/{attempts}), "
+                f"retrying in {RESTORE_SECRETS_RETRY_DELAY_SECONDS}s..."
+            )
+            time.sleep(RESTORE_SECRETS_RETRY_DELAY_SECONDS)
+
+    if required:
+        print(f"Error: jd config --restore-secrets failed after {attempts} attempts", file=sys.stderr)
+        sys.exit(1)
+    print("⚠️  Secret restore failed — continuing (not required for takedown).")
 
 
 def main() -> None:

@@ -110,12 +110,14 @@ def print_cookie_summary() -> int:
 
 
 def cmd_export(ci_dir: str) -> None:
+    # Nothing to export is not a failure: CI exports in an always() step, and a run that never
+    # reached a UI test (e.g. a failed restore) must keep its own error as the reported one.
     if not AUTH_FILE.exists():
-        print(f"Error: {AUTH_FILE} does not exist")
+        print(f"Warning: {AUTH_FILE} does not exist, nothing to export.")
         print(
             "Run a UI test with ci-dir=<ci-project> first to seed it (e.g. just test-e2e-base ... ci-dir=sandbox-ci)."
         )
-        sys.exit(1)
+        return
 
     auth_content = AUTH_FILE.read_text()
     try:
