@@ -39,11 +39,14 @@ done
 # already there and links the same directory, so all of a user's private workspaces
 # share it, live (EFS mounts in many pods at once). A failure only warns: the
 # application starts either way.
+# TODO: drop once the operator mounts each user's own directory (jupyter-infra/jupyter-k8s#525).
 link_user_volume() {
     local root=$1 link=$2 own="$1/$uid"
     # Already there on a later start or in another of the user's workspaces: keep it.
     mkdir -m 0700 "$own" 2>/dev/null || true
     if [ "$(stat -c %u "$own" 2>/dev/null)" != "$uid" ]; then
+        # A link a previous start left would lead into the other user's directory: drop it.
+        if [ -L "$link" ]; then rm -f "$link"; fi
         echo "WARNING: $own is missing or belongs to another user; $link is not linked. Ask an administrator to remove it." >&2
     elif [ -e "$link" ] && [ ! -L "$link" ]; then
         echo "WARNING: $link exists and is not a link; rename it to link your volume there." >&2
