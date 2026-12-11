@@ -1,0 +1,13 @@
+apiVersion: workspace.jupyter.org/v1alpha1
+kind: Workspace
+metadata:
+  name: e2e-storage-team-alice-ns-b
+  namespace: e2e-storage-b
+spec:
+  displayName: "E2E Storage Team (Alice, namespace b)"
+  desiredStatus: Running
+  ownershipType: Public
+  accessType: Public
+  # The shared card of the second namespace: it mounts that namespace's directory.
+  templateRef:
+    name: jupyterlab-shared

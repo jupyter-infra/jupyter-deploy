@@ -154,6 +154,14 @@ STORAGE_WORKSPACE_A = "e2e-storage-alice"
 STORAGE_WORKSPACE_B = "e2e-storage-bob"
 STORAGE_WORKSPACE_SHARED_A = "e2e-storage-team-alice"
 STORAGE_WORKSPACE_SHARED_B = "e2e-storage-team-bob"
+# A second namespace of the window, and Alice's other workspaces: a second shared one in default,
+# a private and a shared one in the second namespace.
+STORAGE_NAMESPACE_B = "e2e-storage-b"
+STORAGE_WORKSPACE_SHARED_A_2 = "e2e-storage-team-alice-2"
+STORAGE_WORKSPACE_A_NS_B = "e2e-storage-alice-ns-b"
+STORAGE_WORKSPACE_SHARED_A_NS_B = "e2e-storage-team-alice-ns-b"
+# The browser user's private workspace, for the cases that write through JupyterLab.
+STORAGE_WORKSPACE_UI_PRIVATE = "e2e-storage-ui-private"
 # The label the operator reads a namespace's gid from, and the one it stamps a workspace's uid in.
 POSIX_GID_LABEL = "workspace.jupyter.org/posix-gid"
 POSIX_UID_LABEL = "workspace.jupyter.org/posix-uid"
