@@ -6,7 +6,24 @@ resource "aws_efs_file_system" "this" {
   performance_mode = "generalPurpose"
   throughput_mode  = "elastic"
 
+  # Files untouched for 30 days move to Infrequent Access, and back on their next read.
+  lifecycle_policy {
+    transition_to_ia = "AFTER_30_DAYS"
+  }
+  lifecycle_policy {
+    transition_to_primary_storage_class = "AFTER_1_ACCESS"
+  }
+
   tags = merge(var.combined_tags, { Name = var.name })
+}
+
+# AWS Backup's daily automatic backups, kept 35 days in aws/efs/automatic-backup-vault,
+# outlive the file system.
+resource "aws_efs_backup_policy" "this" {
+  file_system_id = aws_efs_file_system.this.id
+  backup_policy {
+    status = "ENABLED"
+  }
 }
 
 # NFS from the client security group only; the file system policy then refuses a
