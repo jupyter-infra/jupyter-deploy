@@ -3,16 +3,19 @@
 Private cards run a workspace as its owner's uid, which the operator allocates once per user
 and records in a PosixIdentity; shared cards run it as the namespace's gid, the
 workspace.jupyter.org/posix-gid label Terraform puts on the namespace. Read-only: the seeded
-workspaces cover one of each.
+workspaces cover one of each, and the cases that try to change an identity run as server-side dry runs.
 """
 
 import json
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 from pytest_jupyter_deploy.deployment import EndToEndDeployment
 from pytest_jupyter_deploy.kubernetes.kubectl import run_kubectl
 from pytest_jupyter_deploy.kubernetes.namespace import get_namespace_labels
-from pytest_jupyter_deploy.workspaces.kubectl import kubectl_get_workspace_pod
+from pytest_jupyter_deploy.plugin import skip_if_testvars_not_set
+from pytest_jupyter_deploy.workspaces.kubectl import kubectl_get_posix_identity_uid, kubectl_get_workspace_pod
 
 from .constants import (
     IMPERSONATED_USER,
@@ -40,10 +43,9 @@ def _namespace_gid() -> int:
 
 
 def _posix_identity_uid(username: str) -> int:
-    identities = json.loads(run_kubectl("get", "posixidentities", "-o", "json", check=True).stdout)["items"]
-    uids = [int(i["metadata"]["name"].removeprefix("uid-")) for i in identities if i["spec"]["username"] == username]
-    assert len(uids) == 1, f"expected one PosixIdentity for {username}, found {uids}"
-    return uids[0]
+    uid = kubectl_get_posix_identity_uid(username)
+    assert uid is not None, f"no PosixIdentity for {username}"
+    return uid
 
 
 def test_namespace_gid_matches_the_output(e2e_deployment: EndToEndDeployment) -> None:
@@ -92,3 +94,59 @@ def test_workspace_pod_is_hardened() -> None:
     context = pod["spec"]["containers"][0]["securityContext"]
     assert context["allowPrivilegeEscalation"] is False
     assert context["capabilities"]["drop"] == ["ALL"]
+
+
+def _spoofs() -> dict[str, tuple[Callable[[int], dict[str, Any]], str]]:
+    """Each patch the owner of the private workspace tries, built from the namespace's gid, and the field named."""
+
+    def context(name: str, key: str) -> Callable[[int], dict[str, Any]]:
+        return lambda gid: {"spec": {name: {key: gid}}}
+
+    return {
+        "pod-run-as-user": (context("podSecurityContext", "runAsUser"), "spec.podSecurityContext.runAsUser"),
+        "pod-run-as-group": (context("podSecurityContext", "runAsGroup"), "spec.podSecurityContext.runAsGroup"),
+        "pod-fs-group": (context("podSecurityContext", "fsGroup"), "spec.podSecurityContext.fsGroup"),
+        "pod-supplemental-groups": (
+            lambda gid: {"spec": {"podSecurityContext": {"supplementalGroups": [gid, 0]}}},
+            "spec.podSecurityContext.supplementalGroups",
+        ),
+        "container-run-as-user": (
+            context("containerSecurityContext", "runAsUser"),
+            "spec.containerSecurityContext.runAsUser",
+        ),
+        "container-run-as-group": (
+            context("containerSecurityContext", "runAsGroup"),
+            "spec.containerSecurityContext.runAsGroup",
+        ),
+        # The reserved-key policy refuses it, without naming a security context field.
+        "uid-label": (lambda gid: {"metadata": {"labels": {POSIX_UID_LABEL: str(gid)}}}, POSIX_UID_LABEL),
+    }
+
+
+@pytest.mark.parametrize(("build", "field"), _spoofs().values(), ids=_spoofs().keys())
+@skip_if_testvars_not_set(["JD_E2E_RBAC_TEAM"])
+def test_owner_cannot_take_another_identity(
+    build: Callable[[int], dict[str, Any]], field: str, impersonation_group: str
+) -> None:
+    """The owner of a private workspace cannot make it run as, or claim, the namespace's identity.
+
+    The namespace's gid owns the files of the shared cards' workspaces: running as it would reach
+    them as their owner. Refused by admission, not by RBAC: the owner may patch the workspace otherwise.
+    """
+    patch = json.dumps(build(_namespace_gid()))
+    result = run_kubectl(
+        "patch",
+        "workspace",
+        PRIVATE_WORKSPACE,
+        "-n",
+        WORKSPACE_NAMESPACE,
+        "--type",
+        "merge",
+        "-p",
+        patch,
+        "--dry-run=server",
+        as_user=IMPERSONATED_USER,
+        as_groups=[impersonation_group],
+    )
+    assert result.returncode != 0, f"patch {patch} was admitted: {result.stdout}"
+    assert "admission webhook" in result.stderr and field in result.stderr, result.stderr
