@@ -20,11 +20,12 @@ The trade-off, accepted knowingly: the assertions are coupled to one shared act,
 in the cycle itself fails the whole group rather than pinpointing one command. Per-test
 attribution is preserved for everything *after* the cycle runs.
 
-Five assertions live here rather than in the file their subject suggests, for exactly that reason:
+Six assertions live here rather than in the file their subject suggests, for exactly that reason:
 `connect-info` failing cleanly against a stopped host *and* reporting that failure as retryable,
 `jd open` failing cleanly (all of which would otherwise sit in ``test_proxy.py`` / ``test_open.py``),
-and the data-volume and cert-pin survival (which would otherwise sit in ``test_home_volume.py`` /
-``test_auth.py``). Each would have bought a second full cycle for a single status check.
+`jd config` planning to keep a stopped instance (``test_configuration.py``), and the data-volume and
+cert-pin survival (which would otherwise sit in ``test_home_volume.py`` / ``test_auth.py``). Each
+would have bought a second full cycle for a single status check.
 
 The relocated failure cases are named ``test_host_stopped_*`` rather than ``test_proxy_*`` /
 ``test_open_*`` deliberately: with the old names, `just test-e2e-jupyterlab <dir> test_proxy` matched
@@ -33,6 +34,7 @@ proxy run. A test's name is part of its selection contract when `-k` is the only
 """
 
 import contextlib
+import re
 import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -74,6 +76,7 @@ class HostCycleObservations:
     stopped_connect_info: _CommandFailure
     stopped_open_failed: bool
     stopped_host_status_after_open: str
+    stopped_config_plan: str
     running_host_status: str
     running_connection_status: str
     flag_survived: bool
@@ -178,6 +181,7 @@ def host_cycle(e2e_deployment: EndToEndDeployment) -> Iterator[HostCycleObservat
     # the only point where "jd open did not start the instance" is observable. Read after the
     # `jd host start` below it would be "running" no matter what `jd open` did.
     stopped_host_status_after_open = e2e_deployment.cli.get_host_status()
+    stopped_config_plan = _plan_log(e2e_deployment)
 
     # --- start once
     e2e_deployment.cli.run_command(["jupyter-deploy", "host", "start"])
@@ -209,6 +213,7 @@ def host_cycle(e2e_deployment: EndToEndDeployment) -> Iterator[HostCycleObservat
             stopped_connect_info=stopped_connect_info,
             stopped_open_failed=stopped_open_failed,
             stopped_host_status_after_open=stopped_host_status_after_open,
+            stopped_config_plan=stopped_config_plan,
             running_host_status=running_host_status,
             running_connection_status=running_connection_status,
             flag_survived=flag_survived,
@@ -235,6 +240,22 @@ def _observe_failure(e2e_deployment: EndToEndDeployment, cmd: list[str]) -> _Com
         exit_code = cause.returncode if isinstance(cause, subprocess.CalledProcessError) else None
         return _CommandFailure(graceful="Traceback" not in str(e), exit_code=exit_code)
     return _CommandFailure(graceful=False, exit_code=0)
+
+
+def _plan_log(e2e_deployment: EndToEndDeployment) -> str:
+    """Run `jd config` and return its plan log, flattened for substring assertions.
+
+    The log keeps the engine's color codes, which split "must be replaced" mid-phrase.
+
+    A failed `jd config` returns its error instead of raising: the host is stopped at this point,
+    and aborting here would leave it stopped and lose every other observation of the cycle.
+    """
+    try:
+        e2e_deployment.cli.run_command(["jupyter-deploy", "config"])
+        log = e2e_deployment.cli.run_command(["jupyter-deploy", "history", "show", "config"]).stdout
+    except JDCliError as e:
+        log = str(e)
+    return " ".join(re.sub(r"\x1b\[[0-9;]*m", "", log).split())
 
 
 def _flag_present(e2e_deployment: EndToEndDeployment, path: str) -> bool:
@@ -314,6 +335,22 @@ def test_host_stopped_fails_open_gracefully(host_cycle: HostCycleObservations) -
     assert host_cycle.stopped_host_status_after_open == "stopped", (
         "`jd open` started the host implicitly: expected it to still be 'stopped' after the failed "
         f"open, got '{host_cycle.stopped_host_status_after_open}'"
+    )
+
+
+def test_host_stopped_config_does_not_replace_instance(host_cycle: HostCycleObservations) -> None:
+    """`jd config` against a stopped host plans to keep the instance.
+
+    A stopped instance has no public IP, so the provider reads ``associate_public_ip_address`` as
+    false while the template asks for true: a change that forces replacement. The plan says so in
+    one line among hundreds and the next `jd up` applies it, destroying the root disk and every
+    built image. Stopping the host overnight and reconfiguring in the morning is an ordinary
+    sequence, so the plan must leave the instance alone.
+    """
+    plan = host_cycle.stopped_config_plan
+    assert "aws_instance.ec2_jupyter_server" in plan, f"`jd config` did not plan the instance: {plan[-500:]}"
+    assert "ec2_jupyter_server must be replaced" not in plan, (
+        "`jd config` against a stopped host plans to replace the instance"
     )
 
 
