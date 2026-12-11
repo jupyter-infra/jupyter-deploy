@@ -139,6 +139,8 @@ STORAGE_VOLUMES = [
     {"name": "home", "sharing": "user", "default_mount_point": "private"},
     {"name": "team", "default_mount_point": "shared"},
 ]
+# Refuses the plan that removes the last volume, so the window lifts it for its last apply.
+STORAGE_TERMINATION_PROTECTION = "workspace_shared_storage_termination_protection"
 STORAGE_PRIVATE_CARD_VOLUMES = "efs-home,efs-team"
 STORAGE_SHARED_CARD_VOLUMES = "efs-team"
 # The claims (efs-<volume>, engine/workspace_storage_efs.tf) and where the cards mount them.

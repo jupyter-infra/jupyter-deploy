@@ -49,6 +49,7 @@ from .constants import (
     STORAGE_NAMESPACE_B,
     STORAGE_PRIVATE_CARD_VOLUMES,
     STORAGE_SHARED_CARD_VOLUMES,
+    STORAGE_TERMINATION_PROTECTION,
     STORAGE_USER_A,
     STORAGE_USER_B,
     STORAGE_VOLUMES,
@@ -149,7 +150,15 @@ def shared_storage_flag_guard(e2e_deployment: EndToEndDeployment) -> Generator[d
         # The removal guard refuses while a workspace mounts a volume.
         with contextlib.suppress(Exception):
             _delete_storage_workspaces()
-        e2e_deployment.restore_overrides(overrides)
+        _delete_file_system(e2e_deployment, overrides)
+
+
+def _delete_file_system(e2e_deployment: EndToEndDeployment, overrides: dict[str, Any]) -> None:
+    """Restore the window variables with the termination protection lifted, then restore the protection."""
+    protection = e2e_deployment.snapshot_overrides([STORAGE_TERMINATION_PROTECTION])
+    e2e_deployment.update_override_value(STORAGE_TERMINATION_PROTECTION, "disabled")
+    e2e_deployment.restore_overrides(overrides)
+    e2e_deployment.restore_overrides(protection)
 
 
 def _groups(impersonation_group: str) -> list[str]:
@@ -570,9 +579,18 @@ def test_volume_sharing_mode_change_is_refused(e2e_deployment: EndToEndDeploymen
 
 @pytest.mark.order(ORDER_SHARED_STORAGE + 9)
 def test_disable_shared_storage(e2e_deployment: EndToEndDeployment, shared_storage_flag_guard: dict[str, Any]) -> None:
-    """With the workspaces gone, restoring the deployment's values deletes the file system and the claims."""
+    """With the workspaces gone, removing the last volume is refused until the termination protection is lifted.
+
+    Then restoring the deployment's values deletes the file system and the claims, and restoring the
+    protection finds no file system left to refuse on.
+    """
     _delete_storage_workspaces()
-    e2e_deployment.restore_overrides(shared_storage_flag_guard)
+    message = e2e_deployment.config_refused_with_overrides(
+        {"workspace_volumes_efs": [], "workspace_templates": _cards(e2e_deployment, mounting=False)}
+    )
+    assert STORAGE_TERMINATION_PROTECTION in message, message
+
+    _delete_file_system(e2e_deployment, shared_storage_flag_guard)
 
     assert e2e_deployment.cli.get_str_output("workspace_efs_file_system_id") == ""
     claims = run_kubectl(
