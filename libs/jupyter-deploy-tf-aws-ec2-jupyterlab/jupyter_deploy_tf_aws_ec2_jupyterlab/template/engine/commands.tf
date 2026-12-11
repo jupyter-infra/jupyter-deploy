@@ -113,8 +113,10 @@ mainSteps:
       runCommand:
         - |
           # Print a bounded summary of the container as one JSON object. Not the full
-          # `docker inspect`: SSM truncates synchronous output to 2,500 characters, and the full
-          # payload carries Config.Env, which holds secrets this output must not retain.
+          # `docker inspect`: SSM truncates command output (24,000 characters via
+          # GetCommandInvocation), and the full payload carries Config.Env, which holds secrets
+          # this output must not retain. State.Health only exists on containers with a
+          # healthcheck, so it is read with `index` (a missing key yields no value, not an error).
           # `@@` stands for the Go template's opening double brace, swapped in by sed, because a
           # literal one would be parsed as an SSM parameter reference.
           L='{'
@@ -122,7 +124,7 @@ mainSteps:
           F="$F"'"ImageId":@@json .Image}},"Created":@@json .Created}},"RestartCount":@@json .RestartCount}},'
           F="$F"'"State":{"Status":@@json .State.Status}},"Running":@@json .State.Running}},'
           F="$F"'"StartedAt":@@json .State.StartedAt}},"ExitCode":@@json .State.ExitCode}},'
-          F="$F"'"Health":@@if .State.Health}}@@json .State.Health.Status}}@@else}}null@@end}}},'
+          F="$F"'"Health":@@with index .State "Health"}}@@json .Status}}@@else}}null@@end}}},'
           F="$F"'"Ports":@@json .NetworkSettings.Ports}}}'
           docker inspect --format "$(printf '%s' "$F" | sed "s/@@/$L$L/g")" {{service}}
 DOC
