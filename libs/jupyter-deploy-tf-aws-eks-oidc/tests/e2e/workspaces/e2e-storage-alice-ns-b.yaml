@@ -1,0 +1,10 @@
+apiVersion: workspace.jupyter.org/v1alpha1
+kind: Workspace
+metadata:
+  name: e2e-storage-alice-ns-b
+  namespace: e2e-storage-b
+spec:
+  displayName: "E2E Storage Alice (namespace b)"
+  desiredStatus: Running
+  ownershipType: OwnerOnly
+  accessType: OwnerOnly

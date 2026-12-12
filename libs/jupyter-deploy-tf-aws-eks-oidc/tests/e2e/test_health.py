@@ -104,9 +104,9 @@ def test_health_components_layer(e2e_deployment: EndToEndDeployment) -> None:
     # plus cluster-autoscaler, fluent-bit (logging defaults on), and the three Karpenter
     # autoscaling charts (karpenter-chart, keda-chart, prometheus-chart).
     assert len(helm_names) == 10, f"Expected 10 HelmRelease components, got {sorted(helm_names)}"
-    # Core add-on DaemonSets (aws-node, kube-proxy) are surfaced as DaemonSet components (#298).
-    assert {"aws-node", "kube-proxy"} <= daemonset_names, (
-        f"Expected aws-node + kube-proxy DaemonSet components, got {sorted(daemonset_names)}"
+    # Core add-on DaemonSets (aws-node, kube-proxy, efs-csi-node) are surfaced as DaemonSet components (#298).
+    assert {"aws-node", "kube-proxy", "efs-csi-node"} <= daemonset_names, (
+        f"Expected aws-node + kube-proxy + efs-csi-node DaemonSet components, got {sorted(daemonset_names)}"
     )
 
     def _validate_entries(entries: list) -> None:
@@ -202,11 +202,12 @@ def test_health_images_layer(e2e_deployment: EndToEndDeployment) -> None:
     for entry in layers:
         assert entry["layer"] == "images"
         if entry["skipped"]:
-            # Only an image behind a template flag that is off may be unbuilt.
-            flag = manifest_images[entry["name"]].enabled_by
-            assert flag, f"unbuilt image without an enabling flag: {entry}"
+            # Only an image behind a template flag that is off, or a hinted condition, may be unbuilt.
+            image = manifest_images[entry["name"]]
+            assert image.enabled_by or image.enabled_hint, f"unbuilt image without an enabling flag or hint: {entry}"
             assert entry["status"] == "not built" and entry["status_category"] == "healthy", entry
-            assert entry["detail"] == f"needs {flag} = true", entry
+            expected = f"needs {image.enabled_by} = true" if image.enabled_by else image.enabled_hint
+            assert entry["detail"] == expected, entry
             continue
         # Status reflects ECR presence; a deployed image must be available.
         assert entry["status"] == "Available"

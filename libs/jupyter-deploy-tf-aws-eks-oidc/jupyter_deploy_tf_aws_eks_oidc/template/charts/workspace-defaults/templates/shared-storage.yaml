@@ -1,0 +1,54 @@
+{{- /*
+Static EFS claims of the EFS volumes: in each workspace namespace, one claim per volume
+its cards mount, bound to the volume's access point through a PersistentVolume reserved
+for it (claimRef), so no other claim binds it. The PersistentVolume is named
+<claim>.<namespace>: neither part holds a dot, so no two claims share a name.
+Retain: removing a claim, a namespace, or this release keeps the files.
+*/}}
+{{- $storage := .Values.sharedStorage }}
+{{- range $storage.claims }}
+{{- $ns := .namespace }}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: {{ printf "%s.%s" .claim $ns }}
+  labels:
+    workspace.jupyter.org/shared-storage: {{ .claim }}
+    # Read by the template's guard: a volume never changes its sharing mode.
+    workspace.jupyter.org/shared-storage-sharing: {{ .sharing }}
+spec:
+  capacity:
+    # EFS has no capacity: the value only satisfies the API.
+    storage: 1Pi
+  accessModes:
+    - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  # tls is implied by the access point; iam mounts with the CSI node role, the only
+  # workspace-side principal the file system policy admits.
+  mountOptions:
+    - iam
+  claimRef:
+    namespace: {{ $ns }}
+    name: {{ .claim }}
+  csi:
+    driver: efs.csi.aws.com
+    volumeHandle: {{ printf "%s::%s" $storage.fileSystemId .accessPointId }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .claim }}
+  namespace: {{ $ns }}
+  labels:
+    workspace.jupyter.org/shared-storage: {{ .claim }}
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: ""
+  volumeName: {{ printf "%s.%s" .claim $ns }}
+  resources:
+    requests:
+      storage: 1Pi
+{{- end }}

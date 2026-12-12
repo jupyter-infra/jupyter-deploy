@@ -64,17 +64,39 @@ variables (this template does not use the `jd users`/`jd teams` commands).
   team, so list `default` explicitly to keep using it. The first entry is the default namespace
   of the web app and of `jd server`; `jd component`/`jd health` read the `jupyterlab` template
   from `default` when listed, else from the first entry. `templates` adds `workspace_templates`
-  configs, the built-in `jupyterlab-shared` card (with `enable_shared_workspaces`) and the
-  built-in `vscode` card (with `enable_default_vscode_app`) to the built-in `jupyterlab` card in
-  that namespace; `bedrock: "false"` withholds Bedrock credentials.
+  cards to the default card (alias `jupyterlab`) in that namespace; with no
+  namespace declared, `default` offers every card. `bedrock: "false"` withholds Bedrock credentials.
+- `workspace_templates` — the cards:
+  1. A card renders only where a `workspace_nodepools` entry's `templates` key lists it, or a
+     flag adds it by `alias`; otherwise it is dormant.
+  2. Card aliases: `jupyterlab` (the default card, always required, must be named `jupyterlab`),
+     `jupyterlab-shared` (`enable_shared_workspaces`), `vscode` (`enable_default_vscode_app`),
+     `jupyterlab-gpu` (`enable_default_gpu_pool`), `jupyterlab-gpu-shared` and `vscode-gpu` (the
+     GPU flag with the other one).
+  3. Pool aliases: `cpu` (always required; takes the CPU flags' cards) and `gpu` (deployed only
+     with `enable_default_gpu_pool`; takes its cards).
+  4. Each alias fixes its entry's kind, may be set once, and must be set while its flags need it,
+     or the plan fails.
+  5. Overriding either list replaces the preset's, so restate the entries you keep.
 
 Every card pins who uses its workspaces, and the operator refuses a workspace that asks otherwise:
-the built-in `jupyterlab`, `vscode` and GPU cards, and `workspace_templates` configs by default
-(`access: private`), pin `OwnerOnly`, so only the owner opens and manages a workspace; the
-built-in shared cards (`enable_shared_workspaces`) and configs with `access: shared` pin
-`Public`, so every member of the namespace does. Cards also lock the pod and container security
-contexts: the workspace container runs as uid 1000, non-root, without privilege escalation or
-capabilities.
+`access: private` cards (the default) pin `OwnerOnly`: only the owner opens and manages a
+workspace. `access: shared` cards pin `Public`: every member of the namespace does. Cards also lock
+the security contexts, volumes and init containers. A private card's workspace runs as its owner's
+uid (one `PosixIdentity` per user, cluster-scoped), a shared card's as the namespace gid (the
+`workspace.jupyter.org/posix-gid` namespace label; set with `gid` on the `workspace_namespaces`
+entry, immutable). Never as root. The `jupyter-deploy-workspace-cards` ValidatingAdmissionPolicy
+refuses a `spec.templateRef` change unless the caller is a cluster admin.
+
+`workspace_volumes_efs` declares EFS volumes on one file system, at most one per `sharing` mode; a
+card mounts one with `efs-<name>[:<mount point>]` in its `volumes` key, at `~/<mount point>`.
+`sharing: namespace` (default) is the namespace's `/ns.<name>.<namespace>` (mode 2770,
+namespace group), and `sharing: user` the user's own `/users.<name>/<uid>` in every namespace,
+which shared cards cannot mount. Root is squashed for workspaces, `sharing` is immutable, and
+removing the last volume or `jd down` deletes the file system; with
+`workspace_shared_storage_termination_protection: enabled` (the default), `jd config` refuses the
+former. AWS Backup keeps daily backups for 35 days. To refill a workspace's volumes or
+fix files as an admin, refer to `TROUBLESHOOT.md`.
 
 A team must be in both: `jd config` refuses a namespace team missing from `oauth_allowed_teams`,
 and warns about an allowed team no namespace lists (its members sign in but cannot create workspaces).
@@ -94,7 +116,7 @@ overrides:
       teams: my-org:data-science,my-org:ml-platform
     - name: ml-platform
       teams: my-org:ml-platform
-      templates: jupyterlab-gpu
+      templates: jupyterlab-shared
 ```
 
 When `jd up` changes the allowlist, it rolls Dex so it serves the new one; users then sign in
@@ -236,11 +258,11 @@ from the installed release's own catalog (`codex debug models`, see `pick-codex-
 
 ### Remote access: VS Code, Cursor or Kiro over SSH
 
-With `enable_default_vscode_app: true`, the template builds a second workspace image from
-`applications/vscode/`, the JupyterLab image's base and coding agents with the SSH server as the
-main process, and offers a VS Code card in the namespaces that list `vscode` in their `templates`
-(the single default namespace when none are declared), plus a VS Code GPU card
-when `enable_default_gpu_pool` is on. The aws-oidc chart's WebSocket access strategy adds a `ws-proxy`
+While a pool lists a card with `app: vscode` (`enable_default_vscode_app: true` adds the preset's
+`vscode` card), the template builds a second workspace image from `applications/vscode/`: the
+JupyterLab image's base and coding agents, with the SSH server as the main process. With a
+`workspace_namespaces` mapping, list `vscode` in the `templates` of the namespaces that offer it.
+Turning it on restarts the operator and Authmiddleware once. The aws-oidc chart's WebSocket access strategy adds a `ws-proxy`
 sidecar to each VS Code workspace pod; the operator signs a five-minute token per connection and
 Authmiddleware verifies it. The sidecar image is copied from its published digest into the
 deployment's ECR beside the VS Code image, and `jd image` lists both as `vscode` and `ws-proxy`.
@@ -250,10 +272,10 @@ per cluster, then `kubectl workspace open <workspace> --editor <vscode|cursor|ki
 
 VS Code workspaces have no idle shutdown yet, since nothing in the pod reports editor activity, so
 `workspace_templates` configs with `app: vscode` refuse `idle_minutes`. The Web UI's Open button
-leads to the browser URL, which nothing answers in a VS Code workspace. Turning the flag off removes
-the VS Code cards. Delete the VS Code workspaces first: `jd config` refuses to remove a template a
-live workspace still uses. With a `workspace_namespaces` mapping, remove `vscode` from each entry's
-`templates` in the same change: a listing without the flag is refused at plan time.
+leads to the browser URL, which nothing answers in a VS Code workspace. Unlisting every
+`app: vscode` card (the flag off, for the preset's) removes the VS Code image and the WebSocket
+access strategy. Delete the VS Code workspaces first: `jd config` refuses to remove a card a live
+workspace still uses.
 
 ### Charts directory
 

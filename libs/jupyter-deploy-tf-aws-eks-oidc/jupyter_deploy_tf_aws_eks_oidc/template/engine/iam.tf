@@ -415,3 +415,36 @@ resource "aws_iam_instance_profile" "karpenter_node" {
   tags = local.combined_tags
 }
 
+
+# The EFS CSI node plugin (eks_addons.tf) mounts the workspace EFS file system
+# (workspace_storage_efs.tf) with this role (the iam mount option); static
+# provisioning leaves the controller without one. The role exists with or without
+# a file system, so the node plugin never falls back to the node role; it may mount
+# only while workspace_volumes_efs declares a volume.
+module "efs_csi_node_policy" {
+  source      = "./modules/iam_policy"
+  policy_name = "${local.resource_name_prefix}-efs-csi-node"
+  statements = concat(
+    [
+      {
+        actions   = ["ec2:DescribeAvailabilityZones"]
+        resources = ["*"]
+      },
+    ],
+    local.workspace_efs_enabled ? [
+      {
+        actions   = ["elasticfilesystem:ClientMount", "elasticfilesystem:ClientWrite", "elasticfilesystem:DescribeMountTargets"]
+        resources = [module.workspace_efs[0].arn]
+      },
+    ] : [],
+  )
+  combined_tags = local.combined_tags
+}
+
+module "efs_csi_node_role" {
+  source             = "./modules/iam_role"
+  role_name          = "${local.resource_name_prefix}-efs-csi-node"
+  assume_role_policy = data.aws_iam_policy_document.pod_identity_trust.json
+  policy_arns        = [module.efs_csi_node_policy.policy_arn]
+  combined_tags      = local.combined_tags
+}

@@ -1,11 +1,12 @@
 """E2E tests for the GPU feature on the EKS OIDC template.
 
-One enable_default_gpu_pool on->off window: the first case turns the flag on
-(jd config + jd up), the ordered cases run the kubectl and UI critical paths
-(each running the torch/CUDA notebook) plus the scale-to-zero check, and the
-last case turns the flag off and verifies the pool tears down fully (#349).
-gpu_pool_flag_guard restores the flag if any case leaves the window open. Both flips
-write the variables.yaml override: jd config exposes the flag only as a set-true option.
+One enable_default_gpu_pool on->off window: the first case turns the flag on, and the built-in
+pool offers the private and, with enable_shared_workspaces, the shared GPU card (jd config + jd up;
+the window declares them if the deployment's cards lack them), the
+ordered cases run the kubectl and UI critical paths (each running the torch/CUDA notebook)
+plus the scale-to-zero check, and the last case removes the cards, turns the flag off and
+verifies the pool tears down fully (#349). gpu_pool_flag_guard restores both if any case
+leaves the window open.
 Gated on JD_E2E_GPU_ENABLED (needs G/VT on-demand quota in the account).
 """
 
@@ -28,7 +29,7 @@ from pytest_jupyter_deploy.workspaces.kubectl import (
     kubectl_delete_workspaces_of_templates,
     kubectl_get_workspace_access_url,
 )
-from pytest_jupyter_deploy.workspaces.template import get_template
+from pytest_jupyter_deploy.workspaces.template import get_template, list_template_names
 from pytest_jupyter_deploy.workspaces.web_app import WebAppNavigator
 
 from .constants import (
@@ -37,16 +38,22 @@ from .constants import (
     GPU_POOL_FLAG,
     GPU_ROLE,
     GPU_ROLE_SELECTOR,
+    GPU_SHARED_TEMPLATE_CONFIG,
     GPU_SHARED_TEMPLATE_NAME,
+    GPU_TEMPLATE_CONFIG,
     GPU_TEMPLATE_DISPLAY_NAME,
     GPU_TEMPLATE_NAME,
     GPU_WORKSPACE,
     ORDER_GPU,
+    SHARED_WORKSPACES_FLAG,
+    VSCODE_GPU_TEMPLATE_CONFIG,
     WORKSPACE_NAMESPACE,
     WORKSPACES_DIR,
 )
+from .overrides import with_cards
 
 NOTEBOOKS_DIR = Path(__file__).parent / "notebooks"
+GPU_CARDS = [GPU_TEMPLATE_CONFIG, GPU_SHARED_TEMPLATE_CONFIG]
 
 # Bound for the Karpenter termination finalizers to clear after the flag-off
 # apply; #349's stuck finalizer never clears, so a timeout is the regression.
@@ -69,24 +76,40 @@ def _gpu_node_count() -> int:
 
 @pytest.fixture(scope="module")
 def gpu_pool_flag_guard(e2e_deployment: EndToEndDeployment) -> Generator[None, None, None]:
-    """Restore enable_default_gpu_pool to its pre-module value if a case left it flipped."""
+    """Restore enable_default_gpu_pool and the cards to their pre-module values if a case left either changed."""
     e2e_deployment.ensure_deployed()
     flag_was_on = e2e_deployment.get_bool_variable_value(GPU_POOL_FLAG)
-    overrides = e2e_deployment.snapshot_overrides([GPU_POOL_FLAG])
+    cards_before = e2e_deployment.get_list_of_maps_variable_value("workspace_templates")
+    overrides = e2e_deployment.snapshot_overrides([GPU_POOL_FLAG, "workspace_templates"])
     yield
-    if e2e_deployment.get_bool_variable_value(GPU_POOL_FLAG) != flag_was_on:
-        # A live GPU pod pins the pool; drop leftovers before the restoring apply.
+    flag_changed = e2e_deployment.get_bool_variable_value(GPU_POOL_FLAG) != flag_was_on
+    if flag_changed or e2e_deployment.get_list_of_maps_variable_value("workspace_templates") != cards_before:
+        # Only the cards the window added are its own; a live GPU pod also pins the pool.
+        added = [
+            c["name"]
+            for c in [*GPU_CARDS, VSCODE_GPU_TEMPLATE_CONFIG]
+            if c["name"] not in {card["name"] for card in cards_before}
+        ]
         with contextlib.suppress(Exception):
-            kubectl_delete_workspaces_of_templates([GPU_TEMPLATE_NAME, GPU_SHARED_TEMPLATE_NAME], WORKSPACE_NAMESPACE)
+            kubectl_delete_workspaces_of_templates(added, WORKSPACE_NAMESPACE)
         e2e_deployment.restore_overrides(overrides)
 
 
 @pytest.mark.order(ORDER_GPU)
 @skip_if_testvars_not_set(["JD_E2E_GPU_ENABLED"])
 def test_enable_gpu_pool(e2e_deployment: EndToEndDeployment) -> None:
-    """Enabling the flag creates the workspace-gpu pool, the device plugin, and a private and a shared GPU card."""
+    """Enabling the flag creates the workspace-gpu pool and the device plugin; the pool offers the GPU cards.
+
+    The pool offers the shared GPU card (alias jupyterlab-gpu-shared) with enable_shared_workspaces.
+    """
     e2e_deployment.ensure_deployed()
-    e2e_deployment.ensure_deployed_with_overrides({GPU_POOL_FLAG: True})
+    cards = e2e_deployment.get_list_of_maps_variable_value("workspace_templates")
+    # The flag needs the GPU alias of each other flag that is on; vscode-gpu is declared so the
+    # plan passes with VS Code on, and test_workspace_remote_gpu covers it.
+    needed = [*GPU_CARDS, VSCODE_GPU_TEMPLATE_CONFIG]
+    e2e_deployment.ensure_deployed_with_overrides(
+        {GPU_POOL_FLAG: True, "workspace_templates": with_cards(cards, needed)}
+    )
 
     assert not resource_absent("nodepools.karpenter.sh", GPU_NODEPOOL), (
         "workspace-gpu NodePool missing after enabling enable_default_gpu_pool"
@@ -102,7 +125,12 @@ def test_enable_gpu_pool(e2e_deployment: EndToEndDeployment) -> None:
         f"device plugin daemonset missing: {daemonset.stdout} {daemonset.stderr}"
     )
 
-    for name, pinned in ((GPU_TEMPLATE_NAME, "OwnerOnly"), (GPU_SHARED_TEMPLATE_NAME, "Public")):
+    shared_on = e2e_deployment.get_bool_variable_value(SHARED_WORKSPACES_FLAG)
+    assert (GPU_SHARED_TEMPLATE_NAME in list_template_names(WORKSPACE_NAMESPACE)) is shared_on, (
+        f"{GPU_SHARED_TEMPLATE_NAME} must be offered exactly when {SHARED_WORKSPACES_FLAG} is on"
+    )
+    pins = [(GPU_TEMPLATE_NAME, "OwnerOnly"), *([(GPU_SHARED_TEMPLATE_NAME, "Public")] if shared_on else [])]
+    for name, pinned in pins:
         spec = get_template(name, WORKSPACE_NAMESPACE)["spec"]
         assert (spec["defaultAccessType"], spec["defaultOwnershipType"]) == (pinned, pinned), (
             f"{name} should pin {pinned}: {spec['defaultAccessType']}/{spec['defaultOwnershipType']}"
@@ -245,10 +273,11 @@ def test_gpu_pool_scales_to_zero_after_workspace_deletion(e2e_deployment: EndToE
 @skip_if_testvars_not_set(["JD_E2E_GPU_ENABLED"])
 @pytest.mark.usefixtures("gpu_pool_required")
 def test_disable_gpu_pool_deletes_nodepool_and_ec2nodeclass(e2e_deployment: EndToEndDeployment) -> None:
-    """Disabling the flag drains the nodes and fully deletes the pool (#349).
+    """Disabling the flag drains the nodes and fully deletes the pool (#349); the GPU cards go dormant.
 
     The workspace-gpu NodePool and EC2NodeClass deletions must complete instead
-    of hanging on the Karpenter termination finalizers.
+    of hanging on the Karpenter termination finalizers. The cards stay declared, as the
+    preset ships them, but no pool lists them any more, so no template renders.
     """
     e2e_deployment.ensure_deployed()
 
@@ -268,3 +297,7 @@ def test_disable_gpu_pool_deletes_nodepool_and_ec2nodeclass(e2e_deployment: EndT
         timeout_s=POOL_REMOVAL_TIMEOUT_S,
         msg="workspace-gpu EC2NodeClass was not deleted (stuck termination finalizer, #349)",
     )
+    for card in GPU_CARDS:
+        assert resource_absent("workspacetemplates", card["name"], WORKSPACE_NAMESPACE), (
+            f"{card['name']} still rendered with the GPU pool off"
+        )

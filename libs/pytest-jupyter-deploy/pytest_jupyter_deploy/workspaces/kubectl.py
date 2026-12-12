@@ -382,3 +382,12 @@ def kubectl_request_workspace_connection(
         )
     connection: dict[str, Any] = json.loads(result.stdout)
     return connection
+
+
+def kubectl_get_posix_identity_uid(username: str) -> int | None:
+    """The uid of the user's PosixIdentity (named uid-<uid>), None without one; fails if the user has several."""
+    # Cluster-scoped, so no namespace: one PosixIdentity gives a user the same uid in every namespace.
+    identities = json.loads(run_kubectl("get", "posixidentities", "-o", "json", check=True).stdout)["items"]
+    uids = [int(i["metadata"]["name"].removeprefix("uid-")) for i in identities if i["spec"]["username"] == username]
+    assert len(uids) <= 1, f"expected at most one PosixIdentity for {username}, found {uids}"
+    return uids[0] if uids else None

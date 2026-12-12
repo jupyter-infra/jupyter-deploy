@@ -395,6 +395,10 @@ class JupyterDeployImageDefinitionV1(BaseModel):
     # While that variable is off, the template outputs "" for repository_output, the signal `jd image` reads as
     # not built.
     enabled_by: str | None = Field(default=None, alias="enabled-by")
+    # The instruction that builds this image, for an image no single variable turns on, e.g.
+    # 'Add a workspace_templates card with app = "vscode"'; read when enabled-by is unset. The template outputs "" for
+    # repository_output while it is missing.
+    enabled_hint: str | None = Field(default=None, alias="enabled-hint")
 
 
 class JupyterDeployStaticVolumeV1(BaseModel):

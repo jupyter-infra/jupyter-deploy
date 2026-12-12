@@ -218,72 +218,43 @@ resource "null_resource" "karpenter_nodepools_finalizer_cleanup" {
   ]
 }
 
-# ── GPU pool synthesis ────────────────────────────────────────────────────────
-# enable_default_gpu_pool alone yields working GPU capacity: the built-in pool
-# entry and its template config below are appended. Admins with their own
-# accelerator entries configure GPU support through workspace_nodepools plus
-# workspace_templates instead; combining that with the flag is a plan-time
-# error (precondition on helm_release.karpenter_nodepools), per issue #336.
+# ── Card flags and built-in pools ────────────────────────────────────────────
+# The flags offer the cards by alias, and add them to the pools by alias
+# (workspace_builtin_validations.tf): list-of-maps variables cannot be set with
+# jd config -v, the flags can. They only add; a pool may list any card by name.
+#
+# enable_shared_workspaces and enable_default_vscode_app add the jupyterlab-shared and
+# vscode cards to the pool with alias cpu. enable_default_gpu_pool deploys the pool with
+# alias gpu, which is dormant with the flag off, and adds the jupyterlab-gpu card to it,
+# plus jupyterlab-gpu-shared and vscode-gpu with the other two flags. Accelerator
+# entries without an alias are always deployed, per issue #336.
 locals {
-  gpu_pool_name = "workspace-gpu"
-  gpu_pool_builtin = {
-    name              = local.gpu_pool_name
-    instance_families = "g4dn,g5,g6,g6e,g7,g7e"
-    disk_size_gb      = "100"
-    max_cpu           = "64"
-    max_memory        = "256Gi"
-    max_gpus          = "4"
-    # Explicit: the accelerator role default would yield "workspace-gpu" (the
-    # pool name), and tests, fixtures, and docs pin "workspaces-gpu".
-    role        = "workspaces-gpu"
-    accelerator = "nvidia"
-    templates   = join(",", [for t in local.gpu_templates_builtin : t.name])
-  }
-  # cpu/memory sit under the g4dn.xlarge allocatable with headroom, so kubelet
-  # reservation or DaemonSet growth cannot leave the pod permanently
-  # unschedulable on the smallest family. Idle follows the
-  # deployment default: a literal here could fall outside the admin's idle
-  # window and fail every plan mentioning a config the admin never wrote.
-  gpu_template_builtin = {
-    name         = "jupyterlab-gpu"
-    display_name = "JupyterLab GPU"
-    description  = "JupyterLab workspace with one NVIDIA GPU and persistent EBS storage"
-    gpus         = "1"
-    cpu          = "3"
-    memory       = "12Gi"
-    idle_minutes = tostring(var.workspaces_idle_shutdown_timeout_default)
-  }
-  # The shared counterpart: the same card pinned Public, like jupyterlab-shared.
-  gpu_shared_template_builtin = merge(local.gpu_template_builtin, {
-    name         = "jupyterlab-gpu-shared"
-    access       = "shared"
-    display_name = "JupyterLab GPU (shared)"
-    description  = "Shared JupyterLab workspace with one NVIDIA GPU that every member of the namespace can open, with persistent EBS storage"
-  })
-  # The configs the flag injects: JupyterLab, its shared counterpart with
-  # enable_shared_workspaces, and VS Code with remote access on
-  # (workspace_remote_access.tf).
-  gpu_templates_builtin = concat(
-    [local.gpu_template_builtin],
-    var.enable_shared_workspaces ? [local.gpu_shared_template_builtin] : [],
-    var.enable_default_vscode_app ? [local.vscode_gpu_template_builtin] : [],
-  )
-
-  workspace_nodepools_accelerated = [
-    for p in var.workspace_nodepools : p if lookup(p, "accelerator", "") != ""
+  # The cards the flags add, by alias; a missing alias fails its precondition.
+  workspace_cpu_flag_cards = [
+    for alias in local.workspace_cpu_flag_aliases : local.workspace_builtin_cards[alias]
+    if contains(keys(local.workspace_builtin_cards), alias)
   ]
+  workspace_gpu_flag_cards = [
+    for alias in local.workspace_gpu_flag_aliases : local.workspace_builtin_cards[alias]
+    if contains(keys(local.workspace_builtin_cards), alias)
+  ]
+  workspace_pool_flag_cards = {
+    cpu = local.workspace_cpu_flag_cards
+    gpu = local.workspace_gpu_flag_cards
+  }
 
-  # Injection is unconditional on the flag; the precondition on
-  # helm_release.karpenter_nodepools hard-errors the flag + hand-written
-  # accelerator overlap at plan time.
-  workspace_nodepools_effective = concat(
-    var.workspace_nodepools,
-    var.enable_default_gpu_pool ? [local.gpu_pool_builtin] : [],
-  )
-  workspace_templates_effective = concat(
-    var.workspace_templates,
-    var.enable_default_gpu_pool ? local.gpu_templates_builtin : [],
-  )
+  # The deployed entries: the gpu pool only with its flag, each built-in pool with the
+  # cards its flags add. A pool the flags add nothing to keeps its map as declared.
+  workspace_nodepools_effective = [
+    for p in var.workspace_nodepools :
+    length(lookup(local.workspace_pool_flag_cards, lookup(p, "alias", ""), [])) > 0 ? merge(p, {
+      templates = join(",", distinct(concat(
+        [for raw in split(",", lookup(p, "templates", "")) : trimspace(raw) if trimspace(raw) != ""],
+        local.workspace_pool_flag_cards[p["alias"]],
+      )))
+    }) : p
+    if lookup(p, "alias", "") != "gpu" || var.enable_default_gpu_pool
+  ]
   # Accelerator entries default role to the pool name, fencing each accelerator
   # pool by construction. Non-accelerator entries keep the key absent so the
   # chart's `default "workspaces"` path renders the exact pre-GPU bytes.
@@ -358,26 +329,6 @@ resource "helm_release" "karpenter_nodepools" {
       ]
     })
   ]
-
-  lifecycle {
-    precondition {
-      condition     = !(var.enable_default_gpu_pool && length(local.workspace_nodepools_accelerated) > 0)
-      error_message = "enable_default_gpu_pool conflicts with accelerator entries in workspace_nodepools (${join(", ", [for p in local.workspace_nodepools_accelerated : p["name"]])}): the entries already provision GPU capacity, disable the flag."
-    }
-    precondition {
-      condition     = length(distinct([for p in local.workspace_nodepools_effective : p["name"]])) == length(local.workspace_nodepools_effective)
-      error_message = "workspace_nodepools names must be unique, including the built-in \"workspace-gpu\" entry injected by enable_default_gpu_pool."
-    }
-    precondition {
-      # Re-checks the variable-level role-collision rule over the effective
-      # list: the validation cannot see the entry enable_default_gpu_pool injects.
-      condition = length(setintersection(
-        toset([for p in local.workspace_nodepools_normalized : p["role"] if lookup(p, "accelerator", "") != ""]),
-        toset(concat([for p in local.workspace_nodepools_normalized : lookup(p, "role", "workspaces") if lookup(p, "accelerator", "") == ""], ["workspaces"])),
-      )) == 0
-      error_message = "An accelerator pool must not share a role with a non-accelerator pool or use \"workspaces\" (the base jupyterlab template's role), including the built-in \"workspaces-gpu\" role injected by enable_default_gpu_pool: a shared role would let CPU workspaces onto GPU nodes."
-    }
-  }
 
   depends_on = [
     helm_release.karpenter,

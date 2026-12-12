@@ -23,6 +23,11 @@ from jupyter_deploy_tf_aws_eks_oidc.template import TEMPLATE_PATH
 DATA_DIR = Path(__file__).parent / "chart_render_data"
 _HELM = shutil.which("helm")
 
+# The identity templates the operator resolves per workspace.
+USER_UID = "{{ .User.Uid }}"
+USER_GID = "{{ .User.Gid }}"
+NS_GID = "{{ .Namespace.Gid }}"
+
 # CI must never skip these silently (the byte-identity guarantee would vanish
 # without a red build); laptops without helm may.
 _SKIP_WITHOUT_HELM = unittest.skipIf(_HELM is None and not os.environ.get("CI"), "helm not installed")
@@ -271,6 +276,7 @@ class TestWorkspaceDefaultsTemplatePolicies(unittest.TestCase):
         "values_workspace_defaults_multi_ns.yaml",
         "values_workspace_defaults_remote_access.yaml",
         "values_workspace_defaults_shared.yaml",
+        "values_workspace_defaults_shared_storage.yaml",
     ]
 
     def test_every_template_pins_its_sharing_types(self) -> None:
@@ -303,6 +309,43 @@ class TestWorkspaceDefaultsTemplatePolicies(unittest.TestCase):
                     self.assertIs(context["allowPrivilegeEscalation"], False)
                     self.assertEqual(context["capabilities"], {"drop": ["ALL"]})
 
+    def test_every_template_hardens_the_pod_for_identity_templates(self) -> None:
+        # The operator rejects a template with identity templates unless the pod sets both.
+        for values_file in self.FIXTURES:
+            for doc in _workspace_template_docs(
+                _helm_template("charts/workspace-defaults", "workspace-defaults", values_file)
+            ):
+                with self.subTest(values_file=values_file, template=doc["metadata"]["name"]):
+                    context = doc["spec"]["defaultPodSecurityContext"]
+                    self.assertIs(context["runAsNonRoot"], True)
+                    self.assertEqual(context["supplementalGroupsPolicy"], "Strict")
+
+    def test_every_template_runs_private_cards_as_the_owner_and_shared_ones_as_the_namespace(self) -> None:
+        for values_file in self.FIXTURES:
+            for doc in _workspace_template_docs(
+                _helm_template("charts/workspace-defaults", "workspace-defaults", values_file)
+            ):
+                with self.subTest(values_file=values_file, template=doc["metadata"]["name"]):
+                    spec = doc["spec"]
+                    container, pod = spec["defaultContainerSecurityContext"], spec["defaultPodSecurityContext"]
+                    if spec["defaultAccessType"] == "Public":
+                        self.assertEqual((container["runAsUser"], container["runAsGroup"]), (NS_GID, NS_GID))
+                        self.assertEqual(pod["fsGroup"], NS_GID)
+                        self.assertNotIn("supplementalGroups", pod)
+                    else:
+                        self.assertEqual((container["runAsUser"], container["runAsGroup"]), (USER_UID, USER_GID))
+                        self.assertEqual(pod["fsGroup"], USER_GID)
+                        self.assertEqual(pod["supplementalGroups"], [NS_GID])
+
+    def test_every_template_refuses_extra_volumes_and_init_containers(self) -> None:
+        for values_file in self.FIXTURES:
+            for doc in _workspace_template_docs(
+                _helm_template("charts/workspace-defaults", "workspace-defaults", values_file)
+            ):
+                with self.subTest(values_file=values_file, template=doc["metadata"]["name"]):
+                    self.assertIs(doc["spec"]["allowSecondaryStorages"], False)
+                    self.assertIs(doc["spec"]["allowCustomInitContainers"], False)
+
 
 @_SKIP_WITHOUT_HELM
 class TestWorkspaceDefaultsSharedCardRender(unittest.TestCase):
@@ -332,7 +375,146 @@ class TestWorkspaceDefaultsSharedCardRender(unittest.TestCase):
     def test_shared_card_differs_from_jupyterlab_in_sharing_and_copy_only(self) -> None:
         shared, private = self.templates["jupyterlab-shared"]["spec"], self.templates["jupyterlab"]["spec"]
         differing = {key for key in shared.keys() | private.keys() if shared.get(key) != private.get(key)}
-        self.assertEqual(differing, {"displayName", "description", "defaultAccessType", "defaultOwnershipType"})
+        self.assertEqual(
+            differing,
+            {
+                "displayName",
+                "description",
+                "defaultAccessType",
+                "defaultOwnershipType",
+                "defaultPodSecurityContext",
+                "defaultContainerSecurityContext",
+            },
+        )
+
+
+@_SKIP_WITHOUT_HELM
+class TestWorkspaceDefaultsAdmissionPolicyRender(unittest.TestCase):
+    """The admission policy keeps workspaces on their card in the workspace namespaces, and lets admins move them."""
+
+    docs: ClassVar[dict[str, dict[str, Any]]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        rendered = _helm_template(
+            "charts/workspace-defaults", "workspace-defaults", "values_workspace_defaults_default.yaml"
+        )
+        cls.docs = {d["kind"]: d for d in yaml.safe_load_all(rendered) if d}
+
+    def test_binding_denies_in_the_workspace_namespaces(self) -> None:
+        binding = self.docs["ValidatingAdmissionPolicyBinding"]["spec"]
+        self.assertEqual(binding["policyName"], self.docs["ValidatingAdmissionPolicy"]["metadata"]["name"])
+        self.assertEqual(binding["validationActions"], ["Deny"])
+        self.assertEqual(
+            binding["matchResources"]["namespaceSelector"]["matchLabels"],
+            {"workspace.jupyter.org/workspaces-enabled": "true"},
+        )
+
+    def test_policy_fails_closed_on_workspace_updates(self) -> None:
+        spec = self.docs["ValidatingAdmissionPolicy"]["spec"]
+        self.assertEqual(spec["failurePolicy"], "Fail")
+        rule = spec["matchConstraints"]["resourceRules"][0]
+        self.assertEqual((rule["resources"], rule["operations"]), (["workspaces"], ["UPDATE"]))
+
+    def test_policy_holds_the_template_ref(self) -> None:
+        [validation] = self.docs["ValidatingAdmissionPolicy"]["spec"]["validations"]
+        self.assertIn("object.spec.templateRef.name == oldObject.spec.templateRef.name", validation["expression"])
+        self.assertIn("variables.newTemplateNamespace == variables.oldTemplateNamespace", validation["expression"])
+
+    def test_admin_group_is_exempt_from_the_card_move_rule(self) -> None:
+        expressions = [v["expression"] for v in self.docs["ValidatingAdmissionPolicy"]["spec"]["validations"]]
+        self.assertTrue(any('"cluster-workspace-admin" in request.userInfo.groups' in e for e in expressions))
+
+
+@_SKIP_WITHOUT_HELM
+class TestWorkspaceDefaultsSharedStorageRender(unittest.TestCase):
+    """With two EFS volumes, each namespace gets a static claim per volume its cards mount, locked."""
+
+    rendered: ClassVar[list[dict[str, Any]]]
+    templates: ClassVar[dict[str, dict[str, Any]]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        rendered = _helm_template(
+            "charts/workspace-defaults", "workspace-defaults", "values_workspace_defaults_shared_storage.yaml"
+        )
+        cls.rendered = [doc for doc in yaml.safe_load_all(rendered) if doc]
+        cls.templates = {doc["metadata"]["name"]: doc for doc in _workspace_template_docs(rendered)}
+
+    def _of_kind(self, kind: str) -> dict[str, dict[str, Any]]:
+        return {
+            f"{d['metadata'].get('namespace', '')}/{d['metadata']['name']}": d
+            for d in self.rendered
+            if d["kind"] == kind
+        }
+
+    def test_each_namespace_gets_a_claim_per_volume(self) -> None:
+        self.assertEqual(
+            set(self._of_kind("PersistentVolumeClaim")),
+            {"default/efs-home", "default/efs-team", "team-a/efs-home", "team-a/efs-team"},
+        )
+
+    def test_each_volume_is_reserved_for_its_claim(self) -> None:
+        for name, pv in self._of_kind("PersistentVolume").items():
+            with self.subTest(pv=name):
+                ref = pv["spec"]["claimRef"]
+                claim = self._of_kind("PersistentVolumeClaim")[f"{ref['namespace']}/{ref['name']}"]
+                self.assertEqual(claim["spec"]["volumeName"], pv["metadata"]["name"])
+                self.assertEqual(claim["spec"]["storageClassName"], "")
+                self.assertEqual(pv["spec"]["storageClassName"], "")
+
+    def test_volume_names_join_claim_and_namespace_with_a_dot(self) -> None:
+        # A dash would let "efs-home" in "team-ml" and "efs-home-team" in "ml" collide.
+        self.assertEqual(
+            {pv["metadata"]["name"] for pv in self._of_kind("PersistentVolume").values()},
+            {"efs-home.default", "efs-team.default", "efs-home.team-a", "efs-team.team-a"},
+        )
+
+    def test_volumes_keep_the_files_and_mount_with_iam(self) -> None:
+        for name, pv in self._of_kind("PersistentVolume").items():
+            with self.subTest(pv=name):
+                self.assertEqual(pv["spec"]["persistentVolumeReclaimPolicy"], "Retain")
+                self.assertIn("iam", pv["spec"]["mountOptions"])
+
+    def test_volumes_carry_the_sharing_mode_the_guard_reads(self) -> None:
+        labels = {
+            f"{pv['spec']['claimRef']['namespace']}/{pv['spec']['claimRef']['name']}": pv["metadata"]["labels"]
+            for pv in self._of_kind("PersistentVolume").values()
+        }
+        for key, sharing in (("default/efs-home", "user"), ("team-a/efs-team", "namespace")):
+            with self.subTest(claim=key):
+                self.assertEqual(labels[key]["workspace.jupyter.org/shared-storage-sharing"], sharing)
+                self.assertEqual(labels[key]["workspace.jupyter.org/shared-storage"], key.split("/")[1])
+
+    def test_namespaces_share_the_user_volume_access_point_but_not_their_own(self) -> None:
+        handles = {
+            f"{pv['spec']['claimRef']['namespace']}/{pv['spec']['claimRef']['name']}": pv["spec"]["csi"]["volumeHandle"]
+            for pv in self._of_kind("PersistentVolume").values()
+        }
+        fs = "fs-0123456789abcdef0"
+        self.assertEqual(handles["default/efs-home"], f"{fs}::fsap-0000000000000000u")
+        self.assertEqual(handles["team-a/efs-home"], f"{fs}::fsap-0000000000000000u")
+        self.assertEqual(handles["default/efs-team"], f"{fs}::fsap-0000000000000000d")
+        self.assertEqual(handles["team-a/efs-team"], f"{fs}::fsap-0000000000000000a")
+
+    def test_private_card_mounts_both_directories_locked(self) -> None:
+        spec = self.templates["jupyterlab"]["spec"]
+        self.assertEqual([v["persistentVolumeClaimName"] for v in spec["defaultVolumes"]], ["efs-home", "efs-team"])
+        self.assertEqual(spec["volumeOverrides"], {"allow": False})
+
+    def test_shared_card_mounts_the_namespace_directory_only(self) -> None:
+        spec = self.templates["jupyterlab-shared"]["spec"]
+        self.assertEqual([v["persistentVolumeClaimName"] for v in spec["defaultVolumes"]], ["efs-team"])
+        self.assertEqual(spec["volumeOverrides"], {"allow": False})
+
+    def test_no_claim_without_shared_storage(self) -> None:
+        rendered = _helm_template(
+            "charts/workspace-defaults", "workspace-defaults", "values_workspace_defaults_shared.yaml"
+        )
+        kinds = {doc["kind"] for doc in yaml.safe_load_all(rendered) if doc}
+        self.assertFalse(kinds & {"PersistentVolume", "PersistentVolumeClaim"})
+        for doc in _workspace_template_docs(rendered):
+            self.assertNotIn("defaultVolumes", doc["spec"])
 
 
 @_SKIP_WITHOUT_HELM

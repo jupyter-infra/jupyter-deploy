@@ -2,10 +2,10 @@
 
 With the `enable_default_vscode_app` template variable set to `true`, users open workspaces in
 **VS Code**, **Cursor** or **Kiro** running on their own machine, over SSH. The template then
-builds a second workspace image, the VS Code image, and offers a VS Code card in the namespaces
-whose `workspace_namespaces` entry lists `vscode` in `templates`, or in the single `default`
-namespace when no namespaces are declared, plus a VS Code GPU card when `enable_default_gpu_pool`
-is on.
+builds a second workspace image, the VS Code image, and offers the preset's `vscode` card in the
+namespaces whose `workspace_namespaces` entry lists `vscode` in `templates`, or in the single
+`default` namespace when you declare no namespaces, plus the `vscode-gpu` card when
+`enable_default_gpu_pool` is on.
 
 A workspace created from a VS Code card runs an SSH server on its pod's loopback interface and
 a `ws-proxy` sidecar that relays the SSH stream between the HTTPS entry point and that server.
@@ -19,6 +19,9 @@ Set the flag in the `overrides:` block of `variables.yaml`, then run `jd config`
 overrides:
   enable_default_vscode_app: true
 ```
+
+The flag adds the `vscode` card to the `workspace_nodepools` entry with alias `cpu`.
+Listing a card with `app: vscode` in a pool's `templates` turns VS Code on too, flag or not.
 
 The first apply builds the VS Code image and copies the `ws-proxy` sidecar image from the digest
 the template pins into the deployment's ECR, a few minutes in AWS CodeBuild. It also restarts the
@@ -91,20 +94,22 @@ the per-image `jd image` commands need `--name`.
 
 ## Custom VS Code cards
 
-A `workspace_templates` config with `app: vscode` renders a VS Code card on the pool that offers
-it, with the same keys as a JupyterLab config except `idle_minutes`:
+A `workspace_templates` card with `app: vscode` is a VS Code card on the pool that lists it, with
+the same keys as a JupyterLab card except `idle_minutes`. With `gpus`, an accelerator pool must
+list it:
 
 ```yaml
 overrides:
-  enable_default_vscode_app: true
   workspace_templates:
+    # ... the other cards ...
     - name: vscode-gpu-p
       app: vscode
+      display_name: VS Code GPU
       gpus: "1"
       cpu: "22"
       memory: "200Gi"
   workspace_nodepools:
-    # ... the CPU pool ...
+    # ... the cpu pool ...
     - name: workspace-gpu-p
       instance_families: p4d,p5,p5en
       disk_size_gb: "200"
@@ -114,9 +119,10 @@ overrides:
       templates: vscode-gpu-p
 ```
 
+
 ## Turning it off
 
-Setting `enable_default_vscode_app` back to `false` removes the VS Code cards and the WebSocket
-access strategy. Delete the VS Code workspaces first: `jd config` refuses to remove a template a
-live workspace still uses. With a `workspace_namespaces` mapping, remove `vscode` from each entry's
-`templates` in the same change: a listing without the flag is refused at plan time.
+Setting `enable_default_vscode_app` back to `false` removes the VS Code cards, the VS Code image and
+the WebSocket access strategy, unless a pool still lists a VS Code card by name; the cards stay
+declared in `workspace_templates`. Delete the VS Code workspaces first: `jd config` refuses to
+remove a template a live workspace still uses.

@@ -31,8 +31,6 @@ workspace_app_jupyterlab_image_name      = "jupyterlab-v0.4.4"
 workspace_app_jupyterlab_image_build     = "v1"
 workspace_app_claude_code_version        = "2.1.312"
 workspace_app_codex_version              = "0.166.0"
-enable_shared_workspaces                 = true
-enable_default_vscode_app                = false
 workspace_app_vscode_image_name          = "vscode-v0.4.4"
 workspace_app_vscode_image_build         = "v1"
 workspace_app_ws_proxy_image_name        = "ws-proxy-v0.4.4"
@@ -43,6 +41,8 @@ workspace_bedrock_model_patterns         = ["anthropic.claude-*", "openai.gpt-*"
 workspace_volume_snapshots_enabled       = true
 workspace_volume_snapshot_interval_hours = 24
 workspace_volume_snapshot_retain_count   = 7
+
+workspace_shared_storage_termination_protection = "enabled"
 
 platform_instance_types = ["m5.large"]
 platform_disk_size_gb   = 50
@@ -62,16 +62,91 @@ routing_instance_categories     = ["c", "m"]
 routing_instance_generation_min = "6"
 routing_disk_size_gb            = 50
 
+# The flags pick the pools by alias: the cpu pool takes the cards of
+# enable_shared_workspaces and enable_default_vscode_app; the gpu pool is deployed only
+# with enable_default_gpu_pool, and takes its cards. Its role is explicit: the accelerator
+# default would yield "workspace-gpu" (the pool name), and tests, fixtures and docs pin
+# "workspaces-gpu".
 workspace_nodepools = [
   {
     name              = "workspace-cpu"
+    alias             = "cpu"
     instance_families = "c6i,m6i,r6i,c7i,m7i,r7i"
     disk_size_gb      = "50"
     max_cpu           = "512"
     max_memory        = "2048Gi"
+    templates         = "jupyterlab"
+  },
+  {
+    name              = "workspace-gpu"
+    alias             = "gpu"
+    instance_families = "g4dn,g5,g6,g6e,g7,g7e"
+    disk_size_gb      = "100"
+    max_cpu           = "64"
+    max_memory        = "256Gi"
+    max_gpus          = "4"
+    accelerator       = "nvidia"
+    role              = "workspaces-gpu"
   }
 ]
 
-workspace_templates          = []
+# Cards no pool lists are dormant. The flags list the cards by alias:
+# enable_shared_workspaces and enable_default_vscode_app list jupyterlab-shared and vscode
+# on the cpu pool; enable_default_gpu_pool lists jupyterlab-gpu on the gpu pool, plus
+# jupyterlab-gpu-shared and vscode-gpu with those flags.
+workspace_templates = [
+  {
+    name         = "jupyterlab"
+    alias        = "jupyterlab"
+    display_name = "JupyterLab"
+    description  = "JupyterLab workspace with persistent EBS storage"
+  },
+  {
+    name         = "jupyterlab-shared"
+    alias        = "jupyterlab-shared"
+    access       = "shared"
+    display_name = "JupyterLab (shared)"
+    description  = "Shared JupyterLab workspace that every member of the namespace can open, with persistent EBS storage"
+  },
+  {
+    name         = "vscode"
+    alias        = "vscode"
+    app          = "vscode"
+    display_name = "VS Code"
+    description  = "Workspace for VS Code, Cursor or Kiro over SSH, with persistent EBS storage"
+  },
+  {
+    name         = "jupyterlab-gpu"
+    alias        = "jupyterlab-gpu"
+    display_name = "JupyterLab GPU"
+    description  = "JupyterLab workspace with one NVIDIA GPU and persistent EBS storage"
+    gpus         = "1"
+    cpu          = "3"
+    memory       = "12Gi"
+  },
+  {
+    name         = "jupyterlab-gpu-shared"
+    alias        = "jupyterlab-gpu-shared"
+    access       = "shared"
+    display_name = "JupyterLab GPU (shared)"
+    description  = "Shared JupyterLab workspace with one NVIDIA GPU that every member of the namespace can open, with persistent EBS storage"
+    gpus         = "1"
+    cpu          = "3"
+    memory       = "12Gi"
+  },
+  {
+    name         = "vscode-gpu"
+    alias        = "vscode-gpu"
+    app          = "vscode"
+    display_name = "VS Code GPU"
+    description  = "Workspace for VS Code, Cursor or Kiro over SSH, with one NVIDIA GPU and persistent EBS storage"
+    gpus         = "1"
+    cpu          = "3"
+    memory       = "12Gi"
+  },
+]
+workspace_volumes_efs        = []
 enable_default_gpu_pool      = false
+enable_shared_workspaces     = true
+enable_default_vscode_app    = false
 nvidia_device_plugin_version = "0.20.1"

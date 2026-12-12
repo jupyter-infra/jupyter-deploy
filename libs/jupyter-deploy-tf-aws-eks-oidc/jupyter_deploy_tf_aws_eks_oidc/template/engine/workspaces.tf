@@ -1,11 +1,14 @@
 locals {
   access_strategy_name    = "oauth-access-strategy"
   workspace_storage_class = "ebs-sc"
-  # The card every namespace offers by default, and the port every application serves on.
+  # The app a card runs when its config sets none.
   workspace_default_app = "jupyterlab"
-  # The built-in cards; workspace_namespaces lists the last two to offer them.
-  workspace_shared_card_name = "jupyterlab-shared"
-  workspace_builtin_cards    = [local.workspace_default_app, local.workspace_shared_card_name, "vscode"]
+  # The card with alias jupyterlab: the default card of every namespace
+  # (workspace_builtin_validations.tf).
+  workspace_default_card = lookup(local.workspace_builtin_cards, "jupyterlab", "")
+  # Remote access (images, WebSocket strategy, token signing) exists while a pool lists a
+  # VS Code card: a card no pool lists is dormant, so the preset's VS Code cards build nothing.
+  workspace_vscode_enabled = anytrue([for b in values(local.workspace_template_bindings) : b.app == "vscode"])
   # The sharing types each workspace_templates access value pins on its workspaces.
   workspace_access_types = {
     private = { accessType = "OwnerOnly", ownershipType = "OwnerOnly" }
@@ -14,7 +17,7 @@ locals {
   workspace_app_port = 8888
   # Ports the workspace-ingress NetworkPolicy admits: the application port from the
   # Traefik pods and the operator namespace, plus the remote access sidecar's from the Traefik pods.
-  workspace_ingress_router_ports   = concat([local.workspace_app_port], var.enable_default_vscode_app ? [local.remote_access_sidecar_port] : [])
+  workspace_ingress_router_ports   = concat([local.workspace_app_port], local.workspace_vscode_enabled ? [local.remote_access_sidecar_port] : [])
   workspace_ingress_operator_ports = [local.workspace_app_port]
   # Labels the aws-oidc chart sets on its Traefik Deployment; the router namespace's other
   # components (web app, Authmiddleware, oauth2-proxy, Dex) never reach workspace pods.
@@ -54,31 +57,41 @@ locals {
     ])
   } : { default = var.oauth_allowed_teams }
 
-  # namespace => names its entry lists in templates: workspace_templates configs,
-  # plus the built-in jupyterlab-shared and vscode cards, offered only where listed
-  # and with their flag. jupyterlab is offered everywhere. With workspace_namespaces
-  # empty, "default" offers every config a pool references and both built-in cards
-  # their flags turn on.
+  # namespace => the cards its entry lists in templates, on top of the default card
+  # every namespace offers. With workspace_namespaces empty, "default" offers every card.
   workspace_ns_templates_listed = {
     for ns, es in local.workspace_ns_entries : ns => [
       for raw in split(",", lookup(es[0], "templates", "")) : trimspace(raw) if trimspace(raw) != ""
     ]
   }
   workspace_ns_template_requests = local.workspace_multi_ns ? {
-    for ns, listed in local.workspace_ns_templates_listed : ns => distinct([
-      for name in listed : name if !contains(local.workspace_builtin_cards, name)
-    ])
-  } : { default = keys(local.workspace_pool_templates) }
+    for ns, listed in local.workspace_ns_templates_listed : ns => distinct(listed)
+  } : { default = [for t in var.workspace_templates : t["name"]] }
 
-  # Namespaces listing the built-in vscode card, which exists only with the flag.
-  workspace_ns_vscode_requests = [
-    for ns, listed in local.workspace_ns_templates_listed : ns if contains(listed, "vscode")
-  ]
+  # namespace => the cards it offers, the default first. A card no pool lists is dormant
+  # and offered nowhere. Built from variables only,
+  # so plan-known: it decides which namespaces get which storage claims.
+  workspace_ns_cards = {
+    for ns, requested in local.workspace_ns_template_requests : ns => [
+      for name in distinct(concat([local.workspace_default_card], requested)) : name
+      if contains(keys(local.workspace_template_bindings), name)
+    ]
+  }
 
-  # Namespaces listing a built-in shared card, which exists only with enable_shared_workspaces.
-  workspace_ns_shared_requests = [
-    for ns, listed in local.workspace_ns_templates_listed : ns
-    if length(setintersection(toset(listed), toset([local.workspace_shared_card_name, local.gpu_shared_template_builtin.name]))) > 0
+  # namespace => POSIX gid, the workspace.jupyter.org/posix-gid label the operator
+  # resolves {{ .Namespace.Gid }} from: the group owning the namespace's shared files,
+  # and the identity its shared workspaces run as. A hash of the name into the upper
+  # range the operator leaves to deployers, [1343225856, 2147483647], unless the
+  # entry sets gid.
+  workspace_ns_gids = {
+    for ns in local.workspace_ns_names : ns => try(
+      local.workspace_ns_entries[ns][0]["gid"],
+      tostring(parseint(substr(sha256("jupyter-deploy/namespace/${ns}"), 0, 8), 16) % 804257792 + 1343225856),
+    )
+  }
+  workspace_ns_gid_collisions = [
+    for gid, names in { for ns, gid in local.workspace_ns_gids : gid => ns... } :
+    format("%s share %s", join(", ", names), gid) if length(names) > 1
   ]
 
   workspace_ns_teams_unlisted = distinct([
@@ -94,7 +107,27 @@ locals {
   ]
 }
 
-# The web app discovers workspace namespaces by this label.
+# The posix-gid labels live in the cluster: a namespace's gid must never change, as its
+# shared files and its shared workspaces' files carry it.
+data "kubernetes_resources" "gid_namespaces" {
+  api_version    = "v1"
+  kind           = "Namespace"
+  label_selector = "workspace.jupyter.org/posix-gid"
+
+  # Resolves at plan, like the workspace reads (see terraform_data.operator_installed).
+  depends_on = [terraform_data.operator_installed]
+}
+
+locals {
+  # namespace => live gid, for the namespaces whose gid this change would alter.
+  workspace_ns_gids_changed = {
+    for n in data.kubernetes_resources.gid_namespaces.objects : n.metadata.name => n.metadata.labels["workspace.jupyter.org/posix-gid"]
+    if lookup(local.workspace_ns_gids, n.metadata.name, n.metadata.labels["workspace.jupyter.org/posix-gid"]) != n.metadata.labels["workspace.jupyter.org/posix-gid"]
+  }
+}
+
+# The web app discovers workspace namespaces by this label; the operator reads the
+# posix-gid label.
 resource "kubernetes_namespace_v1" "workspaces" {
   for_each = toset(local.workspace_ns_created)
 
@@ -103,6 +136,18 @@ resource "kubernetes_namespace_v1" "workspaces" {
     labels = {
       "app.kubernetes.io/managed-by"             = "jupyter-deploy"
       "workspace.jupyter.org/workspaces-enabled" = "true"
+      "workspace.jupyter.org/posix-gid"          = local.workspace_ns_gids[each.key]
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = length(local.workspace_ns_gid_collisions) == 0
+      error_message = "workspace namespaces need distinct gids: ${join("; ", local.workspace_ns_gid_collisions)}. Set gid on one of the workspace_namespaces entries."
+    }
+    precondition {
+      condition     = !contains(keys(local.workspace_ns_gids_changed), each.key)
+      error_message = "the gid of namespace ${each.key} would change from ${lookup(local.workspace_ns_gids_changed, each.key, "")}, which would cut its members off their shared files: restore the entry's gid."
     }
   }
 
@@ -122,6 +167,14 @@ resource "kubernetes_labels" "default_namespace" {
   }
   labels = {
     "workspace.jupyter.org/workspaces-enabled" = "true"
+    "workspace.jupyter.org/posix-gid"          = local.workspace_ns_gids["default"]
+  }
+
+  lifecycle {
+    precondition {
+      condition     = !contains(keys(local.workspace_ns_gids_changed), "default")
+      error_message = "the gid of namespace default would change from ${lookup(local.workspace_ns_gids_changed, "default", "")}, which would cut its members off their shared files: restore the entry's gid."
+    }
   }
 
   depends_on = [aws_eks_access_policy_association.admin_role, aws_eks_access_policy_association.admin_user, aws_eks_node_group.platform]
@@ -215,7 +268,9 @@ resource "helm_release" "github_rbac" {
 
   # Ordering on the platform barrier (incl. optional logging) is inherited transitively
   # via helm_release.workspace_router, which depends_on null_resource.platform.
-  depends_on = [kubernetes_namespace_v1.shared, kubernetes_namespace_v1.workspaces, helm_release.workspace_router]
+  # Teams get workspace access only once every namespace holds its cards: the operator
+  # admits a workspace without a template when its namespace has no default one.
+  depends_on = [kubernetes_namespace_v1.shared, kubernetes_namespace_v1.workspaces, helm_release.workspace_router, helm_release.workspace_defaults]
 }
 
 check "workspace_namespaces_cover_allowed_teams" {
@@ -228,10 +283,9 @@ check "workspace_namespaces_cover_allowed_teams" {
 }
 
 # ── Workspace templates ───────────────────────────────────────────────────────
-# One entry per UI card, rendered by charts/workspace-defaults. The base cards,
-# jupyterlab and (with remote access) vscode, are built in; the rest come from
-# workspace_templates configs bound to pools through each entry's `templates`
-# key. The entry supplies placement (nodeSelector/toleration on its role), the
+# One entry per UI card, rendered by charts/workspace-defaults, for each
+# workspace_templates config a deployed pool lists in its `templates` key
+# (the flags add the built-in cards by alias, platform_karpenter.tf). The entry supplies placement (nodeSelector/toleration on its role), the
 # config supplies the app, shape, idle policy, and card copy; without that
 # pairing, CPU workspaces could bind GPU nodes or GPU pods could land where no
 # device is advertised.
@@ -272,27 +326,18 @@ locals {
     }
   }
 
-  # The base cards: each app's adjustable workspace on the "workspaces" role.
-  # jupyterlab is the default template of every namespace.
+  # Each app's adjustable workspace: the shape a card starts from.
   workspace_base_cards = {
     for app, a in local.workspace_apps : app => {
-      name             = app
-      isDefault        = app == local.workspace_default_app ? "true" : "false"
       displayName      = a.displayName
       description      = a.description
       imageUri         = a.imageUri
       appType          = a.appType
       accessStrategy   = a.accessStrategy
-      accessType       = local.workspace_access_types.private.accessType
-      ownershipType    = local.workspace_access_types.private.ownershipType
       storageClassName = local.workspace_storage_class
       defaultResources = a.defaultResources
       resourceBounds   = a.resourceBounds
-      nodeSelector     = { "jupyter-deploy/role" = "workspaces" }
-      tolerations = [
-        { key = "jupyter-deploy/role", operator = "Equal", value = "workspaces", effect = "NoSchedule" }
-      ]
-      readinessProbe = a.readinessProbe
+      readinessProbe   = a.readinessProbe
       # Bedrock client config (workspace_bedrock.tf); set in every namespace, as
       # the clients only lack credentials where Bedrock is off.
       baseEnv      = local.workspace_bedrock_env
@@ -300,21 +345,9 @@ locals {
     }
   }
 
-  # The built-in shared card: the jupyterlab card, pinned Public, so every member
-  # of the namespace opens and manages its workspaces.
-  workspace_shared_card = merge(local.workspace_base_cards[local.workspace_default_app], {
-    name          = local.workspace_shared_card_name
-    isDefault     = "false"
-    displayName   = "JupyterLab (shared)"
-    description   = "Shared JupyterLab workspace that every member of the namespace can open, with persistent EBS storage"
-    accessType    = local.workspace_access_types.shared.accessType
-    ownershipType = local.workspace_access_types.shared.ownershipType
-  })
-
-  # Grouped (t...) so a name collision between a user config and the built-in
-  # one reaches the uniqueness precondition below instead of crashing this
-  # comprehension with a raw "Duplicate object key" error.
-  workspace_template_configs = { for t in local.workspace_templates_effective : t["name"] => t... }
+  # Grouped (t...) so a duplicate name reaches the variable validation instead of
+  # crashing this comprehension with a raw "Duplicate object key" error.
+  workspace_template_configs = { for t in var.workspace_templates : t["name"] => t... }
 
   workspace_template_refs = flatten([
     for p in local.workspace_nodepools_normalized : [
@@ -327,10 +360,13 @@ locals {
     ]
   ])
 
-  workspace_template_dangling = [
-    for r in local.workspace_template_refs : r.config_name
-    if !contains(keys(local.workspace_template_configs), r.config_name)
-  ]
+  # Over every declared entry, so a dormant gpu pool naming a missing card fails too.
+  workspace_template_dangling = flatten([
+    for p in var.workspace_nodepools : [
+      for raw in split(",", lookup(p, "templates", "")) : trimspace(raw)
+      if trimspace(raw) != "" && !contains(keys(local.workspace_template_configs), trimspace(raw))
+    ]
+  ])
 
   # One rendered WorkspaceTemplate per referenced config, named by the config.
   # Multi-reference collapses to one template when every referencing pool
@@ -377,12 +413,15 @@ locals {
       } : {},
       {
         name          = name
-        isDefault     = "false"
+        isDefault     = name == local.workspace_default_card ? "true" : "false"
         accessType    = local.workspace_access_types[lookup(b.config, "access", "private")].accessType
         ownershipType = local.workspace_access_types[lookup(b.config, "access", "private")].ownershipType
-        displayName   = lookup(b.config, "display_name", name)
-        description   = lookup(b.config, "description", "${local.workspace_apps[b.app].displayName} workspace on the ${b.pools[0]} pool")
-        nodeSelector  = { "jupyter-deploy/role" = b.role }
+        # The card's storage (workspace_storage.tf).
+        volumes      = local.workspace_card_volumes[name]
+        baseEnv      = local.workspace_base_cards[b.app].baseEnv
+        displayName  = lookup(b.config, "display_name", name)
+        description  = lookup(b.config, "description", "${local.workspace_apps[b.app].displayName} workspace on the ${b.pools[0]} pool")
+        nodeSelector = { "jupyter-deploy/role" = b.role }
         tolerations = [
           { key = "jupyter-deploy/role", operator = "Equal", value = b.role, effect = "NoSchedule" }
         ]
@@ -394,40 +433,27 @@ locals {
     )
   }
 
-  workspace_template_shared_configs = [
-    for t in var.workspace_templates : t["name"] if lookup(t, "access", "private") == "shared"
-  ]
-
-  workspace_template_vscode_configs = [
-    for t in local.workspace_templates_effective : t["name"] if lookup(t, "app", local.workspace_default_app) == "vscode"
-  ]
-
-  # One copy of each offered template per workspace namespace, so a template
-  # never changes namespace and the shared namespace holds access strategies
-  # only. Dangling names are filtered here so evaluation reaches the
-  # precondition on helm_release.workspace_defaults.
-  workspace_templates_placed = flatten([
-    for ns in local.workspace_ns_names : concat(
-      # Every namespace gets jupyterlab, the default template the operator webhook
-      # needs, exactly one per namespace, for workspaces created without a
-      # templateRef. The jupyterlab-shared and vscode cards are opt-in per namespace entry.
-      [merge(local.workspace_base_cards.jupyterlab, { namespace = ns })],
-      var.enable_shared_workspaces && (!local.workspace_multi_ns || contains(lookup(local.workspace_ns_templates_listed, ns, []), local.workspace_shared_card_name))
-      ? [merge(local.workspace_shared_card, { namespace = ns })] : [],
-      var.enable_default_vscode_app && (!local.workspace_multi_ns || contains(lookup(local.workspace_ns_templates_listed, ns, []), "vscode"))
-      ? [merge(local.workspace_base_cards.vscode, { namespace = ns })] : [],
-      [
-        for name in sort(local.workspace_ns_template_requests[ns]) :
-        merge(local.workspace_pool_templates[name], { namespace = ns })
-        if contains(keys(local.workspace_pool_templates), name)
-      ],
-    )
+  # One copy of each offered card per workspace namespace, so a template never
+  # changes namespace and the shared namespace holds access strategies only.
+  workspace_templates_placed_cards = flatten([
+    for ns, cards in local.workspace_ns_cards : [
+      for name in cards : merge(local.workspace_pool_templates[name], { namespace = ns })
+    ]
   ])
+  # The namespace and its gid, which the image names after it (applications/*/workspace-entrypoint.sh).
+  workspace_templates_placed = [
+    for t in local.workspace_templates_placed_cards : merge(t, {
+      baseEnv = concat(t.baseEnv, [
+        { name = "WORKSPACE_NAMESPACE", value = t.namespace },
+        { name = "WORKSPACE_NAMESPACE_GID", value = local.workspace_ns_gids[t.namespace] },
+      ])
+    })
+  ]
   workspace_templates_placed_keys = [for t in local.workspace_templates_placed : "${t.namespace}/${t.name}"]
 
   workspace_ns_template_dangling = flatten([
     for ns, names in local.workspace_ns_template_requests : [
-      for name in names : "${ns}/${name}" if !contains(keys(local.workspace_pool_templates), name)
+      for name in names : "${ns}/${name}" if !contains(keys(local.workspace_template_configs), name)
     ]
   ])
 }
@@ -444,9 +470,19 @@ locals {
 # of upgrading it in place). A dropped created namespace is covered by the
 # namespace guard below instead: deleting it would delete its workspaces.
 #
-# depends_on the operator release only (never workspace_defaults, which would
-# defer every plan this guards): on a first deploy or an operator upgrade the
-# reads defer to apply, where the guard still runs before workspace_defaults.
+# The reads must resolve at plan: a check left to apply runs after Terraform has already
+# destroyed what it guards (an access point, a file system, an image repository), as
+# Terraform orders a removal on no other node. A data source defers to apply while one
+# of its depends_on has changes, so the reads depend on terraform_data.operator_installed,
+# created once after the operator release and never changed: on the first deploy they
+# defer to apply, after the operator installs the CRDs, and resolve at plan ever after.
+# Never on workspace_defaults or the operator release, whose updates would defer every
+# plan these guards protect. If the Workspace CRD is deleted out of band, every plan
+# fails reading it (TROUBLESHOOT.md: replace both the release and this marker).
+resource "terraform_data" "operator_installed" {
+  depends_on = [helm_release.jupyter_k8s]
+}
+
 locals {
   workspace_guard_namespaces = toset(concat(local.workspace_ns_names, ["default", var.workspace_shared_namespace]))
 }
@@ -458,7 +494,7 @@ data "kubernetes_resources" "live_workspaces" {
   kind        = "Workspace"
   namespace   = each.key
 
-  depends_on = [helm_release.jupyter_k8s]
+  depends_on = [terraform_data.operator_installed]
 }
 
 data "kubernetes_resources" "live_workspace_templates" {
@@ -468,7 +504,7 @@ data "kubernetes_resources" "live_workspace_templates" {
   kind        = "WorkspaceTemplate"
   namespace   = each.key
 
-  depends_on = [helm_release.jupyter_k8s]
+  depends_on = [terraform_data.operator_installed]
 }
 
 # ── In-use namespace guard ────────────────────────────────────────────────────
@@ -490,7 +526,7 @@ data "kubernetes_resources" "owned_workspace_namespaces" {
   kind           = "Namespace"
   label_selector = "app.kubernetes.io/managed-by=jupyter-deploy,workspace.jupyter.org/workspaces-enabled=true"
 
-  depends_on = [helm_release.jupyter_k8s]
+  depends_on = [terraform_data.operator_installed]
 }
 
 locals {
@@ -507,7 +543,7 @@ data "kubernetes_resources" "dropped_namespace_workspaces" {
   kind        = "Workspace"
   namespace   = try(local.workspace_ns_dropped[count.index], var.workspace_shared_namespace)
 
-  depends_on = [helm_release.jupyter_k8s]
+  depends_on = [terraform_data.operator_installed]
 }
 
 locals {
@@ -534,7 +570,7 @@ data "kubernetes_resources" "workspace_role_bindings" {
   namespace      = each.key
   field_selector = "metadata.name=github-workspace-binding"
 
-  depends_on = [helm_release.jupyter_k8s]
+  depends_on = [terraform_data.operator_installed]
 }
 
 locals {
@@ -626,10 +662,35 @@ check "workspace_sharing_types_pinned" {
   assert {
     condition = length(local.workspace_sharing_mismatched) == 0
     error_message = format(
-      "%d workspaces keep running, but the operator refuses to start them again: their access or ownership type differs from the one their card pins, e.g. %s%s. List them with: kubectl get workspaces -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,TEMPLATE:.spec.templateRef.name,ACCESS:.spec.accessType,OWNERSHIP:.spec.ownershipType. As a cluster admin, make a workspace on a private card private: kubectl patch workspace <name> -n <namespace> --type merge -p '{\"spec\":{\"accessType\":\"OwnerOnly\",\"ownershipType\":\"OwnerOnly\"}}'; or keep it shared, with enable_shared_workspaces on: kubectl patch workspace <name> -n <namespace> --type merge -p '{\"spec\":{\"templateRef\":{\"name\":\"jupyterlab-shared\"},\"accessType\":\"Public\",\"ownershipType\":\"Public\"}}'.",
+      "%d workspaces keep running, but the operator refuses to start them again: their access or ownership type differs from the one their card pins, e.g. %s%s. List them with: kubectl get workspaces -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,TEMPLATE:.spec.templateRef.name,ACCESS:.spec.accessType,OWNERSHIP:.spec.ownershipType. As a cluster admin, make a workspace on a private card private: kubectl patch workspace <name> -n <namespace> --type merge -p '{\"spec\":{\"accessType\":\"OwnerOnly\",\"ownershipType\":\"OwnerOnly\"}}'; or recreate it from a shared card.",
       length(local.workspace_sharing_mismatched),
       join("; ", slice(local.workspace_sharing_mismatched, 0, min(length(local.workspace_sharing_mismatched), local.workspace_sharing_examples))),
       local.workspace_sharing_mismatched_more > 0 ? " (and ${local.workspace_sharing_mismatched_more} more)" : "",
+    )
+  }
+}
+
+# ── Pinned identity warning ───────────────────────────────────────────────────
+# Cards resolve each workspace's uid (its owner's, or its namespace's on a shared card).
+# A workspace created before (uid 1000) keeps running, but its next start fails the pin
+# until its security contexts are cleared. Its home files keep uid 1000: group-writable,
+# yet tools that check ownership (e.g. git's safe.directory) see another user.
+locals {
+  workspace_identity_unpinned = [
+    for w in flatten([for ns, d in data.kubernetes_resources.live_workspaces : d.objects]) :
+    "${w.metadata.namespace}/${w.metadata.name}"
+    if tostring(try(w.spec.containerSecurityContext.runAsUser, "")) == "1000"
+  ]
+}
+
+check "workspace_identity_pinned" {
+  assert {
+    condition = length(local.workspace_identity_unpinned) == 0
+    error_message = format(
+      "%d workspaces run as uid 1000, which their card no longer pins: the operator refuses to start them again, e.g. %s%s. As a cluster admin, clear their security contexts so the card's apply: kubectl patch workspace <name> -n <namespace> --type json -p '[{\"op\":\"remove\",\"path\":\"/spec/podSecurityContext\"},{\"op\":\"remove\",\"path\":\"/spec/containerSecurityContext\"}]'; or recreate them.",
+      length(local.workspace_identity_unpinned),
+      join(", ", slice(local.workspace_identity_unpinned, 0, min(length(local.workspace_identity_unpinned), local.workspace_sharing_examples))),
+      length(local.workspace_identity_unpinned) > local.workspace_sharing_examples ? " (and ${length(local.workspace_identity_unpinned) - local.workspace_sharing_examples} more)" : "",
     )
   }
 }
@@ -648,6 +709,7 @@ resource "helm_release" "workspace_defaults" {
   values = [
     yamlencode({
       workspaceTemplates = local.workspace_templates_placed
+      sharedStorage      = local.workspace_storage_values
       networkPolicy = {
         routerPorts     = local.workspace_ingress_router_ports
         operatorPorts   = local.workspace_ingress_operator_ports
@@ -689,37 +751,37 @@ resource "helm_release" "workspace_defaults" {
       error_message = "removing a workspace namespace deletes its workspaces and their data: ${join("; ", [for ns, ws in local.workspace_ns_dropped_in_use : format("%s holds %s", ns, join(", ", ws))])}. Delete the workspaces first, or keep the entry."
     }
     precondition {
+      condition = length(local.workspace_storage_claims_dropped_in_use) == 0
+      error_message = format(
+        "this change removes EFS volumes, or the cards that bring them to a namespace, but %d workspaces still mount them, e.g. %s%s. A removed volume's files stay on the file system, and removing the last volume deletes the file system and every file on it. List them with: kubectl get workspaces -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,CLAIMS:.spec.volumes[*].persistentVolumeClaimName. Copy what must survive elsewhere, then delete them: kubectl delete workspace <name> -n <namespace>.",
+        length(local.workspace_storage_claims_dropped_in_use),
+        join(", ", slice(local.workspace_storage_claims_dropped_in_use, 0, min(length(local.workspace_storage_claims_dropped_in_use), local.workspace_sharing_examples))),
+        length(local.workspace_storage_claims_dropped_in_use) > local.workspace_sharing_examples ? " (and ${length(local.workspace_storage_claims_dropped_in_use) - local.workspace_sharing_examples} more)" : "",
+      )
+    }
+    precondition {
+      condition     = length(local.workspace_storage_sharing_changed) == 0
+      error_message = "workspace_volumes_efs volumes keep their sharing mode for their lifetime (their claims pin an access point): ${join(", ", local.workspace_storage_sharing_changed)}. Restore the mode, or declare a volume under a new name (it starts empty; the old volume's files stay on the file system)."
+    }
+    precondition {
       condition     = length(local.workspace_template_refs_dropped) == 0
       error_message = "this change would delete workspace templates still used by live workspaces, which the operator holds in Terminating until those workspaces are deleted: ${join("; ", [for tmpl, ws in local.workspace_template_refs_dropped : format("%s used by %s", tmpl, join(", ", ws))])}. Keep offering the templates, or delete the workspaces first."
     }
     precondition {
       condition     = length(local.workspace_ns_template_dangling) == 0
-      error_message = "workspace_namespaces templates must name a built-in card (\"jupyterlab\", \"jupyterlab-shared\" with enable_shared_workspaces, or \"vscode\" with enable_default_vscode_app) or a workspace_templates config offered by a workspace_nodepools entry: ${join(", ", local.workspace_ns_template_dangling)}."
+      error_message = "workspace_namespaces templates must name workspace_templates cards: ${join(", ", local.workspace_ns_template_dangling)}."
     }
     precondition {
-      condition     = var.enable_shared_workspaces || length(local.workspace_template_shared_configs) == 0
-      error_message = "workspace_templates configs with access = \"shared\" need enable_shared_workspaces = true: ${join(", ", local.workspace_template_shared_configs)}."
+      condition     = contains(keys(local.workspace_template_bindings), local.workspace_default_card)
+      error_message = "the default card ${local.workspace_default_card} must be listed in the templates key of a workspace_nodepools entry: every namespace offers it, and a workspace created without a card gets it."
     }
     precondition {
-      condition     = var.enable_shared_workspaces || length(local.workspace_ns_shared_requests) == 0
-      error_message = "workspace_namespaces entries list a built-in shared card (\"jupyterlab-shared\" or \"jupyterlab-gpu-shared\"), which needs enable_shared_workspaces = true: ${join(", ", local.workspace_ns_shared_requests)}."
-    }
-    precondition {
-      condition     = var.enable_default_vscode_app || length(local.workspace_ns_vscode_requests) == 0
-      error_message = "workspace_namespaces entries list the built-in \"vscode\" card, which needs enable_default_vscode_app = true: ${join(", ", local.workspace_ns_vscode_requests)}."
+      condition     = length(local.workspace_card_volume_errors) == 0
+      error_message = "workspace_templates volumes: ${join("; ", local.workspace_card_volume_errors)}."
     }
     precondition {
       condition     = length(local.workspace_template_dangling) == 0
       error_message = "workspace_nodepools templates reference configs missing from workspace_templates: ${join(", ", distinct(local.workspace_template_dangling))}."
-    }
-    precondition {
-      condition     = length(distinct([for t in local.workspace_templates_effective : t["name"]])) == length(local.workspace_templates_effective)
-      error_message = "workspace_templates names must be unique, including the configs enable_default_gpu_pool injects (\"jupyterlab-gpu\", \"jupyterlab-gpu-shared\" with enable_shared_workspaces, and \"vscode-gpu\" with enable_default_vscode_app)."
-    }
-    precondition {
-      # The WebSocket access strategy a VS Code card references exists only with the flag.
-      condition     = var.enable_default_vscode_app || length(local.workspace_template_vscode_configs) == 0
-      error_message = "workspace_templates configs with app = \"vscode\" need enable_default_vscode_app = true: ${join(", ", local.workspace_template_vscode_configs)}."
     }
     precondition {
       condition     = alltrue([for name, b in local.workspace_template_bindings : length(b.roles) == 1])
@@ -735,17 +797,7 @@ resource "helm_release" "workspace_defaults" {
       error_message = "workspace_templates configs with gpus must be offered only by accelerator pools: ${join(", ", [for name, b in local.workspace_template_bindings : name if contains(keys(b.config), "gpus") && !b.accelerated])}."
     }
     precondition {
-      # The always-rendered jupyterlab template pins the "workspaces" role;
-      # with no pool carrying it, every workspace from the default card stays
-      # Pending forever.
-      condition = anytrue([
-        for p in local.workspace_nodepools_normalized :
-        lookup(p, "accelerator", "") == "" && lookup(p, "role", "workspaces") == "workspaces"
-      ])
-      error_message = "no workspace pool serves the built-in jupyterlab template: one non-accelerator workspace_nodepools entry must keep the default \"workspaces\" role."
-    }
-    precondition {
-      # The default flows into every built-in template; variable validations
+      # The default flows into every card without idle_minutes; variable validations
       # cannot reference other variables, so the window check sits here.
       condition     = var.workspaces_idle_shutdown_timeout_default >= var.workspaces_idle_shutdown_timeout_min && var.workspaces_idle_shutdown_timeout_default <= var.workspaces_idle_shutdown_timeout_max
       error_message = "workspaces_idle_shutdown_timeout_default (${var.workspaces_idle_shutdown_timeout_default}) must lie within the idle-shutdown window [${var.workspaces_idle_shutdown_timeout_min}, ${var.workspaces_idle_shutdown_timeout_max}]."
@@ -754,7 +806,7 @@ resource "helm_release" "workspace_defaults" {
       # A default outside the template's own override window would reject
       # every workspace from that card at creation time.
       condition = alltrue([
-        for t in local.workspace_templates_effective :
+        for t in var.workspace_templates :
         tonumber(lookup(t, "idle_minutes", var.workspaces_idle_shutdown_timeout_default)) >= var.workspaces_idle_shutdown_timeout_min &&
         tonumber(lookup(t, "idle_minutes", var.workspaces_idle_shutdown_timeout_default)) <= var.workspaces_idle_shutdown_timeout_max
       ])
@@ -762,7 +814,11 @@ resource "helm_release" "workspace_defaults" {
     }
   }
 
-  depends_on = [kubernetes_namespace_v1.shared, kubernetes_namespace_v1.workspaces, helm_release.workspace_router, helm_release.jupyter_k8s]
+  # The claims mount through the mount targets, under the file system policy.
+  depends_on = [
+    kubernetes_namespace_v1.shared, kubernetes_namespace_v1.workspaces, helm_release.workspace_router, helm_release.jupyter_k8s,
+    module.workspace_efs,
+  ]
 }
 
 # ── Orphan-CR detect + repair (GitHub issue #270) ────────────────────────────
@@ -783,7 +839,7 @@ locals {
   # The access strategies the router release owns, by the key the repair resources use.
   repaired_access_strategies = merge(
     { oauth = local.access_strategy_name },
-    var.enable_default_vscode_app ? { websocket = local.remote_access_strategy_name } : {},
+    local.workspace_vscode_enabled ? { websocket = local.remote_access_strategy_name } : {},
   )
 }
 

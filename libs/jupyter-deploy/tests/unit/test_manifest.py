@@ -423,6 +423,22 @@ class TestJupyterDeployManifestV1Images(unittest.TestCase):
         self.assertIsNone(manifest.get_image("jupyterlab").enabled_by)
         self.assertEqual(manifest.get_image("vscode").enabled_by, "enable_default_vscode_app")
 
+    def test_image_describes_what_builds_it_when_no_variable_does(self) -> None:
+        manifest = self._make_manifest(
+            images={
+                "vscode": {
+                    "repository-output": "vscode_repo",
+                    "tag-output": "vscode_tag",
+                    "enabled-hint": 'Add a workspace_templates card with app = "vscode"',
+                },
+            }
+        )
+
+        self.assertIsNone(manifest.get_image("vscode").enabled_by)
+        self.assertEqual(
+            manifest.get_image("vscode").enabled_hint, 'Add a workspace_templates card with app = "vscode"'
+        )
+
     def test_get_image_returns_definition(self) -> None:
         manifest = self._make_manifest(
             images={

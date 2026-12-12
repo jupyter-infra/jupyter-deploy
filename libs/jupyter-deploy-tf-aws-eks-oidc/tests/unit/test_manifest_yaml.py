@@ -493,8 +493,8 @@ class TestManifest(unittest.TestCase):
         self.assertIn("query", source_keys, "host.list sequence must wire 'query' as a source-key")
 
     def test_daemonset_components_declared(self) -> None:
-        # #298: DaemonSet components (aws-node, kube-proxy, fluent-bit) surface add-on /
-        # log-shipping health in `jd health`.
+        # #298: DaemonSet components (aws-node, kube-proxy, efs-csi-node, fluent-bit) surface
+        # add-on / log-shipping health in `jd health`.
         if self.MANIFEST is None:
             self.fail("MANIFEST is None")
 
@@ -502,6 +502,9 @@ class TestManifest(unittest.TestCase):
         daemonset_names = {name for name, comp in components.items() if comp["type"] == "DaemonSet"}
         self.assertIn("aws-node", daemonset_names)
         self.assertIn("kube-proxy", daemonset_names)
+        # The EFS CSI driver is installed with or without EFS volumes, so both its parts are.
+        self.assertIn("efs-csi-node", daemonset_names)
+        self.assertEqual(components["efs-csi-controller"]["type"], "Deployment")
 
     def test_no_gpu_components_declared(self) -> None:
         # Manifest components have no conditional mechanism and jd health reads a

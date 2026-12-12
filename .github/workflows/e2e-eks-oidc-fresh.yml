@@ -310,9 +310,10 @@ jobs:
       timeout-minutes: 120
 
   # GPU tests in their own job so a flake elsewhere never forces re-running the
-  # GPU hour and vice versa. The module enables the GPU pool itself (two
+  # GPU hour and vice versa. test_workspace_gpu enables the GPU pool itself (two
   # jd config + jd up cycles) and runs the torch/CUDA notebook on both the
-  # kubectl- and UI-created workspaces, about an hour typical.
+  # kubectl- and UI-created workspaces; test_workspace_remote_gpu then turns the
+  # GPU pool and VS Code on together (two more cycles) for a VS Code GPU workspace.
   test-gpu:
     name: "Mutating tests: GPU"
     needs: [build-image, test-mutating]

@@ -249,6 +249,19 @@ class TestHealthHandlerCheckImages(unittest.TestCase):
         self.assertTrue(results[0].skipped)
         self.assertEqual(results[0].detail, "enable_default_vscode_app is set, run jd up")
 
+    def test_image_not_built_without_a_flag_says_what_builds_it(self) -> None:
+        handler, manifest, _, _, _ = _make_handler()
+        manifest.get_images.return_value = {"vscode": Mock()}
+        img = _image_handler_of(handler)
+        img.get_status.side_effect = ImageNotProvisionedError(
+            "vscode", None, enabled_hint='Add a workspace_templates card with app = "vscode"'
+        )
+
+        results = handler._check_images()
+
+        self.assertTrue(results[0].skipped)
+        self.assertEqual(results[0].detail, 'Add a workspace_templates card with app = "vscode"')
+
     def test_vulnerability_fetch_error_surfaces_in_sub_component(self) -> None:
         handler, manifest, _, _, _ = _make_handler()
         manifest.get_images.return_value = {"jupyterlab": Mock()}

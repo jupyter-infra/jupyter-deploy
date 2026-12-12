@@ -16,7 +16,11 @@ accessStrategy:
 #   accessStrategy                                           - optional strategy name
 #     replacing accessStrategy.name (e.g. the WebSocket strategy of VS Code workspaces)
 #   accessType/ownershipType                                 - sharing types the card
-#     pins on its workspaces (OwnerOnly for private cards, Public for shared ones)
+#     pins on its workspaces (OwnerOnly for private cards, Public for shared ones);
+#     a Public card runs its workspaces as the namespace gid, any other as their owner
+#   volumes                                                  - optional volumes the
+#     card mounts on every workspace (name/persistentVolumeClaimName/mountPath),
+#     locked: a workspace can neither drop nor change them
 #   storageClassName                                         - workspace default
 #   defaultResources/resourceBounds                          - per-resource-key
 #     requests/limits and min/max (extended keys like nvidia.com/gpu included)
@@ -77,6 +81,21 @@ workspaceTemplates:
         port: 8888
         responseBodyPath: last_activity
         format: RFC3339
+
+# -- The ValidatingAdmissionPolicy keeping every workspace on the card it was created from
+# (templates/admission-policy.yaml).
+admissionPolicy:
+  create: true
+  # -- Kubernetes group of the cluster admins, who may move a workspace to another card.
+  adminGroup: cluster-workspace-admin
+
+# -- Static EFS claims of the EFS volumes: one per {namespace x volume} the namespace's
+# cards mount, each bound to the volume's access point. None by default.
+sharedStorage:
+  # -- EFS file system id (fs-...).
+  fileSystemId: ""
+  # -- One entry per claim: namespace, claim (the name cards mount) and accessPointId.
+  claims: []
 
 # -- Namespace-scoped NetworkPolicy governing ingress to workspace pods. One
 # policy is created per workspace namespace, replacing the per-workspace policy

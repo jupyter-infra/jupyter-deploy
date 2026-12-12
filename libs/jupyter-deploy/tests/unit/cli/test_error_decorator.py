@@ -161,6 +161,16 @@ class TestImageErrors(unittest.TestCase):
         self.assertIn("vscode", output)
         self.assertNotIn("jd up", output)
 
+    def test_unbuilt_image_without_a_variable_says_what_builds_it(self) -> None:
+        output = _render(
+            ImageNotProvisionedError("vscode", None, enabled_hint='Add a workspace_templates card with app = "vscode"'),
+            ["config"],
+        )
+
+        self.assertIn('Add a workspace_templates card with app = "vscode"', output)
+        self.assertIn("jd config", output)
+        self.assertIn("jd up", output)
+
 
 class TestInvalidVariableType(unittest.TestCase):
     """Test cases for a variables.yaml value whose type does not match the template's declaration."""

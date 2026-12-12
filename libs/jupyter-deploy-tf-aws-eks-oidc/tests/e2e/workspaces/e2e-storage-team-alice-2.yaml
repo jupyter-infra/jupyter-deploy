@@ -1,0 +1,13 @@
+apiVersion: workspace.jupyter.org/v1alpha1
+kind: Workspace
+metadata:
+  name: e2e-storage-team-alice-2
+  namespace: default
+spec:
+  displayName: "E2E Storage Team 2 (Alice)"
+  desiredStatus: Running
+  ownershipType: Public
+  accessType: Public
+  # A second shared workspace of the namespace: it mounts the same directory.
+  templateRef:
+    name: jupyterlab-shared

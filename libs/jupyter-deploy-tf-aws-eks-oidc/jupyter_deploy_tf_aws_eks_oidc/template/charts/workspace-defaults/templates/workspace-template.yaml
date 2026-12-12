@@ -47,14 +47,29 @@ spec:
     initialDelaySeconds: {{ .readinessProbe.initialDelaySeconds }}
     periodSeconds: {{ .readinessProbe.periodSeconds }}
     failureThreshold: {{ .readinessProbe.failureThreshold }}
+  # Private cards run as their owner, with the namespace gid as a supplemental group;
+  # shared (Public) cards run as the namespace. The operator allocates each user's uid
+  # and resolves these templates on every workspace create and update. The uid sits on
+  # the container, not the pod, so the VS Code ws-proxy sidecar keeps its own.
   defaultPodSecurityContext:
-    fsGroup: 1000
-  # The workspace container runs as jovyan (uid 1000), whatever user its image declares.
-  # runAsNonRoot needs the numeric runAsUser: the images name their user. Pod-level
-  # settings would also bind the VS Code ws-proxy sidecar.
+    runAsNonRoot: true
+    supplementalGroupsPolicy: Strict
+    fsGroupChangePolicy: OnRootMismatch
+    {{- if eq .accessType "Public" }}
+    fsGroup: {{ "{{ .Namespace.Gid }}" | quote }}
+    {{- else }}
+    fsGroup: {{ "{{ .User.Gid }}" | quote }}
+    supplementalGroups:
+      - {{ "{{ .Namespace.Gid }}" | quote }}
+    {{- end }}
   defaultContainerSecurityContext:
-    runAsUser: 1000
-    runAsGroup: 1000
+    {{- if eq .accessType "Public" }}
+    runAsUser: {{ "{{ .Namespace.Gid }}" | quote }}
+    runAsGroup: {{ "{{ .Namespace.Gid }}" | quote }}
+    {{- else }}
+    runAsUser: {{ "{{ .User.Uid }}" | quote }}
+    runAsGroup: {{ "{{ .User.Gid }}" | quote }}
+    {{- end }}
     runAsNonRoot: true
     allowPrivilegeEscalation: false
     capabilities:
@@ -63,6 +78,16 @@ spec:
     allow: false
   containerSecurityContextOverrides:
     allow: false
+  # Workspaces mount the card's volumes and nothing else, and run no init container of
+  # their own: either could reach a claim outside the card's directories.
+  allowSecondaryStorages: false
+  allowCustomInitContainers: false
+  {{- with .volumes }}
+  defaultVolumes:
+    {{- toYaml . | nindent 4 }}
+  volumeOverrides:
+    allow: false
+  {{- end }}
   {{- with .baseEnv }}
   baseEnv:
     {{- toYaml . | nindent 4 }}

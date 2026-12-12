@@ -171,7 +171,7 @@ class HealthHandler(BaseProjectHandler):
                         name=name,
                         status_category=StatusCategory.HEALTHY,
                         status_text="not built",
-                        detail=not_built_reason(exc.enabled_by, exc.enabled) or str(exc),
+                        detail=not_built_reason(exc.enabled_by, exc.enabled, exc.enabled_hint) or str(exc),
                         skipped=True,
                     )
                 )

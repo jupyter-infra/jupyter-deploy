@@ -1,0 +1,133 @@
+# The render with two EFS volumes: the cards of values_workspace_defaults_shared.yaml
+# with the volumes workspace_storage.tf gives them for volumes = "efs-home,efs-team" on
+# the private card and "efs-team" on the shared one (home: sharing = "user", mount point
+# "private"; team: sharing = "namespace", mount point "shared"), and the claims of two
+# namespaces. Keep in sync with workspace_storage.tf.
+workspaceTemplates:
+- name: jupyterlab
+  namespace: default
+  isDefault: 'true'
+  displayName: JupyterLab
+  description: JupyterLab workspace with persistent EBS storage
+  imageUri: docker.io/test/jupyterlab:latest
+  appType: jupyterlab
+  accessStrategy: oauth-access-strategy
+  accessType: OwnerOnly
+  ownershipType: OwnerOnly
+  storageClassName: ebs-sc
+  defaultResources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: '2'
+      memory: 4Gi
+  resourceBounds:
+    cpu:
+      min: 100m
+      max: '8'
+    memory:
+      min: 256Mi
+      max: 32Gi
+  nodeSelector:
+    jupyter-deploy/role: workspaces
+  tolerations:
+  - key: jupyter-deploy/role
+    operator: Equal
+    value: workspaces
+    effect: NoSchedule
+  readinessProbe:
+    port: 8888
+    initialDelaySeconds: 2
+    periodSeconds: 3
+    failureThreshold: 30
+  idleShutdown:
+    enabled: true
+    timeoutMinutes: 60
+    minTimeoutMinutes: 15
+    maxTimeoutMinutes: 480
+    detection:
+      path: /api/status
+      port: 8888
+      responseBodyPath: last_activity
+      format: RFC3339
+  volumes:
+  - name: efs-home
+    persistentVolumeClaimName: efs-home
+    mountPath: /mnt/shared-storage/private
+  - &id001
+    name: efs-team
+    persistentVolumeClaimName: efs-team
+    mountPath: /home/jovyan/shared
+- name: jupyterlab-shared
+  namespace: default
+  isDefault: 'false'
+  displayName: JupyterLab (shared)
+  description: Shared JupyterLab workspace that every member of the namespace can open, with persistent EBS storage
+  imageUri: docker.io/test/jupyterlab:latest
+  appType: jupyterlab
+  accessStrategy: oauth-access-strategy
+  accessType: Public
+  ownershipType: Public
+  storageClassName: ebs-sc
+  defaultResources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: '2'
+      memory: 4Gi
+  resourceBounds:
+    cpu:
+      min: 100m
+      max: '8'
+    memory:
+      min: 256Mi
+      max: 32Gi
+  nodeSelector:
+    jupyter-deploy/role: workspaces
+  tolerations:
+  - key: jupyter-deploy/role
+    operator: Equal
+    value: workspaces
+    effect: NoSchedule
+  readinessProbe:
+    port: 8888
+    initialDelaySeconds: 2
+    periodSeconds: 3
+    failureThreshold: 30
+  idleShutdown:
+    enabled: true
+    timeoutMinutes: 60
+    minTimeoutMinutes: 15
+    maxTimeoutMinutes: 480
+    detection:
+      path: /api/status
+      port: 8888
+      responseBodyPath: last_activity
+      format: RFC3339
+  volumes:
+  - *id001
+networkPolicy:
+  routerPodLabels:
+    app: traefik
+    component: router
+sharedStorage:
+  fileSystemId: fs-0123456789abcdef0
+  claims:
+  - namespace: default
+    claim: efs-home
+    sharing: user
+    accessPointId: fsap-0000000000000000u
+  - namespace: default
+    claim: efs-team
+    sharing: namespace
+    accessPointId: fsap-0000000000000000d
+  - namespace: team-a
+    claim: efs-home
+    sharing: user
+    accessPointId: fsap-0000000000000000u
+  - namespace: team-a
+    claim: efs-team
+    sharing: namespace
+    accessPointId: fsap-0000000000000000a
