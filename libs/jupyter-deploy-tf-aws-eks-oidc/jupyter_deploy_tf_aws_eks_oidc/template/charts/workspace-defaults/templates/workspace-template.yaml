@@ -92,6 +92,10 @@ spec:
   baseEnv:
     {{- toYaml . | nindent 4 }}
   {{- end }}
+  {{- with .envRequirements }}
+  envRequirements:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   defaultNodeSelector:
     {{- .nodeSelector | toYaml | nindent 4 }}
   defaultTolerations:
