@@ -60,11 +60,12 @@ def test_version_consistency() -> None:
     # The jupyterlab app, and the default image names that carry the version, follow the
     # template, so each release builds into new ECR repositories.
     template_path = project_path / "jupyter_deploy_tf_aws_eks_oidc" / "template"
-    with open(template_path / "applications" / "jupyterlab" / "pyproject.toml", "rb") as f:
-        app_version = tomllib.load(f)["project"]["version"]
-    assert pyproject_version == app_version, (
-        f"Version mismatch: pyproject.toml ({pyproject_version}) != jupyterlab app ({app_version})"
-    )
+    for manifest in ("pyproject.toml", "pyproject-private.toml"):
+        with open(template_path / "applications" / "jupyterlab" / manifest, "rb") as f:
+            app_version = tomllib.load(f)["project"]["version"]
+        assert pyproject_version == app_version, (
+            f"Version mismatch: pyproject.toml ({pyproject_version}) != jupyterlab app {manifest} ({app_version})"
+        )
     for app in ("jupyterlab", "vscode", "ws-proxy"):
         for defaults_file in [
             template_path / "engine" / "presets" / "defaults-all.tfvars",

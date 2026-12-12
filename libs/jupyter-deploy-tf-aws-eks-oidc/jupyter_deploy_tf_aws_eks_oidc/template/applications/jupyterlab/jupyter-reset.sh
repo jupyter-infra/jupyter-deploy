@@ -1,6 +1,9 @@
 #!/bin/bash
 set -e
 
+# shellcheck source=jupyter-rtc.sh
+source /usr/local/bin/jupyter-rtc.sh
+
 echo "Resetting Jupyter environment (uv)..."
 
 if [ -d "/home/jovyan/.venv" ]; then
@@ -19,8 +22,8 @@ if [ -d "/home/jovyan/.jupyter" ]; then
     rm -rf /home/jovyan/.jupyter
 fi
 
-cp /opt/uv/jupyter/pyproject.toml /home/jovyan/
-cp /opt/uv/jupyter/uv.lock /home/jovyan/
+cp "$JUPYTER_SEED_DIR/pyproject.toml" /home/jovyan/
+cp "$JUPYTER_SEED_DIR/uv.lock" /home/jovyan/
 
 echo "Recreating uv environment..."
 uv sync --locked
@@ -28,4 +31,5 @@ uv sync --locked
 uv run jupyter lab \
     --no-browser \
     --ip=0.0.0.0 \
-    --IdentityProvider.token=
+    --IdentityProvider.token= \
+    "${JUPYTER_RTC_ARGS[@]}"
