@@ -385,6 +385,14 @@ locals {
     } if contains(keys(local.workspace_template_configs), name)
   }
 
+  # JupyterLab cards pin real-time collaboration (jupyter-server-documents) on shared cards and
+  # off on private ones (applications/jupyterlab/jupyter-start.sh); other apps have none.
+  workspace_card_rtc_env = {
+    for name, b in local.workspace_template_bindings : name => b.app != "jupyterlab" ? [] : [
+      { name = "JUPYTER_RTC_ENABLED", value = tostring(lookup(b.config, "access", "private") == "shared") }
+    ]
+  }
+
   # A config starts from its app's base card and overrides the identity, the
   # placement and the idle timeout. A config with a cpu pin also renders a fixed
   # shape (min == max on every axis: a GPU workspace owns its node, so cpu/memory
@@ -417,11 +425,14 @@ locals {
         accessType    = local.workspace_access_types[lookup(b.config, "access", "private")].accessType
         ownershipType = local.workspace_access_types[lookup(b.config, "access", "private")].ownershipType
         # The card's storage (workspace_storage.tf).
-        volumes      = local.workspace_card_volumes[name]
-        baseEnv      = local.workspace_base_cards[b.app].baseEnv
-        displayName  = lookup(b.config, "display_name", name)
-        description  = lookup(b.config, "description", "${local.workspace_apps[b.app].displayName} workspace on the ${b.pools[0]} pool")
-        nodeSelector = { "jupyter-deploy/role" = b.role }
+        volumes = local.workspace_card_volumes[name]
+        baseEnv = concat(local.workspace_base_cards[b.app].baseEnv, local.workspace_card_rtc_env[name])
+        # Locks the RTC entry: the operator refuses a workspace setting another value, and its
+        # defaulting refills the entry when a workspace drops it.
+        envRequirements = [for e in local.workspace_card_rtc_env[name] : { name = e.name, required = true, regex = "^${e.value}$" }]
+        displayName     = lookup(b.config, "display_name", name)
+        description     = lookup(b.config, "description", "${local.workspace_apps[b.app].displayName} workspace on the ${b.pools[0]} pool")
+        nodeSelector    = { "jupyter-deploy/role" = b.role }
         tolerations = [
           { key = "jupyter-deploy/role", operator = "Equal", value = b.role, effect = "NoSchedule" }
         ]
