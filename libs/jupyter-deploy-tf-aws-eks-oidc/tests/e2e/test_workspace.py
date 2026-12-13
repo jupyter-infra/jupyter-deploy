@@ -9,11 +9,13 @@ Auth model:
 - "Admin"  = current IAM identity (from jd cluster login) with cluster-admin privileges
 """
 
+import json
 import os
 import subprocess
 from pathlib import Path
 
 import pytest
+from pytest_jupyter_deploy.cli import JDCliError
 from pytest_jupyter_deploy.deployment import EndToEndDeployment
 from pytest_jupyter_deploy.kubernetes.kubectl import run_kubectl
 from pytest_jupyter_deploy.kubernetes.nodes import assert_pods_on_node_pool
@@ -28,6 +30,8 @@ from pytest_jupyter_deploy.workspaces.kubectl import (
     kubectl_patch_workspace,
     kubectl_poll_workspace_status,
 )
+
+from .constants import RTC_ENV_NAME, RTC_PACKAGE
 
 pytestmark = pytest.mark.usefixtures("kubernetes_cluster_login")
 
@@ -108,6 +112,43 @@ def test_no_template_workspace_pvc_binds_to_default_storage_class(e2e_deployment
         run_kubectl("delete", "pvc", pvc_name, "-n", NAMESPACE, "--wait=false", "--ignore-not-found")
 
 
+def _assert_card_rtc(
+    e2e_deployment: EndToEndDeployment, name: str, enabled: bool, user: str, groups: list[str]
+) -> None:
+    """The workspace's env installs real-time collaboration on the shared card only, and its owner cannot flip it.
+
+    Admission refuses the other value (cluster admins bypass the operator's update checks, so the owner patches).
+    """
+    e2e_deployment.cli.wait_for_workspace_pod_exec_ready(name, scope=NAMESPACE, timeout_s=60)
+    # bash -c keeps the whole script in the container (jd server exec runs its argument unquoted).
+    show = ["jupyter-deploy", "server", "exec", "--name", name, "--scope", NAMESPACE, "--"]
+    show.append(f"bash -c 'cd ~ && uv pip show {RTC_PACKAGE}'")
+    try:
+        e2e_deployment.cli.run_command(show)
+        installed = True
+    except JDCliError:
+        installed = False
+    assert installed == enabled, f"{RTC_PACKAGE} installed={installed} in {name}, expected {enabled}"
+
+    patch = json.dumps({"spec": {"env": [{"name": RTC_ENV_NAME, "value": str(not enabled).lower()}]}})
+    result = run_kubectl(
+        "patch",
+        "workspace",
+        name,
+        "-n",
+        NAMESPACE,
+        "--type",
+        "merge",
+        "-p",
+        patch,
+        "--dry-run=server",
+        as_user=user,
+        as_groups=groups,
+    )
+    assert result.returncode != 0, f"patch {patch} was admitted: {result.stdout}"
+    assert "admission webhook" in result.stderr and RTC_ENV_NAME in result.stderr, result.stderr
+
+
 # ── Self-contained workspace tests (User A owns) ─────────────────────────────
 
 
@@ -116,7 +157,7 @@ def test_user_creates_public_workspace_and_access(
     e2e_deployment: EndToEndDeployment,
     dex_oauth_app: DexGitHubOAuth2ProxyApplication,
 ) -> None:
-    """User creates a public workspace and accesses JupyterLab via browser."""
+    """User creates a public workspace, accesses JupyterLab via browser, and gets real-time collaboration."""
     e2e_deployment.ensure_deployed()
     name = "e2e-ws-public-access"
     user_a = _get_user_a()
@@ -144,6 +185,7 @@ def test_user_creates_public_workspace_and_access(
         # Wait for ingress to propagate, then verify JupyterLab loads
         access_url = kubectl_get_workspace_access_url(name, namespace=NAMESPACE)
         dex_oauth_app.verify_workspace_accessible(access_url)
+        _assert_card_rtc(e2e_deployment, name, True, user_a, groups)
     finally:
         kubectl_delete_workspace(name, namespace=NAMESPACE)
 
@@ -153,7 +195,7 @@ def test_user_creates_private_workspace_and_access(
     e2e_deployment: EndToEndDeployment,
     dex_oauth_app: DexGitHubOAuth2ProxyApplication,
 ) -> None:
-    """User creates a private (OwnerOnly) workspace and accesses JupyterLab via browser."""
+    """User creates a private (OwnerOnly) workspace and accesses JupyterLab, without real-time collaboration."""
     e2e_deployment.ensure_deployed()
     name = "e2e-ws-private-access"
     user_a = _get_user_a()
@@ -179,6 +221,7 @@ def test_user_creates_private_workspace_and_access(
 
         access_url = kubectl_get_workspace_access_url(name, namespace=NAMESPACE)
         dex_oauth_app.verify_workspace_accessible(access_url)
+        _assert_card_rtc(e2e_deployment, name, False, user_a, groups)
     finally:
         kubectl_delete_workspace(name, namespace=NAMESPACE)
 
