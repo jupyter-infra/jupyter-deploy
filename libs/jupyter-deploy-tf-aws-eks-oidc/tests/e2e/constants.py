@@ -167,3 +167,6 @@ STORAGE_WORKSPACE_UI_PRIVATE = "e2e-storage-ui-private"
 # The label the operator reads a namespace's gid from, and the one it stamps a workspace's uid in.
 POSIX_GID_LABEL = "workspace.jupyter.org/posix-gid"
 POSIX_UID_LABEL = "workspace.jupyter.org/posix-uid"
+# The env entry each JupyterLab card pins (engine/workspaces.tf), and the package it gates.
+RTC_ENV_NAME = "JUPYTER_RTC_ENABLED"
+RTC_PACKAGE = "jupyter-server-documents"

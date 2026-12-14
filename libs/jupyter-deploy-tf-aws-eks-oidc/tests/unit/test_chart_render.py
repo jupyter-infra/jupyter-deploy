@@ -240,6 +240,25 @@ class TestWorkspaceDefaultsDefaultRender(GoldenComparisonTestCase):
         )
         self.assertEqual(_workspace_template_docs(rendered)[0], self.templates[0])
 
+    def test_entry_without_env_requirements_renders_none(self) -> None:
+        self.assertNotIn("envRequirements", self.templates[0]["spec"])
+
+    def test_entry_env_requirements_render_on_the_template(self) -> None:
+        rendered = _helm_template(
+            "charts/workspace-defaults",
+            "workspace-defaults",
+            "values_workspace_defaults_default.yaml",
+            set_values=[
+                "workspaceTemplates[0].envRequirements[0].name=JUPYTER_RTC_ENABLED",
+                "workspaceTemplates[0].envRequirements[0].required=true",
+                "workspaceTemplates[0].envRequirements[0].regex=^false$",
+            ],
+        )
+        self.assertEqual(
+            _workspace_template_docs(rendered)[0]["spec"]["envRequirements"],
+            [{"name": "JUPYTER_RTC_ENABLED", "required": True, "regex": "^false$"}],
+        )
+
 
 @_SKIP_WITHOUT_HELM
 class TestWorkspaceDefaultsFixtureEntries(unittest.TestCase):

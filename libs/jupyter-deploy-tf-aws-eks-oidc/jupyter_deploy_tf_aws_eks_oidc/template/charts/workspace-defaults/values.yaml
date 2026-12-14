@@ -34,6 +34,9 @@ accessStrategy:
 #     activity; an entry without idleShutdown renders no idle policy
 #   baseEnv                                                  - optional env vars
 #     (name/value list) added to every workspace from the template
+#   envRequirements                                          - optional rules
+#     (name/required/regex) the operator checks every workspace's env against, on create
+#     and update: with a baseEnv entry of the same name, they lock its value
 workspaceTemplates:
   - name: jupyterlab
     namespace: default

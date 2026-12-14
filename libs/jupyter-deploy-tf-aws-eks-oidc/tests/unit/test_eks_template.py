@@ -2,6 +2,7 @@
 
 import filecmp
 import re
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -60,6 +61,23 @@ def test_vscode_image_shares_the_coding_agent_files_of_the_jupyterlab_image() ->
         assert filecmp.cmp(applications / "jupyterlab" / name, applications / "vscode" / name, shallow=False), (
             f"applications/vscode/{name} differs from applications/jupyterlab/{name}"
         )
+
+
+# Real-time collaboration: the packages a shared card's seed environment adds to a private card's.
+RTC_PACKAGES: list[str] = ["jupyter-server-documents"]
+
+
+def test_private_seed_is_the_shared_seed_without_collaboration() -> None:
+    app = TEMPLATE_PATH / "applications" / "jupyterlab"
+    shared = tomllib.loads((app / "pyproject.toml").read_text())["project"]
+    private = tomllib.loads((app / "pyproject-private.toml").read_text())["project"]
+
+    def without_rtc(deps: list[str]) -> list[str]:
+        return [d for d in deps if re.split(r"[<>=!~\[ ;]", d, maxsplit=1)[0] not in RTC_PACKAGES]
+
+    assert private["dependencies"] == without_rtc(shared["dependencies"])
+    assert private["dependencies"] != shared["dependencies"], "the shared seed must install collaboration"
+    assert private["requires-python"] == shared["requires-python"]
 
 
 def test_vscode_ssh_server_listens_on_the_port_the_template_probes() -> None:

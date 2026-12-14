@@ -30,9 +30,16 @@ RUN useradd -m -s /bin/bash jovyan
 RUN mkdir -p /etc/jupyter
 COPY jupyter_server_config.py /etc/jupyter/
 
-RUN mkdir -p /opt/uv/jupyter
+# Two seed environments: shared cards run real-time collaboration (jupyter-server-documents),
+# private cards do not install it. jupyter-start.sh picks one from JUPYTER_RTC_ENABLED, which
+# the card pins. The private seed only needs its lock: the home volume syncs its own venv.
+RUN mkdir -p /opt/uv/jupyter /opt/uv/jupyter-private
 COPY pyproject.toml /opt/uv/jupyter/pyproject.toml
 RUN uv sync --directory /opt/uv/jupyter
+COPY pyproject-private.toml /opt/uv/jupyter-private/pyproject.toml
+RUN uv lock --directory /opt/uv/jupyter-private
+# Turns off real-time collaboration in the frontend of a home seeded with it (see jupyter-start.sh).
+COPY rtc-off /opt/jupyter/rtc-off
 
 # Installed outside /home/jovyan, which the data volume mounts over. Both CLIs
 # reach Bedrock with the workspace's EKS Pod Identity credentials; the region and
@@ -51,9 +58,12 @@ RUN python3 /tmp/pick-codex-model.py "$CODEX_PROFILE_PREFIX" "$CODEX_MODEL_PATTE
 
 COPY jupyter-start.sh /usr/local/bin/
 COPY jupyter-reset.sh /usr/local/bin/
+COPY jupyter-rtc.sh /usr/local/bin/
 COPY workspace-entrypoint.sh /usr/local/bin/
 
 RUN chmod -R a+r /opt/uv
+RUN chmod -R a+rX /opt/jupyter
+RUN chmod a+r /usr/local/bin/jupyter-rtc.sh
 RUN chmod -R a+r /etc/jupyter /etc/claude-code /etc/codex
 RUN chmod +x /usr/local/bin/jupyter-start.sh
 RUN chmod +x /usr/local/bin/jupyter-reset.sh

@@ -63,6 +63,8 @@ The JupyterLab image ships the Claude Code and Codex CLIs, at the versions pinne
 `workspace_app_claude_code_version` and `workspace_app_codex_version`. Both call Amazon
 Bedrock with the workspace's own credentials; see [Bedrock access](#bedrock-access).
 
+Real-time collaboration (**jupyter-server-documents**) runs on shared cards only; private cards do not install it.
+
 With `enable_default_vscode_app = true`, the template also builds the VS Code image from
 `applications/vscode/`: the same base and coding agents, with the SSH server from the
 [workspace-websocket-proxy](https://github.com/jupyter-infra/workspace-websocket-proxy) project as
