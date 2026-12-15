@@ -431,10 +431,11 @@ variable "workspace_templates" {
                      and they run as the owner;
                      "shared" - every member of the namespace opens and manages them,
                      and they run as the namespace (not offered with app = "vscode")
-      volumes      - comma-separated workspace_volumes_efs volumes the card mounts,
-                     as "efs-<name>" (at ~/<default_mount_point>) or
-                     "efs-<name>:<mount_point>" (at ~/<mount_point>); a shared card
-                     cannot mount a volume with sharing = "user"
+      volumes      - comma-separated volumes the card mounts, as "<type>-<name>"
+                     (at ~/<default_mount_point>) or "<type>-<name>:<mount_point>"
+                     (at ~/<mount_point>), where <type> is efs, s3files or fsx
+                     and <name> a volume of workspace_volumes_<type>; a shared
+                     card cannot mount a volume with sharing = "user"
       gpus         - nvidia.com/gpu count the template pins (e.g. "1");
                      requires cpu and memory, and only accelerator pools may
                      offer the card
@@ -488,15 +489,15 @@ variable "workspace_templates" {
   }
 
   validation {
-    # Each reference: efs-<volume name>, optionally :<mount point>. Whether the
+    # Each reference: <type>-<volume name>, optionally :<mount point>. Whether the
     # volume exists and whether the card may mount it is checked at plan time.
     condition = alltrue(flatten([
       for t in var.workspace_templates : [
         for raw in split(",", lookup(t, "volumes", "")) :
-        can(regex("^efs-[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?(:\\.?[a-zA-Z0-9_-]+)?$", trimspace(raw))) if trimspace(raw) != ""
+        can(regex("^(efs|s3files|fsx)-[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?(:\\.?[a-zA-Z0-9_-]+)?$", trimspace(raw))) if trimspace(raw) != ""
       ]
     ]))
-    error_message = "Each workspace_templates volumes reference must read efs-<volume name> or efs-<volume name>:<mount point>, the mount point a directory name under the home directory (letters, digits, _ and -, optionally after a leading dot)."
+    error_message = "Each workspace_templates volumes reference must read <type>-<volume name> or <type>-<volume name>:<mount point>, where <type> is efs, s3files or fsx and the mount point is a directory name under the home directory (letters, digits, _ and -, optionally after a leading dot)."
   }
 
   validation {
@@ -1439,14 +1440,197 @@ variable "workspace_volumes_efs" {
   }
 }
 
+variable "workspace_volumes_s3files" {
+  description = <<-EOT
+    Amazon S3 Files volumes workspaces mount, whose files outlive the workspaces. Keys: name, sharing, default_mount_point.
+
+    The template creates one S3 bucket (versioned, encrypted) and one S3 Files file
+    system on it in the cluster VPC when the list holds a volume, and none when it is
+    empty; the files are also objects of the bucket, synced within about a minute.
+    A workspace_templates card mounts a volume by listing "s3files-<name>" in its
+    volumes key; a namespace gets a volume only through the cards it offers. Files
+    carry the uid of their author. Workspaces never act as root on the file system.
+    S3 Files has no hard links. Removing the last volume deletes the file system and
+    the bucket with every file in it, as does `jd down`.
+    Required keys per entry (all strings):
+      name                - volume name, unique; lowercase letters, digits and -,
+                            max 32 chars
+    Optional keys per entry (all strings):
+      sharing             - "namespace" (default) or "user", as for
+                            workspace_volumes_efs; a shared card cannot mount a
+                            "user" volume
+      default_mount_point - as for workspace_volumes_efs
+    At most one volume per sharing mode, and a volume keeps its mode: declare a new
+    name to change it.
+    Example:
+      workspace_volumes_s3files = [
+        { name = "team" },
+        { name = "home", sharing = "user", default_mount_point = "private" },
+      ]
+  EOT
+  type        = list(map(string))
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_s3files : length(setsubtract(keys(v), ["name", "sharing", "default_mount_point"])) == 0
+    ])
+    error_message = "Each workspace_volumes_s3files entry may only set the keys name, sharing and default_mount_point."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_s3files : can(regex("^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$", lookup(v, "name", "")))
+    ])
+    error_message = "Each workspace_volumes_s3files entry must set name: lowercase letters, digits and -, starting and ending with a letter or digit, max 32 chars."
+  }
+
+  validation {
+    condition     = length(distinct([for v in var.workspace_volumes_s3files : lookup(v, "name", "")])) == length(var.workspace_volumes_s3files)
+    error_message = "workspace_volumes_s3files names must be unique."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_s3files : contains(["namespace", "user"], lookup(v, "sharing", "namespace"))
+    ])
+    error_message = "Each workspace_volumes_s3files sharing, when set, must be \"namespace\" or \"user\"."
+  }
+
+  validation {
+    condition = alltrue([
+      for mode in ["namespace", "user"] :
+      length([for v in var.workspace_volumes_s3files : v if lookup(v, "sharing", "namespace") == mode]) <= 1
+    ])
+    error_message = "workspace_volumes_s3files holds at most one volume per sharing mode: one \"namespace\" and one \"user\" volume."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_s3files :
+      can(regex("^\\.?[a-zA-Z0-9_-]+$", lookup(v, "default_mount_point", lookup(v, "name", ""))))
+    ])
+    error_message = "Each workspace_volumes_s3files default_mount_point must be a directory name under the home directory: letters, digits, _ and -, optionally after a leading dot."
+  }
+}
+
+variable "workspace_volumes_fsx" {
+  description = <<-EOT
+    FSx for Lustre volumes workspaces mount, whose files outlive them. Keys: name, sharing, default_mount_point.
+
+    The template creates one FSx for Lustre file system (PERSISTENT_2, in the first
+    private subnet's availability zone; workspaces in other zones mount it across
+    zones) when the list holds a volume, and none when it is empty.
+    A workspace_templates card mounts a volume by listing "fsx-<name>" in its
+    volumes key; a namespace gets a volume only through the cards it offers. Files
+    carry the uid of their author. Workspaces never act as root on the file system.
+    Sized by workspace_storage_fsx_size_gib and workspace_storage_fsx_throughput_mibps_per_tib.
+    Lustre trusts the uid a client asserts: the cluster's admission controls, which
+    pin each workspace's identity, are what keep a workspace from acting as another
+    user. Removing the last volume deletes the file system, as does `jd down`; FSx
+    keeps a final backup, until you delete it.
+    Required keys per entry (all strings):
+      name                - volume name, unique; lowercase letters, digits and -,
+                            max 32 chars
+    Optional keys per entry (all strings):
+      sharing             - "namespace" (default) or "user", as for
+                            workspace_volumes_efs; a shared card cannot mount a
+                            "user" volume
+      default_mount_point - as for workspace_volumes_efs
+    At most one volume per sharing mode, and a volume keeps its mode: declare a new
+    name to change it.
+    Example:
+      workspace_volumes_fsx = [
+        { name = "team" },
+        { name = "home", sharing = "user", default_mount_point = "private" },
+      ]
+  EOT
+  type        = list(map(string))
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_fsx : length(setsubtract(keys(v), ["name", "sharing", "default_mount_point"])) == 0
+    ])
+    error_message = "Each workspace_volumes_fsx entry may only set the keys name, sharing and default_mount_point."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_fsx : can(regex("^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$", lookup(v, "name", "")))
+    ])
+    error_message = "Each workspace_volumes_fsx entry must set name: lowercase letters, digits and -, starting and ending with a letter or digit, max 32 chars."
+  }
+
+  validation {
+    condition     = length(distinct([for v in var.workspace_volumes_fsx : lookup(v, "name", "")])) == length(var.workspace_volumes_fsx)
+    error_message = "workspace_volumes_fsx names must be unique."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_fsx : contains(["namespace", "user"], lookup(v, "sharing", "namespace"))
+    ])
+    error_message = "Each workspace_volumes_fsx sharing, when set, must be \"namespace\" or \"user\"."
+  }
+
+  validation {
+    condition = alltrue([
+      for mode in ["namespace", "user"] :
+      length([for v in var.workspace_volumes_fsx : v if lookup(v, "sharing", "namespace") == mode]) <= 1
+    ])
+    error_message = "workspace_volumes_fsx holds at most one volume per sharing mode: one \"namespace\" and one \"user\" volume."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_fsx :
+      can(regex("^\\.?[a-zA-Z0-9_-]+$", lookup(v, "default_mount_point", lookup(v, "name", ""))))
+    ])
+    error_message = "Each workspace_volumes_fsx default_mount_point must be a directory name under the home directory: letters, digits, _ and -, optionally after a leading dot."
+  }
+}
+
+variable "workspace_storage_fsx_size_gib" {
+  description = <<-EOT
+    Storage capacity of the FSx for Lustre file system, in GiB.
+
+    1200, or a multiple of 2400. Only read while workspace_volumes_fsx holds a volume;
+    it can grow in place but never shrink.
+
+    Recommended: 1200
+  EOT
+  type        = number
+
+  validation {
+    condition     = var.workspace_storage_fsx_size_gib == 1200 || (var.workspace_storage_fsx_size_gib >= 2400 && var.workspace_storage_fsx_size_gib % 2400 == 0)
+    error_message = "workspace_storage_fsx_size_gib must be 1200 or a multiple of 2400."
+  }
+}
+
+variable "workspace_storage_fsx_throughput_mibps_per_tib" {
+  description = <<-EOT
+    Throughput of the FSx for Lustre file system, in MiB/s per TiB of storage.
+
+    One of 125, 250, 500 and 1000. Only read while workspace_volumes_fsx holds a volume.
+
+    Recommended: 125
+  EOT
+  type        = number
+
+  validation {
+    condition     = contains([125, 250, 500, 1000], var.workspace_storage_fsx_throughput_mibps_per_tib)
+    error_message = "workspace_storage_fsx_throughput_mibps_per_tib must be one of 125, 250, 500 and 1000."
+  }
+}
+
 variable "workspace_shared_storage_termination_protection" {
   description = <<-EOT
     Whether to refuse a plan that deletes a shared storage file system and its files.
 
-    "enabled" refuses a change that deletes one: removing the last
-    workspace_volumes_efs volume. "disabled" lets it through. `jd down` deletes
-    the file systems either way. AWS Backup keeps a deleted file system's daily
-    backups for 35 days.
+    "enabled" refuses a change that deletes one: removing the last volume of
+    workspace_volumes_efs, workspace_volumes_s3files or workspace_volumes_fsx.
+    "disabled" lets it through. `jd down` deletes them either way. AWS Backup
+    keeps a deleted EFS file system's daily backups for 35 days, and FSx a final
+    backup until you delete it; the S3 Files bucket is gone.
 
     Recommended: enabled
   EOT

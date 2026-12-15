@@ -182,13 +182,27 @@ class TestWorkspaceTemplatesValidation(unittest.TestCase):
         result = self._plan('[{name = "jupyterlab", volumes = "efs-team, efs-home:.claude,efs-data:data_1"}]')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_volume_references_of_every_type_are_accepted(self) -> None:
+        result = self._plan('[{name = "jupyterlab", volumes = "efs-team,s3files-results,fsx-scratch:data"}]')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_malformed_volume_references_are_refused(self) -> None:
-        for volumes in ("team", "s3-team", "efs-Team", "efs-team:", "efs-team:../etc", "efs-team:a/b", "efs-team:.."):
+        for volumes in (
+            "team",
+            "s3-team",
+            "s3int-team",
+            "efs-Team",
+            "efs-team:",
+            "efs-team:../etc",
+            "efs-team:a/b",
+            "efs-team:..",
+        ):
             with self.subTest(volumes=volumes):
                 result = self._plan(f'[{{name = "jupyterlab", volumes = "{volumes}"}}]')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(
-                    "Each workspace_templates volumes reference must read efs-<volume name>", _diagnostic_text(result)
+                    "Each workspace_templates volumes reference must read <type>-<volume name>",
+                    _diagnostic_text(result),
                 )
 
     def test_both_access_values_are_accepted(self) -> None:
@@ -285,6 +299,109 @@ class TestWorkspaceVolumesEfsValidation(unittest.TestCase):
         result = self._plan('[{name = "team"}, {name = "team", sharing = "user"}]')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("workspace_volumes_efs names must be unique.", _diagnostic_text(result))
+
+
+class _FileSystemVolumesValidation(unittest.TestCase):
+    """The rules every POSIX file system list shares, evaluated by terraform."""
+
+    # Collected through its subclasses only.
+    __test__ = False
+
+    variable: ClassVar[str]
+    root: ClassVar[tempfile.TemporaryDirectory[str]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.root = tempfile.TemporaryDirectory()
+        (Path(cls.root.name) / "variables.tf").write_text(_variable_block(cls.variable))
+        init = _terraform(cls.root.name, "init", "-backend=false", "-input=false")
+        assert init.returncode == 0, init.stderr
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.root.cleanup()
+
+    def _plan(self, volumes: str) -> subprocess.CompletedProcess[str]:
+        return _terraform(self.root.name, "plan", "-refresh=false", "-input=false", f"-var={self.variable}={volumes}")
+
+    def test_one_volume_per_sharing_mode_is_accepted(self) -> None:
+        result = self._plan('[{name = "team"}, {name = "home", sharing = "user"}]')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_two_volumes_of_one_sharing_mode_are_refused(self) -> None:
+        result = self._plan('[{name = "a"}, {name = "b"}]')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"{self.variable} holds at most one volume per sharing mode", _diagnostic_text(result))
+
+    def test_bucket_keys_are_refused(self) -> None:
+        result = self._plan('[{name = "team", bucket_name = "acme"}]')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"Each {self.variable} entry may only set the keys", _diagnostic_text(result))
+
+
+@_SKIP_WITHOUT_TERRAFORM
+class TestWorkspaceVolumesS3filesValidation(_FileSystemVolumesValidation):
+    """The workspace_volumes_s3files validation rules."""
+
+    __test__ = True
+    variable = "workspace_volumes_s3files"
+
+
+@_SKIP_WITHOUT_TERRAFORM
+class TestWorkspaceVolumesFsxValidation(_FileSystemVolumesValidation):
+    """The workspace_volumes_fsx validation rules."""
+
+    __test__ = True
+    variable = "workspace_volumes_fsx"
+
+
+@_SKIP_WITHOUT_TERRAFORM
+class TestWorkspaceStorageFsxSettingsValidation(unittest.TestCase):
+    """The FSx size and throughput validation rules."""
+
+    root: ClassVar[tempfile.TemporaryDirectory[str]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.root = tempfile.TemporaryDirectory()
+        (Path(cls.root.name) / "variables.tf").write_text(
+            _variable_block("workspace_storage_fsx_size_gib")
+            + "\n"
+            + _variable_block("workspace_storage_fsx_throughput_mibps_per_tib")
+        )
+        init = _terraform(cls.root.name, "init", "-backend=false", "-input=false")
+        assert init.returncode == 0, init.stderr
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.root.cleanup()
+
+    def _plan(self, size: int, throughput: int) -> subprocess.CompletedProcess[str]:
+        return _terraform(
+            self.root.name,
+            "plan",
+            "-refresh=false",
+            "-input=false",
+            f"-var=workspace_storage_fsx_size_gib={size}",
+            f"-var=workspace_storage_fsx_throughput_mibps_per_tib={throughput}",
+        )
+
+    def test_valid_sizes_are_accepted(self) -> None:
+        for size in (1200, 2400, 4800):
+            with self.subTest(size=size):
+                self.assertEqual(self._plan(size, 125).returncode, 0)
+
+    def test_invalid_sizes_are_refused(self) -> None:
+        for size in (0, 1000, 3600):
+            with self.subTest(size=size):
+                result = self._plan(size, 125)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("must be 1200 or a multiple of 2400", _diagnostic_text(result))
+
+    def test_invalid_throughput_is_refused(self) -> None:
+        result = self._plan(1200, 200)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must be one of 125, 250, 500 and 1000", _diagnostic_text(result))
 
 
 @_SKIP_WITHOUT_TERRAFORM

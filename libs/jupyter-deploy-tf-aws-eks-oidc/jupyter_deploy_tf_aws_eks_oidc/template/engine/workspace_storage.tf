@@ -1,18 +1,41 @@
-# Workspace storage shared by every file system type: the volumes each card mounts,
-# the claims the workspace-defaults chart binds per {namespace x volume}, and the guards
-# that keep a change from dropping a claim a live workspace mounts. The file systems
-# themselves live in workspace_storage_<type>.tf (EFS: workspace_storage_efs.tf).
+# Workspace storage shared by every volume type: the volumes each card mounts, the
+# claims the workspace-defaults chart binds per {namespace x volume}, and the guards
+# that keep a change from dropping a claim a live workspace mounts. The storage itself
+# lives in workspace_storage_<type>.tf: the POSIX file systems (efs, s3files, fsx), one
+# of each at most.
 locals {
   # A user volume mounts outside the home volume, at <root>/<mount point>: the image links
   # ~/<mount point> to the user's own directory in each directory under <root>.
   workspace_storage_user_mount_root = "/mnt/shared-storage"
 
-  # card => its volumes references, parsed: efs-<volume>[:<mount point>].
+  # The POSIX identity of the deployment itself, never a user's: the floor of the range the
+  # operator leaves to deployers, which it never allocates. It owns what no member may own:
+  # the FSx namespace directories (workspace_storage_fsx.tf). A namespace whose gid equals it fails the plan (workspaces.tf),
+  # as a shared card runs as its namespace gid.
+  workspace_jd_uid = 1343225856
+
+  # Reference prefix => the variable declaring its volumes.
+  workspace_storage_kinds = {
+    efs     = "workspace_volumes_efs"
+    s3files = "workspace_volumes_s3files"
+    fsx     = "workspace_volumes_fsx"
+  }
+
+  # claim ("<kind>-<name>") => the volume: kind, sharing mode ("namespace" or "user"),
+  # default mount point.
+  workspace_storage_volumes = merge(
+    local.workspace_efs_claims,
+    local.workspace_s3files_claims,
+    local.workspace_fsx_claims,
+  )
+
+  # card => its volumes references, parsed: <kind>-<volume>[:<mount point>].
   workspace_card_volume_refs = {
     for t in var.workspace_templates : t["name"] => [
       for raw in split(",", lookup(t, "volumes", "")) : {
         ref         = trimspace(raw)
-        volume      = trimprefix(split(":", trimspace(raw))[0], "efs-")
+        claim       = split(":", trimspace(raw))[0]
+        kind        = split("-", trimspace(raw))[0]
         mount_point = length(split(":", trimspace(raw))) > 1 ? split(":", trimspace(raw))[1] : ""
       } if trimspace(raw) != ""
     ]
@@ -22,9 +45,9 @@ locals {
   # references are left to workspace_card_volume_errors.
   workspace_card_volume_mounts = {
     for card, refs in local.workspace_card_volume_refs : card => [
-      for r in refs : merge(local.workspace_efs_volumes[r.volume], {
-        mount_point = r.mount_point != "" ? r.mount_point : local.workspace_efs_volumes[r.volume].mount_point
-      }) if contains(keys(local.workspace_efs_volumes), r.volume)
+      for r in refs : merge(local.workspace_storage_volumes[r.claim], {
+        mount_point = r.mount_point != "" ? r.mount_point : local.workspace_storage_volumes[r.claim].mount_point
+      }) if contains(keys(local.workspace_storage_volumes), r.claim)
     ]
   }
 
@@ -32,8 +55,8 @@ locals {
   workspace_card_volume_errors = concat(
     flatten([
       for card, refs in local.workspace_card_volume_refs : [
-        for r in refs : "${card} mounts ${r.ref}, which no workspace_volumes_efs entry declares"
-        if !contains(keys(local.workspace_efs_volumes), r.volume)
+        for r in refs : "${card} mounts ${r.ref}, which no ${lookup(local.workspace_storage_kinds, r.kind, "workspace_volumes_*")} entry declares"
+        if !contains(keys(local.workspace_storage_volumes), r.claim)
       ]
     ]),
     flatten([
@@ -44,7 +67,7 @@ locals {
     ]),
     [
       for card, refs in local.workspace_card_volume_refs : "${card} mounts a volume twice"
-      if length(distinct([for r in refs : r.volume])) < length(refs)
+      if length(distinct([for r in refs : r.claim])) < length(refs)
     ],
     [
       for card, mounts in local.workspace_card_volume_mounts : "${card} mounts two volumes at the same mount point"
@@ -112,15 +135,29 @@ locals {
   # A claim's PersistentVolume pins its access point (spec.csi.volumeHandle is immutable),
   # and the sharing mode picks the access point: a volume keeps its mode for its lifetime.
   workspace_storage_sharing_changed = distinct([
-    for key, sharing in local.workspace_storage_live_claims : "${split("/", key)[1]} (${sharing} to ${local.workspace_efs_claims[split("/", key)[1]].sharing})"
-    if sharing != "" && contains(keys(local.workspace_efs_claims), split("/", key)[1]) && try(local.workspace_efs_claims[split("/", key)[1]].sharing, sharing) != sharing
+    for key, sharing in local.workspace_storage_live_claims : "${split("/", key)[1]} (${sharing} to ${local.workspace_storage_volumes[split("/", key)[1]].sharing})"
+    if sharing != "" && contains(keys(local.workspace_storage_volumes), split("/", key)[1]) && try(local.workspace_storage_volumes[split("/", key)[1]].sharing, sharing) != sharing
   ])
+
+  # The rest of a PersistentVolume's source is immutable too (spec.csi): a claim keeps its
+  # file system, access point or directory for its lifetime. A change would fail
+  # mid-apply on the chart; refuse it at plan instead. When the apply itself creates or
+  # replaces the file system or access point, the new handle is not known at plan, so
+  # Terraform runs this check during the apply instead.
+  workspace_storage_live_handles = {
+    for pv in data.kubernetes_resources.storage_volumes.objects :
+    "${try(pv.spec.claimRef.namespace, "")}/${try(pv.spec.claimRef.name, "")}" => try(pv.spec.csi.volumeHandle, "")
+  }
+  workspace_storage_source_changed = [
+    for c in local.workspace_storage_values.claims : "${c.namespace}/${c.claim}"
+    if lookup(local.workspace_storage_live_handles, "${c.namespace}/${c.claim}", c.csi.volumeHandle) != c.csi.volumeHandle
+  ]
 }
 
 # ── Stale volumes warning ─────────────────────────────────────────────────────
 # The operator fills a workspace's spec.volumes from its card only while it is empty, and
 # a card that pins its volumes refuses every start whose volumes differ. A workspace whose
-# card changed its EFS volumes (added, removed or moved one) keeps the old ones and no
+# card changed its volumes (added, removed or moved one) keeps the old ones and no
 # longer starts until they are refilled.
 # TODO: drop once the operator re-derives locked volumes from the card (jupyter-infra/jupyter-k8s#524).
 locals {
@@ -130,7 +167,7 @@ locals {
     if contains(keys(local.workspace_card_volumes), try(w.spec.templateRef.name, "")) && length(coalesce(try(w.spec.volumes, null), [])) > 0 && (
       sort([
         for v in coalesce(try(w.spec.volumes, null), []) : "${try(v.persistentVolumeClaimName, "")}@${try(v.mountPath, "")}"
-        if contains(keys(local.workspace_efs_claims), try(v.persistentVolumeClaimName, "")) || contains(keys(local.workspace_storage_live_claims), "${w.metadata.namespace}/${try(v.persistentVolumeClaimName, "")}")
+        if contains(keys(local.workspace_storage_volumes), try(v.persistentVolumeClaimName, "")) || contains(keys(local.workspace_storage_live_claims), "${w.metadata.namespace}/${try(v.persistentVolumeClaimName, "")}")
         # Terraform evaluates both sides of &&: the lookup must not fail on its own.
       ]) != sort([for v in try(local.workspace_card_volumes[w.spec.templateRef.name], []) : "${v.persistentVolumeClaimName}@${v.mountPath}"])
     )
@@ -141,7 +178,7 @@ check "workspace_volumes_current" {
   assert {
     condition = length(local.workspace_storage_stale) == 0
     error_message = format(
-      "%d workspaces mount other EFS volumes than their card now pins, so the operator refuses to start them again, e.g. %s%s. As a cluster admin, let the card refill them (a running workspace restarts): kubectl patch workspace <name> -n <namespace> --type json -p '[{\"op\":\"remove\",\"path\":\"/spec/volumes\"}]'. List the volumes with: kubectl get workspaces -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,CARD:.spec.templateRef.name,CLAIMS:.spec.volumes[*].persistentVolumeClaimName.",
+      "%d workspaces mount other volumes than their card now pins, so the operator refuses to start them again, e.g. %s%s. As a cluster admin, let the card refill them (a running workspace restarts): kubectl patch workspace <name> -n <namespace> --type json -p '[{\"op\":\"remove\",\"path\":\"/spec/volumes\"}]'. List the volumes with: kubectl get workspaces -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,CARD:.spec.templateRef.name,CLAIMS:.spec.volumes[*].persistentVolumeClaimName.",
       length(local.workspace_storage_stale),
       join(", ", slice(local.workspace_storage_stale, 0, min(length(local.workspace_storage_stale), local.workspace_sharing_examples))),
       length(local.workspace_storage_stale) > local.workspace_sharing_examples ? " (and ${length(local.workspace_storage_stale) - local.workspace_sharing_examples} more)" : "",
@@ -149,18 +186,33 @@ check "workspace_volumes_current" {
   }
 }
 
-# The chart values of the claims: the file system and the access point of each claim.
+# The claims list passed to the workspace-defaults chart (sharedStorage.claims), which
+# renders one PersistentVolume and its claim per entry: one entry per claim the cards
+# of each namespace mount.
 locals {
+  # Per type, "<namespace>/<claim>" => the claim's csi source and mount options.
+  workspace_storage_pv_sources = {
+    efs     = local.workspace_efs_pv_sources
+    s3files = local.workspace_s3files_pv_sources
+    fsx     = local.workspace_fsx_pv_sources
+  }
   workspace_storage_values = {
-    fileSystemId = try(module.workspace_efs[0].id, "")
     claims = flatten([
       for ns, claims in local.workspace_ns_claims : [
-        for c in claims : {
-          namespace     = ns
-          claim         = c
-          sharing       = local.workspace_efs_claims[c].sharing
-          accessPointId = local.workspace_efs_claims[c].sharing == "user" ? one(aws_efs_access_point.users[*].id) : aws_efs_access_point.namespaces[ns].id
-        }
+        for c in claims : merge(
+          {
+            # Name the PersistentVolume (<claim>.<namespace>) and fill its claimRef,
+            # which reserves it for this claim alone.
+            namespace = ns
+            claim     = c
+            # Only a PersistentVolume label, read back by the guard that refuses a
+            # change of sharing mode (workspace_storage_sharing_changed).
+            sharing = local.workspace_storage_volumes[c].sharing
+          },
+          # csi (driver, the handle naming the file system and its access point or
+          # directory, attributes) and mountOptions: how the node mounts the volume.
+          local.workspace_storage_pv_sources[local.workspace_storage_volumes[c].kind]["${ns}/${c}"],
+        )
       ]
     ])
   }

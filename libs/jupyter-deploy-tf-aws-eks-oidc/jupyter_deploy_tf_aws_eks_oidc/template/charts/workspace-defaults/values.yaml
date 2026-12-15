@@ -95,9 +95,9 @@ admissionPolicy:
 # -- Static EFS claims of the EFS volumes: one per {namespace x volume} the namespace's
 # cards mount, each bound to the volume's access point. None by default.
 sharedStorage:
-  # -- EFS file system id (fs-...).
-  fileSystemId: ""
-  # -- One entry per claim: namespace, claim (the name cards mount) and accessPointId.
+  # -- One entry per claim: namespace, claim (the name cards mount), sharing (namespace
+  # or user), csi (the PersistentVolume source: driver, volumeHandle and
+  # volumeAttributes) and mountOptions.
   claims: []
 
 # -- Namespace-scoped NetworkPolicy governing ingress to workspace pods. One
