@@ -130,22 +130,24 @@ SIDECAR_CONTAINER = "ws-proxy"
 SIDECAR_PORT = 8080
 WORKSPACE_APP_PORT = 8888
 
-# Ordered mutating shared-storage cases (test_workspace_shared_storage) run as one
-# workspace_volumes_efs empty->two volumes->empty window after the remote-access modules.
-ORDER_SHARED_STORAGE = 50
-# The two volumes of the window: the user's own (sharing = "user", linked at ~/private) and
+# Ordered mutating cases of the POSIX shared storage (shared_posix_storage.py): one
+# workspace_volumes_<type> empty->two volumes->empty window per file system type, after the
+# remote-access modules, then a window mounting the three types together.
+ORDER_SHARED_EFS = 50
+ORDER_SHARED_FSX = 60
+ORDER_SHARED_S3FILES = 70
+ORDER_SHARED_POSIX_COMBINED = 80
+# The two volumes of a window: the user's own (sharing = "user", linked at ~/private) and
 # the namespace's (~/shared). The private cards mount both, the shared card the namespace's.
 STORAGE_VOLUMES = [
     {"name": "home", "sharing": "user", "default_mount_point": "private"},
     {"name": "team", "default_mount_point": "shared"},
 ]
+STORAGE_USERS_VOLUME = "home"
+STORAGE_NAMESPACE_VOLUME = "team"
 # Refuses the plan that removes the last volume, so the window lifts it for its last apply.
 STORAGE_TERMINATION_PROTECTION = "workspace_shared_storage_termination_protection"
-STORAGE_PRIVATE_CARD_VOLUMES = "efs-home,efs-team"
-STORAGE_SHARED_CARD_VOLUMES = "efs-team"
-# The claims (efs-<volume>, engine/workspace_storage_efs.tf) and where the cards mount them.
-SHARED_STORAGE_USERS_CLAIM = "efs-home"
-SHARED_STORAGE_NAMESPACE_CLAIM = "efs-team"
+# Where the cards mount the volumes.
 SHARED_STORAGE_USERS_MOUNT = "/mnt/shared-storage/private"
 SHARED_STORAGE_PRIVATE_LINK = "/home/jovyan/private"
 SHARED_STORAGE_NAMESPACE_MOUNT = "/home/jovyan/shared"
@@ -164,6 +166,8 @@ STORAGE_WORKSPACE_A_NS_B = "e2e-storage-alice-ns-b"
 STORAGE_WORKSPACE_SHARED_A_NS_B = "e2e-storage-team-alice-ns-b"
 # The browser user's private workspace, for the cases that write through JupyterLab.
 STORAGE_WORKSPACE_UI_PRIVATE = "e2e-storage-ui-private"
+# The uid the deployment reserves for itself (engine/workspace_storage.tf).
+JD_UID = "1343225856"
 # The label the operator reads a namespace's gid from, and the one it stamps a workspace's uid in.
 POSIX_GID_LABEL = "workspace.jupyter.org/posix-gid"
 POSIX_UID_LABEL = "workspace.jupyter.org/posix-uid"
