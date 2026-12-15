@@ -144,6 +144,11 @@ locals {
   # mid-apply on the chart; refuse it at plan instead. When the apply itself creates or
   # replaces the file system or access point, the new handle is not known at plan, so
   # Terraform runs this check during the apply instead.
+  #
+  # Claims whose sharing mode changed are skipped here. Switching a volume between "user"
+  # and "namespace" always moves its source too (another access point or directory), so
+  # this check would refuse it as well, with a vaguer message. The sharing check above
+  # already refuses that change and says why, so it alone reports it.
   workspace_storage_live_handles = {
     for pv in data.kubernetes_resources.storage_volumes.objects :
     "${try(pv.spec.claimRef.namespace, "")}/${try(pv.spec.claimRef.name, "")}" => try(pv.spec.csi.volumeHandle, "")
@@ -151,6 +156,7 @@ locals {
   workspace_storage_source_changed = [
     for c in local.workspace_storage_values.claims : "${c.namespace}/${c.claim}"
     if lookup(local.workspace_storage_live_handles, "${c.namespace}/${c.claim}", c.csi.volumeHandle) != c.csi.volumeHandle
+    && contains(["", c.sharing], lookup(local.workspace_storage_live_claims, "${c.namespace}/${c.claim}", ""))
   ]
 }
 
