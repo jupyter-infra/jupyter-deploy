@@ -1,0 +1,15 @@
+mode: teams
+jdUid: 1343225856
+fileSystem:
+  id: fs-0fedcba9876543210
+  dnsName: fs-0fedcba9876543210.fsx.us-west-2.amazonaws.com
+  mountName: abcdefgh
+nodeSelector:
+  jupyter-deploy/node-group: platform
+namespaces:
+  - name: default
+    gid: 1500000000
+    path: namespaces.team/1500000000
+  - name: team-a
+    gid: 1600000000
+    path: namespaces.team/1600000000

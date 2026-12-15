@@ -470,7 +470,14 @@ class TestWorkspaceDefaultsSharedStorageRender(unittest.TestCase):
     def test_each_namespace_gets_a_claim_per_volume(self) -> None:
         self.assertEqual(
             set(self._of_kind("PersistentVolumeClaim")),
-            {"default/efs-home", "default/efs-team", "team-a/efs-home", "team-a/efs-team"},
+            {
+                "default/efs-home",
+                "default/efs-team",
+                "team-a/efs-home",
+                "team-a/efs-team",
+                "team-a/s3files-results",
+                "team-a/fsx-scratch",
+            },
         )
 
     def test_each_volume_is_reserved_for_its_claim(self) -> None:
@@ -486,14 +493,40 @@ class TestWorkspaceDefaultsSharedStorageRender(unittest.TestCase):
         # A dash would let "efs-home" in "team-ml" and "efs-home-team" in "ml" collide.
         self.assertEqual(
             {pv["metadata"]["name"] for pv in self._of_kind("PersistentVolume").values()},
-            {"efs-home.default", "efs-team.default", "efs-home.team-a", "efs-team.team-a"},
+            {
+                "efs-home.default",
+                "efs-team.default",
+                "efs-home.team-a",
+                "efs-team.team-a",
+                "s3files-results.team-a",
+                "fsx-scratch.team-a",
+            },
         )
 
-    def test_volumes_keep_the_files_and_mount_with_iam(self) -> None:
+    def test_volumes_keep_the_files(self) -> None:
         for name, pv in self._of_kind("PersistentVolume").items():
             with self.subTest(pv=name):
                 self.assertEqual(pv["spec"]["persistentVolumeReclaimPolicy"], "Retain")
-                self.assertIn("iam", pv["spec"]["mountOptions"])
+
+    def test_efs_volumes_mount_with_iam(self) -> None:
+        for name, pv in self._of_kind("PersistentVolume").items():
+            if name.startswith("/efs-"):
+                with self.subTest(pv=name):
+                    self.assertEqual(pv["spec"]["mountOptions"], ["iam"])
+
+    def test_s3files_volume_mounts_through_the_efs_driver_without_options(self) -> None:
+        pv = self._of_kind("PersistentVolume")["/s3files-results.team-a"]
+        self.assertEqual(
+            pv["spec"]["csi"],
+            {"driver": "efs.csi.aws.com", "volumeHandle": "s3files:fs-0abcdef0123456789::fsap-0000000000000000s"},
+        )
+        self.assertNotIn("mountOptions", pv["spec"])
+
+    def test_fsx_volume_mounts_the_namespace_directory(self) -> None:
+        pv = self._of_kind("PersistentVolume")["/fsx-scratch.team-a"]
+        self.assertEqual(pv["spec"]["csi"]["driver"], "fsx.csi.aws.com")
+        self.assertEqual(pv["spec"]["csi"]["volumeAttributes"]["mountname"], "abcdefgh/namespaces.scratch/1500000000")
+        self.assertEqual(pv["spec"]["mountOptions"], ["flock"])
 
     def test_volumes_carry_the_sharing_mode_the_guard_reads(self) -> None:
         labels = {
@@ -798,3 +831,106 @@ class TestWorkspaceDefaultsNetworkPolicyGuards(unittest.TestCase):
         self._render_refused_with(
             "networkPolicy.routerPodLabels=traefik", "networkPolicy.routerPodLabels must name the router pods"
         )
+
+
+def _fsx_scaffold(values_file: str, release: str, set_values: list[str] | None = None) -> dict[str, dict[str, Any]]:
+    rendered = _helm_template("charts/fsx-scaffold", release, values_file, "jupyter-deploy-shared", set_values)
+    return {doc["kind"]: doc for doc in yaml.safe_load_all(rendered) if doc}
+
+
+@_SKIP_WITHOUT_HELM
+class TestFsxScaffoldRootRender(unittest.TestCase):
+    """Mode root: one container, as root on the one exempted node, proving the exemption before any change."""
+
+    docs: ClassVar[dict[str, dict[str, Any]]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.docs = _fsx_scaffold("values_fsx_scaffold_root.yaml", "jd-fsx-scaffold-root")
+
+    def test_job_runs_only_on_the_exempted_node(self) -> None:
+        spec = self.docs["Job"]["spec"]["template"]["spec"]
+        self.assertEqual(spec["nodeName"], "ip-10-0-1-23.us-west-2.compute.internal")
+        self.assertNotIn("nodeSelector", spec)
+        self.assertEqual(self.docs["Job"]["spec"]["backoffLimit"], 0)
+        self.assertFalse(spec["automountServiceAccountToken"])
+
+    def test_root_keeps_only_the_capabilities_it_needs(self) -> None:
+        (container,) = self.docs["Job"]["spec"]["template"]["spec"]["containers"]
+        context = container["securityContext"]
+        self.assertEqual(context["runAsUser"], 0)
+        self.assertFalse(context["allowPrivilegeEscalation"])
+        self.assertEqual(context["capabilities"], {"drop": ["ALL"], "add": ["CHOWN", "FOWNER", "DAC_OVERRIDE"]})
+
+    def test_script_proves_the_exemption_before_creating_the_roots(self) -> None:
+        (container,) = self.docs["Job"]["spec"]["template"]["spec"]["containers"]
+        script = container["command"][-1]
+        self.assertLess(script.index("root is still squashed"), script.index("mkdir"))
+        for line in (
+            "chmod 1733 /fsx/users.home",
+            "chown 1343225856:0 /fsx/namespaces.team",
+            "chmod 0755 /fsx/namespaces.team",
+        ):
+            with self.subTest(line=line):
+                self.assertIn(line, script)
+
+    def test_claim_binds_the_file_system_root(self) -> None:
+        pv, pvc = self.docs["PersistentVolume"], self.docs["PersistentVolumeClaim"]
+        self.assertEqual(pv["spec"]["csi"]["volumeAttributes"]["mountname"], "abcdefgh")
+        self.assertEqual(pv["spec"]["csi"]["volumeHandle"], "fs-0fedcba9876543210::jd-fsx-scaffold-root")
+        self.assertEqual(pv["spec"]["claimRef"], {"namespace": "jupyter-deploy-shared", "name": "jd-fsx-scaffold-root"})
+        self.assertEqual(pvc["spec"]["volumeName"], "jd-fsx-scaffold-root")
+
+    def test_without_a_node_is_refused(self) -> None:
+        with self.assertRaises(AssertionError) as refused:
+            _fsx_scaffold("values_fsx_scaffold_root.yaml", "jd-fsx-scaffold-root", ["nodeName="])
+        self.assertIn("nodeName is required in mode root", str(refused.exception))
+
+
+@_SKIP_WITHOUT_HELM
+class TestFsxScaffoldTeamsRender(unittest.TestCase):
+    """Mode teams: one unprivileged container per namespace, as the jd uid with the namespace gid."""
+
+    docs: ClassVar[dict[str, dict[str, Any]]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.docs = _fsx_scaffold("values_fsx_scaffold_teams.yaml", "jd-fsx-scaffold-teams")
+
+    def test_job_runs_on_the_platform_nodes(self) -> None:
+        spec = self.docs["Job"]["spec"]["template"]["spec"]
+        self.assertEqual(spec["nodeSelector"], {"jupyter-deploy/node-group": "platform"})
+        self.assertNotIn("nodeName", spec)
+
+    def test_each_namespace_runs_as_the_jd_uid_and_its_gid(self) -> None:
+        containers = self.docs["Job"]["spec"]["template"]["spec"]["initContainers"]
+        self.assertEqual([c["name"] for c in containers], ["ns-1500000000", "ns-1600000000"])
+        for container, gid in zip(containers, (1500000000, 1600000000), strict=True):
+            with self.subTest(container=container["name"]):
+                context = container["securityContext"]
+                self.assertEqual((context["runAsUser"], context["runAsGroup"]), (1343225856, gid))
+                self.assertTrue(context["runAsNonRoot"])
+                self.assertEqual(context["capabilities"], {"drop": ["ALL"]})
+                self.assertIn(f'!= "1343225856:{gid}"', container["command"][-1])
+                self.assertIn(f"d=/fsx/namespaces.team/{gid}", container["command"][-1])
+
+    def test_no_container_runs_as_root(self) -> None:
+        spec = self.docs["Job"]["spec"]["template"]["spec"]
+        for container in [*spec["initContainers"], *spec["containers"]]:
+            with self.subTest(container=container["name"]):
+                self.assertNotEqual(container["securityContext"]["runAsUser"], 0)
+
+
+@_SKIP_WITHOUT_HELM
+class TestFsxScaffoldGuards(unittest.TestCase):
+    """The chart refuses an unknown mode and a root jd uid."""
+
+    def test_unknown_mode_is_refused(self) -> None:
+        with self.assertRaises(AssertionError) as refused:
+            _fsx_scaffold("values_fsx_scaffold_teams.yaml", "jd-fsx-scaffold-teams", ["mode=other"])
+        self.assertIn("mode must be root or teams", str(refused.exception))
+
+    def test_root_jd_uid_is_refused(self) -> None:
+        with self.assertRaises(AssertionError) as refused:
+            _fsx_scaffold("values_fsx_scaffold_teams.yaml", "jd-fsx-scaffold-teams", ["jdUid=0"])
+        self.assertIn("jdUid must not be 0", str(refused.exception))

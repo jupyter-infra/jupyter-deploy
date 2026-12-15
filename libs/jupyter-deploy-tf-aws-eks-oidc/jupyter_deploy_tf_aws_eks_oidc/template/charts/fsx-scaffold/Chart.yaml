@@ -1,0 +1,11 @@
+# Creates the FSx for Lustre volume roots and namespace directories, which FSx (with no
+# access points) has no other way to make. Not a lasting release: local-fsx-scaffold.sh.tftpl
+# installs it, waits for its one Job, and uninstalls it, once with mode "root" (the volume
+# roots, as root, on a node exempt from root squash for that run) and once with mode
+# "teams" (each namespace's directory, as the jd uid). The version follows the template's,
+# set by scripts/upgrade_eks_oidc_template_version.py.
+apiVersion: v2
+name: fsx-scaffold
+version: 0.4.4
+description: One-off Job creating the FSx for Lustre volume roots and namespace directories
+type: application

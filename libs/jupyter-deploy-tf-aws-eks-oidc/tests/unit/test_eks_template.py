@@ -25,6 +25,7 @@ MANDATORY_TEMPLATE_STRPATHS: list[str] = [
     "engine/local-destroy-workspaces.sh.tftpl",
     "charts/workspace-defaults/Chart.yaml",
     "charts/github-rbac/Chart.yaml",
+    "charts/fsx-scaffold/Chart.yaml",
     # Existence only — its version is deliberately decoupled from the template
     # version (see CHART_DIRS), so it does not belong there.
     "charts/karpenter-nodepools/Chart.yaml",
@@ -33,6 +34,7 @@ MANDATORY_TEMPLATE_STRPATHS: list[str] = [
 CHART_DIRS: list[str] = [
     "charts/workspace-defaults",
     "charts/github-rbac",
+    "charts/fsx-scaffold",
 ]
 
 
