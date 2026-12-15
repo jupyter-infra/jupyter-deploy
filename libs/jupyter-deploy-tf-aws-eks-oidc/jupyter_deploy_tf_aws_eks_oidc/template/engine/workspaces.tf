@@ -843,7 +843,7 @@ resource "helm_release" "workspace_defaults" {
   # FSx claims reach directories the scaffold Jobs create.
   depends_on = [
     kubernetes_namespace_v1.shared, kubernetes_namespace_v1.workspaces, helm_release.workspace_router, helm_release.jupyter_k8s,
-    module.workspace_efs, aws_s3files_mount_target.workspace, null_resource.workspace_fsx_scaffold_root,
+    module.workspace_efs, module.workspace_s3files, null_resource.workspace_fsx_scaffold_root,
     null_resource.workspace_fsx_scaffold_teams,
   ]
 }
