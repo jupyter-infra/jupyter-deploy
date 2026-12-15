@@ -36,6 +36,16 @@ from .constants import (
 from .overrides import offered_cards, pools_offering
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    # The shared storage window runs outside the main mutating CI job: it creates and deletes
+    # a file system of each type, which takes longer than that job's budget allows.
+    config.addinivalue_line(
+        "markers",
+        "shared_storage: mark test as exercising the shared file systems (EFS, FSx, S3 Files); "
+        "selected by the shared storage CI job",
+    )
+
+
 @pytest.fixture
 def gpu_pool_required(e2e_deployment: EndToEndDeployment, kubernetes_cluster_login: None) -> None:
     """Skip the test unless the deployment currently has the GPU pool.

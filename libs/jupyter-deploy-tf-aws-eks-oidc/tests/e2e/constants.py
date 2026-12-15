@@ -130,15 +130,11 @@ SIDECAR_CONTAINER = "ws-proxy"
 SIDECAR_PORT = 8080
 WORKSPACE_APP_PORT = 8888
 
-# Ordered mutating cases of the POSIX shared storage (shared_posix_storage.py): one
-# workspace_volumes_<type> empty->two volumes->empty window per file system type, after the
-# remote-access modules, then a window mounting the three types together.
-ORDER_SHARED_EFS = 50
-ORDER_SHARED_FSX = 60
-ORDER_SHARED_S3FILES = 70
-ORDER_SHARED_POSIX_COMBINED = 80
-# The two volumes of a window: the user's own (sharing = "user", linked at ~/private) and
-# the namespace's (~/shared). The private cards mount both, the shared card the namespace's.
+# Ordered mutating cases of the POSIX shared storage (test_workspace_shared_storage.py): one
+# window, after the remote-access modules, declaring volumes of every file system type at once.
+ORDER_SHARED_STORAGE = 50
+# The two volumes of each type: the user's own (sharing = "user", linked at ~/private) and
+# the namespace's (~/shared). The private cards mount both, the shared cards the namespace's.
 STORAGE_VOLUMES = [
     {"name": "home", "sharing": "user", "default_mount_point": "private"},
     {"name": "team", "default_mount_point": "shared"},
@@ -151,21 +147,26 @@ STORAGE_TERMINATION_PROTECTION = "workspace_shared_storage_termination_protectio
 SHARED_STORAGE_USERS_MOUNT = "/mnt/shared-storage/private"
 SHARED_STORAGE_PRIVATE_LINK = "/home/jovyan/private"
 SHARED_STORAGE_NAMESPACE_MOUNT = "/home/jovyan/shared"
-# Two users, each with a private workspace and a shared one.
+# Two users, each with a private workspace and a shared one, in each type's namespace a.
 STORAGE_USER_A = IMPERSONATED_USER
 STORAGE_USER_B = "github:e2e-storage-user-b"
 STORAGE_WORKSPACE_A = "e2e-storage-alice"
 STORAGE_WORKSPACE_B = "e2e-storage-bob"
 STORAGE_WORKSPACE_SHARED_A = "e2e-storage-team-alice"
 STORAGE_WORKSPACE_SHARED_B = "e2e-storage-team-bob"
-# A second namespace of the window, and Alice's other workspaces: a second shared one in default,
-# a private and a shared one in the second namespace.
-STORAGE_NAMESPACE_B = "e2e-storage-b"
+# Alice's other workspaces: a second shared one in namespace a, a private and a shared one in namespace b.
 STORAGE_WORKSPACE_SHARED_A_2 = "e2e-storage-team-alice-2"
 STORAGE_WORKSPACE_A_NS_B = "e2e-storage-alice-ns-b"
 STORAGE_WORKSPACE_SHARED_A_NS_B = "e2e-storage-team-alice-ns-b"
+# The namespace b every series shares, where their workspaces carry the type as a suffix: the
+# template drops at most 5 namespaces per change, which is how the window closes.
+STORAGE_NAMESPACE_B = "e2e-storage-b"
 # The browser user's private workspace, for the cases that write through JupyterLab.
 STORAGE_WORKSPACE_UI_PRIVATE = "e2e-storage-ui-private"
+# The card mounting the volumes of every type, and Alice's and Bob's workspaces on it.
+ALL_STORAGE_CARD = "e2e-all-storage"
+STORAGE_WORKSPACE_ALL_A = "e2e-storage-all-alice"
+STORAGE_WORKSPACE_ALL_B = "e2e-storage-all-bob"
 # The uid the deployment reserves for itself (engine/workspace_storage.tf).
 JD_UID = "1343225856"
 # The label the operator reads a namespace's gid from, and the one it stamps a workspace's uid in.
