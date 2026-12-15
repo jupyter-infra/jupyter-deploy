@@ -1593,8 +1593,9 @@ variable "workspace_storage_fsx_size_gib" {
   description = <<-EOT
     Storage capacity of the FSx for Lustre file system, in GiB.
 
-    1200, or a multiple of 2400. Only read while workspace_volumes_fsx holds a volume;
-    it can grow in place but never shrink.
+    1200, or a multiple of 2400. Only read while workspace_volumes_fsx holds a volume.
+    It grows in place but never shrinks: a lower value replaces the file system and
+    deletes its files, which workspace_shared_storage_termination_protection refuses.
 
     Recommended: 1200
   EOT
@@ -1627,7 +1628,8 @@ variable "workspace_shared_storage_termination_protection" {
     Whether to refuse a plan that deletes a shared storage file system and its files.
 
     "enabled" refuses a change that deletes one: removing the last volume of
-    workspace_volumes_efs, workspace_volumes_s3files or workspace_volumes_fsx.
+    workspace_volumes_efs, workspace_volumes_s3files or workspace_volumes_fsx, or
+    any change that requires destroying the file system.
     "disabled" lets it through. `jd down` deletes them either way. AWS Backup
     keeps a deleted EFS file system's daily backups for 35 days, and FSx a final
     backup until you delete it; the S3 Files bucket is gone.

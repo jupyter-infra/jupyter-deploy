@@ -47,6 +47,8 @@ locals {
   }
 
   workspace_fsx_root_squash = "65534:65534"
+  # The tag holding the file system's capacity, read by the shrink guard (below).
+  workspace_fsx_capacity_tag = "jupyter-deploy/storage-capacity-gib"
   # A busybox shell: mkdir, chown, chmod and stat are all the Jobs need.
   workspace_fsx_scaffold_image = "public.ecr.aws/docker/library/busybox:1.37"
 }
@@ -68,7 +70,7 @@ module "workspace_fsx" {
   # and removes any exemption a killed run left before doing anything else (its resource
   # reruns on the next apply).
   root_squash   = local.workspace_fsx_root_squash
-  combined_tags = local.combined_tags
+  combined_tags = merge(local.combined_tags, { (local.workspace_fsx_capacity_tag) = tostring(var.workspace_storage_fsx_size_gib) })
 }
 
 # ── Scaffolding ───────────────────────────────────────────────────────────────
@@ -170,8 +172,13 @@ locals {
 }
 
 # ── Termination protection ────────────────────────────────────────────────────
+# The live file system, found by its Name tag: refuses removing the last volume, and a
+# lower workspace_storage_fsx_size_gib, which the provider can only apply by replacing the
+# file system (FSx grows in place, never shrinks). The module tags the file system with its
+# capacity (local.workspace_fsx_capacity_tag), the one way to read it at plan: there is no
+# Lustre file system data source.
 data "aws_resourcegroupstaggingapi_resources" "workspace_fsx" {
-  count = !local.workspace_fsx_enabled && var.workspace_shared_storage_termination_protection == "enabled" ? 1 : 0
+  count = var.workspace_shared_storage_termination_protection == "enabled" ? 1 : 0
 
   resource_type_filters = ["fsx:file-system"]
   tag_filter {
@@ -181,8 +188,15 @@ data "aws_resourcegroupstaggingapi_resources" "workspace_fsx" {
 
   lifecycle {
     postcondition {
-      condition     = length(self.resource_tag_mapping_list) == 0
+      condition     = local.workspace_fsx_enabled || length(self.resource_tag_mapping_list) == 0
       error_message = "Removing the last workspace_volumes_fsx volume deletes the FSx file system ${try(self.resource_tag_mapping_list[0].resource_arn, "")} and every file on it, which workspace_shared_storage_termination_protection refuses. Keep a volume, or set workspace_shared_storage_termination_protection to \"disabled\" for this change; FSx keeps a final backup."
+    }
+    postcondition {
+      condition = !local.workspace_fsx_enabled || alltrue([
+        for r in self.resource_tag_mapping_list :
+        tonumber(lookup(r.tags, local.workspace_fsx_capacity_tag, "0")) <= var.workspace_storage_fsx_size_gib
+      ])
+      error_message = "FSx file systems grow but never shrink: lowering workspace_storage_fsx_size_gib to ${var.workspace_storage_fsx_size_gib} from ${try(self.resource_tag_mapping_list[0].tags[local.workspace_fsx_capacity_tag], "")} replaces the FSx file system ${try(self.resource_tag_mapping_list[0].resource_arn, "")}, deleting every file on it, which workspace_shared_storage_termination_protection refuses. Restore the size, or set workspace_shared_storage_termination_protection to \"disabled\" for this change; FSx keeps a final backup."
     }
   }
 }

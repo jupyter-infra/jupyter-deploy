@@ -233,9 +233,9 @@ The template provides two variable presets:
 | workspace_volumes_efs | `list(map(string))` | `[]` | EFS volumes cards mount through their `volumes` key, one directory per namespace (`sharing = "namespace"`) or per user (`sharing = "user"`); empty = no file system |
 | workspace_volumes_s3files | `list(map(string))` | `[]` | S3 Files volumes, as `workspace_volumes_efs`, on a bucket the template creates; empty = no file system |
 | workspace_volumes_fsx | `list(map(string))` | `[]` | FSx for Lustre volumes, as `workspace_volumes_efs`; empty = no file system |
-| workspace_storage_fsx_size_gib | `number` | `1200` | Storage capacity of the FSx file system (1200 or a multiple of 2400) |
+| workspace_storage_fsx_size_gib | `number` | `1200` | Storage capacity of the FSx file system (1200 or a multiple of 2400); grows in place, never shrinks |
 | workspace_storage_fsx_throughput_mibps_per_tib | `number` | `125` | Throughput of the FSx file system per TiB (125, 250, 500 or 1000) |
-| workspace_shared_storage_termination_protection | `string` | `enabled` | `enabled` refuses a change that deletes a shared storage file system and its files (removing the last volume of a file system type); `jd down` deletes them either way |
+| workspace_shared_storage_termination_protection | `string` | `enabled` | `enabled` refuses a change that deletes a shared storage file system and its files (removing the last volume of a file system type, or any change that requires destroying the file system); `jd down` deletes them either way |
 | enable_shared_workspaces | `bool` | `true` | Add the card with alias `jupyterlab-shared`, whose workspaces every member of the namespace opens and manages, to the `workspace_nodepools` entry with alias `cpu`, and `jupyterlab-gpu-shared` to the one with alias `gpu` |
 | enable_default_vscode_app | `bool` | `false` | Add the card with alias `vscode` to the `workspace_nodepools` entry with alias `cpu`, which builds the VS Code image; users open its workspaces in VS Code, Cursor or Kiro over SSH with the `kubectl workspace` plugin |
 | enable_default_gpu_pool | `bool` | `false` | Deploy the `workspace_nodepools` entry with alias `gpu` |
