@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 
 import boto3
 from mypy_boto3_secretsmanager import SecretsManagerClient
@@ -16,6 +17,8 @@ from mypy_boto3_ssm import SSMClient
 # minutes; a stuck `jd` should fail well before that with a diagnostic rather
 # than silently eating the whole job budget.
 JD_TIMEOUT_SECONDS = 600
+# FSx takes a final backup of a file system it deletes, available within minutes.
+FSX_FINAL_BACKUP_TIMEOUT_SECONDS = 900
 
 
 def run_jd(
@@ -130,3 +133,33 @@ def run_jd_config(config_args: list[str], project_dir: str, check: bool = True) 
     """
     result = run_jd(["config", *config_args], cwd=project_dir, check=check)
     return result.returncode == 0
+
+
+def delete_fsx_final_backups(region: str, deployment_id: str) -> None:
+    """Delete the final backups FSx keeps of a deployment's deleted file systems.
+
+    FSx keeps them until someone deletes them, which in CI nobody would. They are the
+    deployment's user-initiated backups (tagged with its DeploymentId), and can only be
+    deleted once available.
+    """
+    fsx = boto3.client("fsx", region_name=region)
+
+    def backups() -> list[dict]:
+        found: list[dict] = []
+        for page in fsx.get_paginator("describe_backups").paginate(
+            Filters=[{"Name": "backup-type", "Values": ["USER_INITIATED"]}]
+        ):
+            found += [
+                b for b in page["Backups"] if {"Key": "DeploymentId", "Value": deployment_id} in b.get("Tags", [])
+            ]
+        return found
+
+    deadline = time.monotonic() + FSX_FINAL_BACKUP_TIMEOUT_SECONDS
+    while any(b["Lifecycle"] != "AVAILABLE" for b in backups()):
+        if time.monotonic() > deadline:
+            print(f"Warning: FSx backups of deployment {deployment_id} still not available, left in place")
+            return
+        time.sleep(15)
+    for backup in backups():
+        print(f"Deleting FSx final backup {backup['BackupId']} of deployment {deployment_id}")
+        fsx.delete_backup(BackupId=backup["BackupId"])

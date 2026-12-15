@@ -1,0 +1,26 @@
+# Installed, waited on and uninstalled by local-fsx-scaffold.sh.tftpl (engine/workspace_storage_fsx.tf),
+# in the shared namespace, where only admins create pods.
+
+# -- "root" creates the volume roots as root, on the one node the script exempts from root
+# squash; "teams" creates each namespace's directory as the deployment's uid.
+mode: ""
+# -- The image the Job runs (a shell with mkdir, chown, chmod and stat).
+image: public.ecr.aws/docker/library/busybox:1.37
+# -- The POSIX uid of the deployment itself (engine/workspace_storage.tf).
+jdUid: 0
+fileSystem:
+  # -- The FSx file system ID.
+  id: ""
+  # -- Its DNS name and Lustre mount name: the Job mounts the file system root.
+  dnsName: ""
+  mountName: ""
+# -- Root mode: the node exempted from root squash, the only one the Job may run on.
+nodeName: ""
+# -- Teams mode: the nodes the Job may run on.
+nodeSelector: {}
+# -- Root mode: the users root (/users.<volume>, mode 1733) and the namespaces root
+# (/namespaces.<volume>, the jd uid's, 0755) to create; empty skips one.
+usersRoot: ""
+namespacesRoot: ""
+# -- Teams mode: one entry per namespace: name, gid and path (namespaces.<volume>/<gid>).
+namespaces: []

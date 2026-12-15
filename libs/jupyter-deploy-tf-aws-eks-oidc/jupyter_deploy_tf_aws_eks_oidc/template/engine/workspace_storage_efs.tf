@@ -30,6 +30,7 @@ locals {
   # volume name => its claim, sharing mode and default mount point.
   workspace_efs_volumes = {
     for v in var.workspace_volumes_efs : v["name"] => {
+      kind        = "efs"
       claim       = "efs-${v["name"]}"
       sharing     = lookup(v, "sharing", "namespace")
       mount_point = lookup(v, "default_mount_point", v["name"])
@@ -40,7 +41,7 @@ locals {
   # Namespaces whose cards mount the namespace volume, each with its own access point.
   workspace_efs_ns_shared = [
     for ns, claims in local.workspace_ns_claims : ns
-    if anytrue([for c in claims : local.workspace_efs_claims[c].sharing == "namespace"])
+    if anytrue([for c in claims : try(local.workspace_efs_claims[c].sharing, "") == "namespace"])
   ]
   workspace_efs_has_user_volume = anytrue([for v in values(local.workspace_efs_volumes) : v.sharing == "user"])
   # The volume of each mode (at most one each, a variable validation), or "".
@@ -101,8 +102,12 @@ resource "aws_efs_access_point" "namespaces" {
   root_directory {
     path = "/ns.${local.workspace_efs_ns_volume}.${each.key}"
     creation_info {
-      owner_uid   = 0
-      owner_gid   = tonumber(local.workspace_ns_gids[each.key])
+      owner_uid = 0
+      owner_gid = tonumber(local.workspace_ns_gids[each.key])
+      # Owned by root, which no workspace runs as, so no member owns the root and none can
+      # chmod, chown or remove it. Setgid (2): what members create inherits the namespace
+      # gid, so the rest of the namespace can reach it. rwx for owner and group (7, 7),
+      # nothing for others (0): only the namespace's members get in.
       permissions = "2770"
     }
   }
@@ -127,4 +132,24 @@ data "aws_resourcegroupstaggingapi_resources" "workspace_efs" {
       error_message = "Removing the last workspace_volumes_efs volume deletes the EFS file system ${try(self.resource_tag_mapping_list[0].resource_arn, "")} and every file on it, which workspace_shared_storage_termination_protection refuses. Keep a volume, or set workspace_shared_storage_termination_protection to \"disabled\" for this change; AWS Backup keeps the file system's daily backups for 35 days."
     }
   }
+}
+
+# ── PersistentVolume sources ──────────────────────────────────────────────────
+# "<namespace>/<claim>" => the source of the claim's PersistentVolume: the file system
+# and the access point.
+# The "iam" mount option makes the CSI node plugin authenticate the mount with its own
+# IAM role (iam.tf), the one role the file system policy lets workspaces mount with. Mounts
+# through an access point always use TLS, so "tls" need not be set.
+locals {
+  workspace_efs_pv_sources = merge([
+    for ns, claims in local.workspace_ns_claims : {
+      for c in claims : "${ns}/${c}" => {
+        csi = {
+          driver       = "efs.csi.aws.com"
+          volumeHandle = "${module.workspace_efs[0].id}::${local.workspace_efs_claims[c].sharing == "user" ? one(aws_efs_access_point.users[*].id) : aws_efs_access_point.namespaces[ns].id}"
+        }
+        mountOptions = ["iam"]
+      } if contains(keys(local.workspace_efs_claims), c)
+    }
+  ]...)
 }

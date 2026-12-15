@@ -145,8 +145,12 @@ workspace_templates = [
     memory       = "12Gi"
   },
 ]
-workspace_volumes_efs        = []
-enable_default_gpu_pool      = false
-enable_shared_workspaces     = true
-enable_default_vscode_app    = false
-nvidia_device_plugin_version = "0.20.1"
+workspace_volumes_efs                          = []
+workspace_volumes_s3files                      = []
+workspace_volumes_fsx                          = []
+workspace_storage_fsx_size_gib                 = 1200
+workspace_storage_fsx_throughput_mibps_per_tib = 125
+enable_default_gpu_pool                        = false
+enable_shared_workspaces                       = true
+enable_default_vscode_app                      = false
+nvidia_device_plugin_version                   = "0.20.1"

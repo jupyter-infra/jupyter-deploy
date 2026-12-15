@@ -764,7 +764,7 @@ resource "helm_release" "workspace_defaults" {
     precondition {
       condition = length(local.workspace_storage_claims_dropped_in_use) == 0
       error_message = format(
-        "this change removes EFS volumes, or the cards that bring them to a namespace, but %d workspaces still mount them, e.g. %s%s. A removed volume's files stay on the file system, and removing the last volume deletes the file system and every file on it. List them with: kubectl get workspaces -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,CLAIMS:.spec.volumes[*].persistentVolumeClaimName. Copy what must survive elsewhere, then delete them: kubectl delete workspace <name> -n <namespace>.",
+        "this change removes volumes, or the cards that bring them to a namespace, but %d workspaces still mount them, e.g. %s%s. A removed volume's files stay on the file system, and removing the last volume deletes the file system and every file on it. List them with: kubectl get workspaces -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,CLAIMS:.spec.volumes[*].persistentVolumeClaimName. Copy what must survive elsewhere, then delete them: kubectl delete workspace <name> -n <namespace>.",
         length(local.workspace_storage_claims_dropped_in_use),
         join(", ", slice(local.workspace_storage_claims_dropped_in_use, 0, min(length(local.workspace_storage_claims_dropped_in_use), local.workspace_sharing_examples))),
         length(local.workspace_storage_claims_dropped_in_use) > local.workspace_sharing_examples ? " (and ${length(local.workspace_storage_claims_dropped_in_use) - local.workspace_sharing_examples} more)" : "",
@@ -772,7 +772,21 @@ resource "helm_release" "workspace_defaults" {
     }
     precondition {
       condition     = length(local.workspace_storage_sharing_changed) == 0
-      error_message = "workspace_volumes_efs volumes keep their sharing mode for their lifetime (their claims pin an access point): ${join(", ", local.workspace_storage_sharing_changed)}. Restore the mode, or declare a volume under a new name (it starts empty; the old volume's files stay on the file system)."
+      error_message = "volumes keep their sharing mode for their lifetime (their claims pin an access point or directory): ${join(", ", local.workspace_storage_sharing_changed)}. Restore the mode, or declare a volume under a new name (it starts empty; the old volume's files stay on the file system)."
+    }
+    precondition {
+      # A shared card runs as its namespace gid: it must never be the jd uid
+      # (workspace_storage.tf), which owns what no member may.
+      condition     = !contains([for ns, gid in local.workspace_ns_gids : tostring(gid)], tostring(local.workspace_jd_uid))
+      error_message = "namespace gids must differ from ${local.workspace_jd_uid}, the uid the deployment reserves for itself: ${join(", ", [for ns, gid in local.workspace_ns_gids : ns if tostring(gid) == tostring(local.workspace_jd_uid)])}. Set another gid on its workspace_namespaces entry."
+    }
+    precondition {
+      condition = length(local.workspace_storage_source_changed) == 0
+      error_message = format(
+        "volumes keep their file system, access point or directory for their lifetime (a claim's PersistentVolume pins its source), but this change moves %d claims, e.g. %s. Restore what moved them (e.g. a namespace's gid), or declare the volume under a new name.",
+        length(local.workspace_storage_source_changed),
+        join(", ", slice(local.workspace_storage_source_changed, 0, min(length(local.workspace_storage_source_changed), local.workspace_sharing_examples))),
+      )
     }
     precondition {
       condition     = length(local.workspace_template_refs_dropped) == 0
@@ -825,10 +839,12 @@ resource "helm_release" "workspace_defaults" {
     }
   }
 
-  # The claims mount through the mount targets, under the file system policy.
+  # The claims mount through the mount targets, under the file system policies, and the
+  # FSx claims reach directories the scaffold Jobs create.
   depends_on = [
     kubernetes_namespace_v1.shared, kubernetes_namespace_v1.workspaces, helm_release.workspace_router, helm_release.jupyter_k8s,
-    module.workspace_efs,
+    module.workspace_efs, module.workspace_s3files, null_resource.workspace_fsx_scaffold_root,
+    null_resource.workspace_fsx_scaffold_teams,
   ]
 }
 

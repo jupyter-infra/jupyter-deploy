@@ -1,0 +1,11 @@
+mode: root
+jdUid: 1343225856
+fileSystem:
+  id: fs-0fedcba9876543210
+  dnsName: fs-0fedcba9876543210.fsx.us-west-2.amazonaws.com
+  mountName: abcdefgh
+nodeName: ip-10-0-1-23.us-west-2.compute.internal
+nodeSelector:
+  jupyter-deploy/node-group: platform
+usersRoot: users.home
+namespacesRoot: namespaces.team

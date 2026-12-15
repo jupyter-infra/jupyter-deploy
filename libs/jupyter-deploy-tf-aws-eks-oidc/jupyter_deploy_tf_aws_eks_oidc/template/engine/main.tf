@@ -4,10 +4,12 @@ terraform {
 
   required_providers {
     aws = {
-      # 6.0+, not 5.0: the per-resource `region` attribute used by the ECR Public token below only
-      # exists in v6, so a mirror pinned to 5.x must fail on the version, not on an unknown attribute.
+      # 6.65+: the S3 Files resources (workspace_storage_s3files.tf), which Terraform validates even
+      # with S3 Files off; 6.x also carries the per-resource `region` attribute of the ECR Public
+      # token below. A project locked to an older provider fails on the version, not on an
+      # unknown resource type.
       source  = "hashicorp/aws"
-      version = ">= 6.0"
+      version = ">= 6.65"
     }
     kubernetes = {
       source  = "hashicorp/kubernetes"

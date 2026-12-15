@@ -1,0 +1,108 @@
+{{- $jdUid := int64 (required "jdUid is required" .Values.jdUid) }}
+{{- if eq $jdUid 0 }}
+{{- fail "jdUid must not be 0" }}
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- if eq .Values.mode "root" }}
+      nodeName: {{ required "nodeName is required in mode root" .Values.nodeName }}
+      {{- else }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- end }}
+      volumes:
+        - name: fsx
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}
+      {{- if eq .Values.mode "root" }}
+      containers:
+        - name: root
+          image: {{ .Values.image }}
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+              add: ["CHOWN", "FOWNER", "DAC_OVERRIDE"]
+          volumeMounts:
+            - name: fsx
+              mountPath: /fsx
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              # Prove the exemption holds: a squashed root cannot write to /, owned by root 0755.
+              flag=/fsx/.jupyter-deploy-scaffold
+              if ! touch "$flag" || [ "$(stat -c %u "$flag")" != 0 ]; then
+                echo "root is still squashed on this node: refusing to create the volume roots" >&2
+                rm -f "$flag"
+                exit 1
+              fi
+              rm -f "$flag"
+              {{- with .Values.usersRoot }}
+              # Each user creates their own entry, and can neither list nor remove another's.
+              mkdir -p /fsx/{{ . }}
+              chown 0:0 /fsx/{{ . }}
+              chmod 1733 /fsx/{{ . }}
+              {{- end }}
+              {{- with .Values.namespacesRoot }}
+              # Only the jd uid creates a namespace's directory here.
+              mkdir -p /fsx/{{ . }}
+              chown {{ $jdUid }}:0 /fsx/{{ . }}
+              chmod 0755 /fsx/{{ . }}
+              {{- end }}
+              echo "created the volume roots"
+      {{- else }}
+      # One container per namespace, in sequence: each runs as the jd uid with the
+      # namespace gid as its primary group, so the directory it creates gets that group.
+      initContainers:
+        {{- range .Values.namespaces }}
+        {{- $gid := int64 .gid }}
+        - name: ns-{{ $gid }}
+          image: {{ $.Values.image }}
+          securityContext:
+            runAsUser: {{ $jdUid }}
+            runAsGroup: {{ $gid }}
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: fsx
+              mountPath: /fsx
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              d=/fsx/{{ .path }}
+              [ -e "$d" ] || mkdir "$d"
+              if [ "$(stat -c %u:%g "$d")" != "{{ $jdUid }}:{{ $gid }}" ]; then
+                echo "$d belongs to $(stat -c %u:%g "$d"), not {{ $jdUid }}:{{ $gid }} (namespace {{ .name }}): ask an administrator to fix it" >&2
+                exit 1
+              fi
+              chmod 2770 "$d"
+              echo "namespace {{ .name }}: $d"
+        {{- end }}
+      containers:
+        - name: done
+          image: {{ .Values.image }}
+          securityContext:
+            runAsUser: {{ $jdUid }}
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          command: ["/bin/true"]
+      {{- end }}

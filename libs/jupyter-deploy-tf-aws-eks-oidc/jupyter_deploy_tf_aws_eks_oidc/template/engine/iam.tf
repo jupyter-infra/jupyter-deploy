@@ -416,8 +416,8 @@ resource "aws_iam_instance_profile" "karpenter_node" {
 }
 
 
-# The EFS CSI node plugin (eks_addons.tf) mounts the workspace EFS file system
-# (workspace_storage_efs.tf) with this role (the iam mount option); static
+# The EFS CSI node plugin (eks_addons.tf) mounts the workspace EFS and S3 Files file systems
+# (workspace_storage_efs.tf, workspace_storage_s3files.tf) with this role (the iam mount option); static
 # provisioning leaves the controller without one. The role exists with or without
 # a file system, so the node plugin never falls back to the node role; it may mount
 # only while workspace_volumes_efs declares a volume.
@@ -435,6 +435,22 @@ module "efs_csi_node_policy" {
       {
         actions   = ["elasticfilesystem:ClientMount", "elasticfilesystem:ClientWrite", "elasticfilesystem:DescribeMountTargets"]
         resources = [module.workspace_efs[0].arn]
+      },
+    ] : [],
+    # S3 Files, without ClientRootAccess; the node plugin reads file data straight from
+    # the bucket (faster reads, still behind the file system's permission checks).
+    local.workspace_s3files_enabled ? [
+      {
+        actions   = ["s3files:ClientMount", "s3files:ClientWrite"]
+        resources = [module.workspace_s3files[0].arn]
+      },
+      {
+        actions   = ["s3:GetObject", "s3:GetObjectVersion"]
+        resources = ["${module.workspace_s3files[0].bucket_arn}/*"]
+      },
+      {
+        actions   = ["s3:ListBucket"]
+        resources = [module.workspace_s3files[0].bucket_arn]
       },
     ] : [],
   )

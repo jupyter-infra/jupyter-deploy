@@ -202,6 +202,21 @@ output "workspace_efs_file_system_id" {
   value       = try(module.workspace_efs[0].id, "")
 }
 
+output "workspace_s3files_file_system_id" {
+  description = "ID of the S3 Files file system holding the workspace_volumes_s3files volumes; empty when the list is empty."
+  value       = try(module.workspace_s3files[0].id, "")
+}
+
+output "workspace_s3files_bucket_name" {
+  description = "Name of the bucket behind the S3 Files file system; empty when workspace_volumes_s3files is empty."
+  value       = try(module.workspace_s3files[0].bucket_name, "")
+}
+
+output "workspace_fsx_file_system_id" {
+  description = "ID of the FSx for Lustre file system holding the workspace_volumes_fsx volumes; empty when the list is empty."
+  value       = try(module.workspace_fsx[0].id, "")
+}
+
 output "workspace_namespace_gids" {
   description = "JSON-encoded map of workspace namespace to its POSIX gid, which owns its shared files and runs its shared workspaces."
   value       = jsonencode(local.workspace_ns_gids)

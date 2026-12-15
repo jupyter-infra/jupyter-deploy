@@ -2,8 +2,8 @@
 """Find an EKS OIDC template project in S3 by subdomain, take it down, and delete it.
 
 Looks up the subdomain from the CI OAuth app, finds the matching EKS template
-project in the S3 store, restores it locally, runs `jd down -y`, and deletes
-the project from the store.
+project in the S3 store, restores it locally, runs `jd down -y`, deletes the
+final backups FSx kept of its file systems, and deletes the project from the store.
 
 Exits 0 if no matching project is found (nothing to take down).
 
@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from ci_helpers import is_project_deployed
+from ci_helpers import delete_fsx_final_backups, is_project_deployed, jd_output
 from ci_restore_base import get_subdomain_from_ci
 from ci_restore_eks import find_eks_project_by_subdomain, restore_project, restore_secrets
 from jupyter_deploy.cmd_utils import run_cmd_and_pipe_to_terminal
@@ -82,7 +82,12 @@ def main() -> None:
     print("\nRestoring secrets from cloud provider...")
     restore_secrets(project_dir, required=False)
 
+    # Read before the takedown, which removes the outputs.
+    region = jd_output("region", str(project_dir))
+    deployment_id = jd_output("deployment_id", str(project_dir))
+
     takedown_project(project_dir)
+    delete_fsx_final_backups(region, deployment_id)
     delete_project_from_store(project_id)
 
     print(f"\nProject {project_id} taken down and deleted (subdomain: {subdomain})")

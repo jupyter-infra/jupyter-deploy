@@ -1,0 +1,41 @@
+{{- /*
+A temporary claim on the file system root, for the Job only: uninstalling the release
+removes both. The handle only needs to be unique: the driver reads the attributes.
+*/ -}}
+{{- if not (has .Values.mode (list "root" "teams")) }}
+{{- fail "mode must be root or teams" }}
+{{- end }}
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  capacity:
+    storage: 1Pi
+  accessModes:
+    - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: {{ .Release.Namespace }}
+    name: {{ .Release.Name }}
+  csi:
+    driver: fsx.csi.aws.com
+    volumeHandle: {{ required "fileSystem.id is required" .Values.fileSystem.id }}::{{ .Release.Name }}
+    volumeAttributes:
+      dnsname: {{ required "fileSystem.dnsName is required" .Values.fileSystem.dnsName }}
+      mountname: {{ required "fileSystem.mountName is required" .Values.fileSystem.mountName }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: ""
+  volumeName: {{ .Release.Name }}
+  resources:
+    requests:
+      storage: 1Pi
