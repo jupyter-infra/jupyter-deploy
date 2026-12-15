@@ -8,6 +8,11 @@ variable "bucket_name_prefix" {
   type        = string
 }
 
+variable "noncurrent_version_days" {
+  description = "Days the bucket keeps an object version after a newer one, or a delete, replaces it."
+  type        = number
+}
+
 variable "security_group_description" {
   description = "Description of the security group admitting NFS to the mount targets."
   type        = string

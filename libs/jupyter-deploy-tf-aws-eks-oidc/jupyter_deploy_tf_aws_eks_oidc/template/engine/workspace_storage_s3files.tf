@@ -36,6 +36,7 @@ module "workspace_s3files" {
 
   name                       = "${local.resource_name_prefix}-s3files"
   bucket_name_prefix         = local.workspace_s3files_bucket_name_prefix
+  noncurrent_version_days    = 30
   security_group_description = "NFS from the EKS cluster nodes to the workspace S3 Files file system"
   vpc_id                     = module.vpc.vpc_id
   subnet_ids                 = module.vpc.private_subnet_ids

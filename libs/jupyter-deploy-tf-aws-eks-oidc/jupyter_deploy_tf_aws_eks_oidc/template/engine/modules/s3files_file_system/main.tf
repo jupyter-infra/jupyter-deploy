@@ -20,6 +20,31 @@ module "bucket" {
   combined_tags      = var.combined_tags
 }
 
+# Every sync of a modified file is a new version: expire the noncurrent ones after
+# noncurrent_version_days, also the in-bucket recovery window of an overwritten or
+# deleted file, then the delete markers left with no version behind them.
+resource "aws_s3_bucket_lifecycle_configuration" "this" {
+  bucket = module.bucket.bucket_name
+
+  rule {
+    id     = "s3files-versions"
+    status = "Enabled"
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = var.noncurrent_version_days
+    }
+    expiration {
+      expired_object_delete_marker = true
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
+  depends_on = [module.bucket]
+}
+
 # ── The role S3 Files assumes to sync the file system with the bucket ──────────
 data "aws_iam_policy_document" "sync_trust" {
   statement {
