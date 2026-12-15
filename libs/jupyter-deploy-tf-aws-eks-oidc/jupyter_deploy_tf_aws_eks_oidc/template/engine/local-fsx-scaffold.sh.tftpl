@@ -123,6 +123,33 @@ fi
 # A release an interrupted run left would keep the new one from installing.
 uninstall
 
+# The FSx add-on installs the Lustre client (an init container of its node plugin) only
+# while an FSx volume is declared, so the apply declaring the first one rolls the plugin
+# out: wait until it runs, with the client, on every Ready platform node, where the Jobs
+# run. Other nodes are not waited on: a lost workspace node must not hang the apply.
+lustre_ready() {
+  local nodes pods n
+  nodes=$(k get nodes -l "${node_selector}" --no-headers | awk '$2 == "Ready" { print $1 }')
+  [ -n "$nodes" ] || return 1
+  pods=$(k get pods -n kube-system -l app=fsx-csi-node \
+    -o jsonpath='{range .items[*]}{.spec.nodeName}{" "}{.spec.initContainers[*].name}{" "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' |
+    awk '/lustre-client-installer/ && $NF == "True" { print $1 }')
+  for n in $nodes; do
+    echo "$pods" | grep -qx "$n" || return 1
+  done
+}
+waited=0
+until lustre_ready; do
+  if [ "$waited" -ge 600 ]; then
+    k get pods -n kube-system -l app=fsx-csi-node -o wide >&2 || true
+    echo "the FSx CSI node plugin did not run with the Lustre client on every Ready platform node (${node_selector}) within 10 minutes" >&2
+    exit 1
+  fi
+  [ "$waited" -gt 0 ] || echo "Waiting for the FSx CSI node plugin to run with the Lustre client on the platform nodes"
+  sleep 10
+  waited=$((waited + 10))
+done
+
 # nodeName is set (empty in mode teams) so the chart pins the root Job to the one node
 # that is exempt; bash 3.2 cannot expand an empty array under set -u, so no optional args.
 node=""

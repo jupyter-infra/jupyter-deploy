@@ -269,10 +269,18 @@ resource "aws_eks_addon" "efs_csi_driver" {
 
 # Mounts the FSx volumes (workspace_storage_fsx.tf). Installed with or without them, like
 # the EFS driver. Static provisioning, and mounts over the Lustre network: no IAM role.
+# Pinned to the cluster's default version, like the EFS driver: the Lustre client it
+# installs is a kernel module, so it must follow the AMI that kubernetes_version brings.
+data "aws_eks_addon_version" "fsx_csi_driver" {
+  addon_name         = "aws-fsx-csi-driver"
+  kubernetes_version = var.kubernetes_version
+}
+
 resource "aws_eks_addon" "fsx_csi_driver" {
-  cluster_name = module.eks_cluster.cluster_name
-  addon_name   = "aws-fsx-csi-driver"
-  tags         = local.combined_tags
+  cluster_name  = module.eks_cluster.cluster_name
+  addon_name    = "aws-fsx-csi-driver"
+  addon_version = data.aws_eks_addon_version.fsx_csi_driver.version
+  tags          = local.combined_tags
 
   configuration_values = jsonencode({
     controller = {
@@ -280,9 +288,11 @@ resource "aws_eks_addon" "fsx_csi_driver" {
     }
     node = {
       # On every node, the tainted workspace pools included (the default tolerates
-      # NoExecute only), and with the Lustre client the EKS AL2023 AMIs lack.
+      # NoExecute only). The Lustre client the EKS AL2023 AMIs lack (a kernel module,
+      # installed by a privileged init container) only while an FSx volume is declared;
+      # the scaffold script waits for that rollout before its first mount.
       tolerations           = [{ operator = "Exists" }]
-      lustreClientInstaller = { enabled = true }
+      lustreClientInstaller = { enabled = local.workspace_fsx_enabled }
     }
   })
 
