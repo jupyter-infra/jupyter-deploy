@@ -102,8 +102,12 @@ resource "aws_efs_access_point" "namespaces" {
   root_directory {
     path = "/ns.${local.workspace_efs_ns_volume}.${each.key}"
     creation_info {
-      owner_uid   = 0
-      owner_gid   = tonumber(local.workspace_ns_gids[each.key])
+      owner_uid = 0
+      owner_gid = tonumber(local.workspace_ns_gids[each.key])
+      # Owned by root, which no workspace runs as, so no member owns the root and none can
+      # chmod, chown or remove it. Setgid (2): what members create inherits the namespace
+      # gid, so the rest of the namespace can reach it. rwx for owner and group (7, 7),
+      # nothing for others (0): only the namespace's members get in.
       permissions = "2770"
     }
   }
