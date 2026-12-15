@@ -1276,6 +1276,30 @@ components:
         method: k8s.core.deployment-logs
       restart:
         method: k8s.apps.rollout-restart
+  fsx-csi-node:
+    type: DaemonSet
+    description: FSx for Lustre CSI node plugin, which mounts the FSx volumes into workspace pods
+    resource-name: fsx-csi-node
+    scope: kube_system_namespace
+    verbs:
+      status:
+        method: k8s.apps.get-daemonset-status
+      show:
+        method: k8s.apps.get-daemonset
+  fsx-csi-controller:
+    type: Deployment
+    description: FSx for Lustre CSI controller
+    resource-name: fsx-csi-controller
+    scope: kube_system_namespace
+    verbs:
+      status:
+        method: k8s.apps.get-deployment-status
+      show:
+        method: k8s.apps.get-deployment
+      logs:
+        method: k8s.core.deployment-logs
+      restart:
+        method: k8s.apps.rollout-restart
   workspace-crd:
     type: CustomResourceDefinition
     description: Workspace CRD

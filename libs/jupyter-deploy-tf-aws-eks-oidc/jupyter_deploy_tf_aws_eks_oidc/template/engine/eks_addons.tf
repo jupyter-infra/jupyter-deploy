@@ -52,6 +52,7 @@ resource "null_resource" "cluster_addons" {
     aws_eks_addon.cert_manager,
     aws_eks_addon.external_dns,
     aws_eks_addon.efs_csi_driver,
+    aws_eks_addon.fsx_csi_driver,
   ]
 }
 
@@ -226,13 +227,22 @@ resource "aws_eks_addon" "external_dns" {
   depends_on = [aws_eks_addon.pod_identity_agent, time_sleep.wait_for_nodes]
 }
 
-# Mounts the EFS volumes (workspace_storage_efs.tf). Installed with or without them, like the
+# Mounts the EFS and S3 Files volumes (workspace_storage_efs.tf, workspace_storage_s3files.tf).
+# Installed with or without them, like the
 # EBS driver, so declaring the first volume or removing the last never installs or
 # uninstalls a driver in the same apply.
+# Pinned to the cluster's default version, since Terraform keeps an existing add-on's
+# version unless one is set; refused below 3.0.0, the first that mounts S3 Files.
+data "aws_eks_addon_version" "efs_csi_driver" {
+  addon_name         = "aws-efs-csi-driver"
+  kubernetes_version = var.kubernetes_version
+}
+
 resource "aws_eks_addon" "efs_csi_driver" {
-  cluster_name = module.eks_cluster.cluster_name
-  addon_name   = "aws-efs-csi-driver"
-  tags         = local.combined_tags
+  cluster_name  = module.eks_cluster.cluster_name
+  addon_name    = "aws-efs-csi-driver"
+  addon_version = data.aws_eks_addon_version.efs_csi_driver.version
+  tags          = local.combined_tags
 
   # The controller Deployment on the platform node group; the node plugin is a
   # DaemonSet on every node, like the EBS one.
@@ -246,6 +256,35 @@ resource "aws_eks_addon" "efs_csi_driver" {
     role_arn        = module.efs_csi_node_role.role_arn
     service_account = "efs-csi-node-sa"
   }
+
+  lifecycle {
+    precondition {
+      condition     = tonumber(try(regex("^v(\\d+)\\.", data.aws_eks_addon_version.efs_csi_driver.version)[0], "0")) >= 3
+      error_message = "The template needs the EFS CSI add-on 3.0.0 or later, but the default for Kubernetes ${var.kubernetes_version} is ${data.aws_eks_addon_version.efs_csi_driver.version}: raise kubernetes_version."
+    }
+  }
+
+  depends_on = [aws_eks_addon.pod_identity_agent, time_sleep.wait_for_nodes]
+}
+
+# Mounts the FSx volumes (workspace_storage_fsx.tf). Installed with or without them, like
+# the EFS driver. Static provisioning, and mounts over the Lustre network: no IAM role.
+resource "aws_eks_addon" "fsx_csi_driver" {
+  cluster_name = module.eks_cluster.cluster_name
+  addon_name   = "aws-fsx-csi-driver"
+  tags         = local.combined_tags
+
+  configuration_values = jsonencode({
+    controller = {
+      nodeSelector = local.components_node_selector
+    }
+    node = {
+      # On every node, the tainted workspace pools included (the default tolerates
+      # NoExecute only), and with the Lustre client the EKS AL2023 AMIs lack.
+      tolerations           = [{ operator = "Exists" }]
+      lustreClientInstaller = { enabled = true }
+    }
+  })
 
   depends_on = [aws_eks_addon.pod_identity_agent, time_sleep.wait_for_nodes]
 }
