@@ -305,7 +305,24 @@ jobs:
       test-filter: ${{ inputs.test-filter }}
       ref: ${{ inputs.ref }}
       ecr-tag: ${{ needs.build-image.outputs.ecr-tag }}
-      marker: mutating and not gpu
+      marker: mutating and not gpu and not shared_storage
+      mutate: true
+      timeout-minutes: 120
+
+  # The shared storage window, outside the main mutating job: it creates and deletes EFS,
+  # FSx and S3 Files file systems (one jd up each way) and runs their cases at once (about
+  # 70 minutes). Before GPU, so the costly GPU hour runs last.
+  test-shared-storage:
+    name: "Mutating tests: shared storage"
+    needs: [build-image, test-mutating]
+    uses: ./.github/workflows/e2e-eks-oidc-job.yml
+    secrets: inherit
+    with:
+      oauth-app-num: ${{ inputs.oauth-app-num }}
+      test-filter: ${{ inputs.test-filter }}
+      ref: ${{ inputs.ref }}
+      ecr-tag: ${{ needs.build-image.outputs.ecr-tag }}
+      marker: shared_storage
       mutate: true
       timeout-minutes: 120
 
@@ -316,7 +333,7 @@ jobs:
   # GPU pool and VS Code on together (two more cycles) for a VS Code GPU workspace.
   test-gpu:
     name: "Mutating tests: GPU"
-    needs: [build-image, test-mutating]
+    needs: [build-image, test-shared-storage]
     uses: ./.github/workflows/e2e-eks-oidc-job.yml
     secrets: inherit
     with:
@@ -332,7 +349,7 @@ jobs:
 
   cleanup:
     name: "Cleanup: destroy cluster"
-    needs: [test-non-mutating, test-mutating, test-gpu]
+    needs: [test-non-mutating, test-mutating, test-shared-storage, test-gpu]
     if: success() && inputs.destroy-after
     runs-on: ubuntu-latest
     timeout-minutes: 30
