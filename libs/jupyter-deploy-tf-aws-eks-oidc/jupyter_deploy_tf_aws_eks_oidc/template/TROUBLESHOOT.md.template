@@ -242,11 +242,11 @@ kubectl patch workspace <name> -n <namespace> --type json -p '[{"op":"remove","p
 ```
 
 `jd config` refuses to remove a volume, or every card that brings it to a namespace, while a
-workspace's `spec.volumes` still names its `efs-<name>` claim. Removing a volume keeps its files on
-the file system.
+workspace's `spec.volumes` still names its `<type>-<name>` claim. Removing a volume keeps its files
+on the file system.
 
 
-## Fix files on the EFS file system
+## Fix files on a shared file system
 
 Root is squashed for workspaces. To delete a leaked secret, `chown -R` after a uid conflict or clear
 a full directory, mount the file system as an `admin_role_names` role or `admin_user_names` user,
@@ -260,6 +260,24 @@ sudo mount -t efs -o tls,iam,awsprofile=<admin-profile> \
 Namespace volumes live under `/ns.<name>.<namespace>`, user volumes under
 `/users.<name>/<uid>`. Find a user's uid with `kubectl get posixidentities`; never delete one
 while files carry its uid.
+
+S3 Files mounts the same way with `-t s3files` and `jd show -o workspace_s3files_file_system_id`;
+its files are also objects of `jd show -o workspace_s3files_bucket_name`, so `aws s3 rm` (with
+object versions, for a secret) is often faster. On FSx, root is squashed for every client: add the
+instance's IP (`<ip>@tcp`) to the file system's `NoSquashNids`
+(`aws fsx update-file-system --lustre-configuration RootSquashConfiguration=...`), mount
+`<dns name>@tcp:/<mount name>`, and remove it afterwards. Namespace directories are
+`/namespaces.<name>/<gid>`, owned by uid 1343225856, the deployment's own.
+
+## An FSx volume does not mount, or jd up fails creating its directories
+
+`jd up` creates the FSx roots with a Job in the shared namespace, as the Helm releases
+`jd-fsx-scaffold-root` then `jd-fsx-scaffold-teams`, each uninstalled once its Job is done; the
+first exempts one platform node from root squash for its duration. If it fails, `jd history show up`
+shows its logs. If `jd up` was interrupted while the node was exempted, rerun `jd config` then
+`jd up`: the scaffold reruns, removing the exemption and any leftover release first. Check that the
+FSx CSI node plugin runs on the workspace's node:
+`kubectl get daemonset fsx-csi-node -n kube-system`.
 
 
 ## Claude Code or Codex cannot reach Bedrock
