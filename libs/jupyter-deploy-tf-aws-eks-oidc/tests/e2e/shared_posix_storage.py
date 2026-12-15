@@ -19,12 +19,14 @@ from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import Any
 
+import boto3
 import pytest
 import yaml
 from pytest_jupyter_deploy.cli import JDCliError
 from pytest_jupyter_deploy.deployment import EndToEndDeployment
 from pytest_jupyter_deploy.kubernetes.kubectl import run_kubectl
 from pytest_jupyter_deploy.kubernetes.namespace import get_namespace_labels
+from pytest_jupyter_deploy.polling import poll
 from pytest_jupyter_deploy.workspaces.kubectl import (
     ensure_workspace_no_longer_exists,
     kubectl_apply_workspace,
@@ -147,6 +149,8 @@ BUCKET_SYNC_TIMEOUT_S = 300
 RUNNING_TIMEOUT_S = 900
 # The window's namespaces go with their claims once the last apply removes them.
 CLAIMS_GONE_TIMEOUT_S = 300
+# FSx takes a final backup of a file system it deletes, available within minutes.
+FINAL_BACKUP_TIMEOUT_S = 900
 PRIVATE_FILE = "e2e-private.txt"
 # Each type's workspace manifests, rendered from WORKSPACES_DIR.
 RENDERED_DIR = Path(tempfile.gettempdir()) / "e2e-shared-storage"
@@ -436,8 +440,35 @@ def window_overrides(e2e_deployment: EndToEndDeployment, storages: list[PosixSto
 
 
 def delete_storage(e2e_deployment: EndToEndDeployment, overrides: dict[str, Any]) -> None:
-    """Restore the window variables with the termination protection lifted, then restore the protection."""
+    """Restore the window variables with the termination protection lifted, then restore the protection.
+
+    Then deletes the final backup FSx keeps of the window's file system, which would otherwise
+    stay in the account for good.
+    """
+    fsx_id = e2e_deployment.cli.get_str_output(FSX.file_system_output)
     protection = e2e_deployment.snapshot_overrides([STORAGE_TERMINATION_PROTECTION])
     e2e_deployment.update_override_value(STORAGE_TERMINATION_PROTECTION, "disabled")
     e2e_deployment.restore_overrides(overrides)
     e2e_deployment.restore_overrides(protection)
+    if fsx_id and not e2e_deployment.cli.get_str_output(FSX.file_system_output):
+        delete_final_backups(e2e_deployment.cli.get_str_output("region"), fsx_id)
+
+
+def delete_final_backups(region: str, file_system_id: str) -> None:
+    """Delete the final backup of a deleted FSx file system, once available (it cannot be deleted before)."""
+    fsx = boto3.client("fsx", region_name=region)
+
+    def backups() -> list[Any]:
+        filters = [
+            {"Name": "file-system-id", "Values": [file_system_id]},
+            {"Name": "backup-type", "Values": ["USER_INITIATED"]},
+        ]
+        return list(fsx.describe_backups(Filters=filters)["Backups"])
+
+    poll(
+        lambda: bool(backups()) and all(b["Lifecycle"] == "AVAILABLE" for b in backups()),
+        timeout_s=FINAL_BACKUP_TIMEOUT_S,
+        msg=f"no available final backup of {file_system_id}",
+    )
+    for backup in backups():
+        fsx.delete_backup(BackupId=backup["BackupId"])
