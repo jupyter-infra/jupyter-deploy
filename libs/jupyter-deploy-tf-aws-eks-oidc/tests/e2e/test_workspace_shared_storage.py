@@ -433,11 +433,14 @@ class TestSharedStorage:
             for name in (STORAGE_WORKSPACE_A, STORAGE_WORKSPACE_SHARED_A):
                 run(e2e_deployment, storage, name, 'timeout 10 bash -c "exec 3<>/dev/tcp/kubernetes.default.svc/443"')
                 for ip in ips:
-                    connect = f'timeout 10 bash -c "exec 3<>/dev/tcp/{ip}/{storage.server_port}"'
-                    fails(e2e_deployment, storage, name, connect)
+                    # Dropped by workspace-egress: the attempt times out (exit 124). A refused
+                    # connection would exit 1 and mean the port is reachable.
+                    connect = f'timeout 10 bash -c "exec 3<>/dev/tcp/{ip}/{storage.server_port}"; echo $?'
+                    assert run(e2e_deployment, storage, name, connect) == "124", (storage.name, ip)
                 assert run(e2e_deployment, storage, name, "cat /proc/sys/net/ipv4/ip_unprivileged_port_start") == "1024"
-                bind = 'python3 -c "import socket; socket.socket().bind((str(), 1023))"'
-                fails(e2e_deployment, storage, name, bind)
+                # Refused by the sysctl, not failing for another reason.
+                bind = 'python3 -c "import socket; socket.socket().bind((str(), 1023))" 2>&1 | grep -o PermissionError'
+                assert run(e2e_deployment, storage, name, bind) == "PermissionError", storage.name
 
         each_series(storages, series)
 
