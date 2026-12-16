@@ -316,8 +316,70 @@ def kubectl_poll_workspace_status(
             pass
         time.sleep(interval_s)
     raise TimeoutError(
-        f"Workspace '{name}' did not reach status '{target_status}' within {timeout_s}s (last: {last_status})"
+        f"Workspace '{name}' did not reach status '{target_status}' within {timeout_s}s (last: {last_status})\n"
+        + kubectl_describe_workspace_state(name, namespace)
     )
+
+
+def _kubectl_json(*args: str) -> dict[str, Any] | None:
+    result = run_kubectl(*args, "-o", "json")
+    if result.returncode != 0:
+        return None
+    try:
+        parsed: dict[str, Any] = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+    return parsed
+
+
+def _container_states(statuses: list[dict[str, Any]], kind: str) -> list[str]:
+    lines = []
+    for status in statuses:
+        for state, detail in status.get("state", {}).items():
+            if state == "running":
+                continue
+            reason = detail.get("reason", "")
+            message = (detail.get("message") or "").strip().replace("\n", " | ")
+            exit_code = f" exit={detail['exitCode']}" if "exitCode" in detail else ""
+            lines.append(f"    {kind} {status.get('name')}: {state} {reason}{exit_code} {message}".rstrip())
+    return lines
+
+
+def kubectl_describe_workspace_state(name: str, namespace: str = "default", max_events: int = 15) -> str:
+    """Why a workspace is stuck: its conditions, its pods' container states and their recent events.
+
+    Best effort, for a timeout message: any lookup that fails is left out, never raised.
+    """
+    lines = [f"State of workspace {namespace}/{name}:"]
+    workspace = _kubectl_json("get", "workspace", name, "-n", namespace)
+    if workspace is None:
+        lines.append("  workspace: not found")
+    for condition in (workspace or {}).get("status", {}).get("conditions", []):
+        lines.append(
+            f"  condition {condition.get('type')}={condition.get('status')} "
+            f"{condition.get('reason', '')}: {condition.get('message', '')}".rstrip(": ")
+        )
+    pods = _kubectl_json("get", "pods", "-n", namespace, "-l", f"workspace.jupyter.org/workspace-name={name}")
+    pod_names = []
+    for pod in (pods or {}).get("items", []):
+        pod_name = pod["metadata"]["name"]
+        pod_names.append(pod_name)
+        status = pod.get("status", {})
+        lines.append(f"  pod {pod_name}: {status.get('phase', '')} {status.get('reason', '')}".rstrip())
+        lines += _container_states(status.get("initContainerStatuses", []), "init")
+        lines += _container_states(status.get("containerStatuses", []), "container")
+    if pods is not None and not pod_names:
+        lines.append("  pods: none")
+    events = _kubectl_json("get", "events", "-n", namespace, "--sort-by=.lastTimestamp")
+    involved = {name, *pod_names}
+    recent = [e for e in (events or {}).get("items", []) if e.get("involvedObject", {}).get("name") in involved]
+    for event in recent[-max_events:]:
+        lines.append(
+            f"  event {event.get('type')} {event.get('reason')} "
+            f"{event.get('involvedObject', {}).get('kind')}/{event.get('involvedObject', {}).get('name')}: "
+            f"{(event.get('message') or '').strip()}"
+        )
+    return "\n".join(lines)
 
 
 def kubectl_get_workspace_pod(name: str, namespace: str = "default") -> dict[str, Any]:
