@@ -99,8 +99,9 @@ mounts it alone. No workspace process is a file-system client itself: the `works
 NetworkPolicy drops Lustre (988, 1018-1023) and NFS (2049) once it applies to a new pod, EFS and
 S3 Files admit the CSI node role only, and Lustre requires a source port below 1024, which the cards'
 sysctl keeps workspace processes from binding (the `jupyter-deploy-workspace-pod-ports` admission
-policy refuses a workspace pod without it; FSx waits for no such pod to be left). Root is squashed for workspaces, `sharing` is immutable, and removing the last
-volume of a type or `jd down` deletes its file system; with
+policy refuses a workspace pod without it once FSx is declared, and only warns before;
+FSx waits for no such pod to be left). Root is squashed for workspaces, `sharing` is immutable,
+and removing the last volume of a type or `jd down` deletes its file system; with
 `workspace_shared_storage_termination_protection: enabled` (the default), `jd config` refuses the
 former. AWS Backup keeps EFS daily backups for 35 days, FSx a final backup.
 
