@@ -37,6 +37,10 @@ accessStrategy:
 #   envRequirements                                          - optional rules
 #     (name/required/regex) the operator checks every workspace's env against, on create
 #     and update: with a baseEnv entry of the same name, they lock its value
+#   userVolumes                                              - optional claims among
+#     volumes whose sharing is "user" (each volume entry carries subPath "{{ .User.Uid }}"):
+#     the card's init container mounts their roots under userVolumesRoot and creates the
+#     owner's directory in each (files/user-directories.sh)
 workspaceTemplates:
   - name: jupyterlab
     namespace: default
@@ -84,6 +88,10 @@ workspaceTemplates:
         port: 8888
         responseBodyPath: last_activity
         format: RFC3339
+
+# -- Where the user-directories init container mounts the root of each user volume
+# (<root>/<claim>).
+userVolumesRoot: /mnt/user-volumes
 
 # -- The ValidatingAdmissionPolicy keeping every workspace on the card it was created from
 # (templates/admission-policy.yaml).

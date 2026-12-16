@@ -4,10 +4,6 @@
 # lives in workspace_storage_<type>.tf: the POSIX file systems (efs, s3files, fsx), one
 # of each at most.
 locals {
-  # A user volume mounts outside the home volume, at <root>/<mount point>: the image links
-  # ~/<mount point> to the user's own directory in each directory under <root>.
-  workspace_storage_user_mount_root = "/mnt/shared-storage"
-
   # The POSIX identity of the deployment itself, never a user's: the floor of the range the
   # operator leaves to deployers, which it never allocates. It owns what no member may own:
   # the FSx namespace directories (workspace_storage_fsx.tf). A namespace whose gid equals it fails the plan (workspaces.tf),
@@ -75,15 +71,32 @@ locals {
     ],
   )
 
-  # card => the operator volumes it pins (defaultVolumes). The volumes alone say what the
-  # image links, so refreshing a workspace's spec.volumes refreshes everything it mounts.
+  # For each card, the volumes every workspace created from it mounts (the card's
+  # defaultVolumes), each at ~/<mount point>. A per-user volume mounts only the owner's
+  # directory, <volume root>/<uid>: the operator fills in the uid when the workspace is
+  # created, and the card's init container creates the directory
+  # (charts/workspace-defaults/files/user-directories.sh).
   workspace_card_volumes = {
     for card, mounts in local.workspace_card_volume_mounts : card => [
-      for m in mounts : {
-        name                      = m.claim
-        persistentVolumeClaimName = m.claim
-        mountPath                 = m.sharing == "user" ? "${local.workspace_storage_user_mount_root}/${m.mount_point}" : "/home/jovyan/${m.mount_point}"
-      }
+      for m in mounts : merge(
+        {
+          name                      = m.claim
+          persistentVolumeClaimName = m.claim
+          mountPath                 = "/home/jovyan/${m.mount_point}"
+        },
+        m.sharing == "user" ? { subPath = "{{ .User.Uid }}" } : {},
+      )
+    ]
+  }
+
+  # For each card, the names of its per-user volumes (sharing = "user"), e.g.
+  # { jupyterlab = ["efs-home"], jupyterlab-shared = [] }.
+  # A workspace only mounts its owner's directory of such a volume (subPath above), and
+  # that directory must exist before the workspace starts: the card's init container
+  # mounts the whole volume and creates it (charts/workspace-defaults, userVolumes).
+  workspace_card_user_volumes = {
+    for card, mounts in local.workspace_card_volume_mounts : card => [
+      for m in mounts : m.claim if m.sharing == "user"
     ]
   }
 

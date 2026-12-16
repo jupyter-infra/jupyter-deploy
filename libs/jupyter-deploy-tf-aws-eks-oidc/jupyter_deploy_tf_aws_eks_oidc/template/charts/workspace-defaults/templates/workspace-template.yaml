@@ -1,4 +1,5 @@
 {{- range .Values.workspaceTemplates }}
+{{- $card := . }}
 ---
 apiVersion: workspace.jupyter.org/v1alpha1
 kind: WorkspaceTemplate
@@ -49,27 +50,30 @@ spec:
     failureThreshold: {{ .readinessProbe.failureThreshold }}
   # Private cards run as their owner, with the namespace gid as a supplemental group;
   # shared (Public) cards run as the namespace. The operator allocates each user's uid
-  # and resolves these templates on every workspace create and update. The uid sits on
-  # the container, not the pod, so the VS Code ws-proxy sidecar keeps its own.
+  # and resolves these templates on every workspace create and update. The identity sits
+  # on the pod, so the init container runs as it too; the VS Code ws-proxy sidecar sets
+  # its own uid and mounts no volume.
   defaultPodSecurityContext:
     runAsNonRoot: true
     supplementalGroupsPolicy: Strict
     fsGroupChangePolicy: OnRootMismatch
     {{- if eq .accessType "Public" }}
+    runAsUser: {{ "{{ .Namespace.Gid }}" | quote }}
+    runAsGroup: {{ "{{ .Namespace.Gid }}" | quote }}
     fsGroup: {{ "{{ .Namespace.Gid }}" | quote }}
     {{- else }}
+    runAsUser: {{ "{{ .User.Uid }}" | quote }}
+    runAsGroup: {{ "{{ .User.Gid }}" | quote }}
     fsGroup: {{ "{{ .User.Gid }}" | quote }}
     supplementalGroups:
       - {{ "{{ .Namespace.Gid }}" | quote }}
     {{- end }}
+    # Restores the kernel default containerd lifts: no process of the pod binds a port
+    # below 1024, which the Lustre file servers require of a client (FSx volumes).
+    sysctls:
+      - name: net.ipv4.ip_unprivileged_port_start
+        value: "1024"
   defaultContainerSecurityContext:
-    {{- if eq .accessType "Public" }}
-    runAsUser: {{ "{{ .Namespace.Gid }}" | quote }}
-    runAsGroup: {{ "{{ .Namespace.Gid }}" | quote }}
-    {{- else }}
-    runAsUser: {{ "{{ .User.Uid }}" | quote }}
-    runAsGroup: {{ "{{ .User.Gid }}" | quote }}
-    {{- end }}
     runAsNonRoot: true
     allowPrivilegeEscalation: false
     capabilities:
@@ -87,6 +91,41 @@ spec:
     {{- toYaml . | nindent 4 }}
   volumeOverrides:
     allow: false
+  {{- end }}
+  {{- with .userVolumes }}
+  # A user volume mounts the owner's directory only (subPath <uid>). Before the workspace
+  # container starts, this init container, the one place that mounts the volume's root,
+  # creates that directory as the owner and refuses an entry that is not the owner's own
+  # directory. Locked like every init container (allowCustomInitContainers: false). It runs
+  # the card's own image, which the node pulls for the workspace container anyway.
+  defaultInitContainers:
+    - name: user-directories
+      image: {{ $card.imageUri }}
+      command:
+        - /bin/bash
+        - -c
+        - {{ $.Files.Get "files/user-directories.sh" | quote }}
+        - user-directories
+        - {{ $.Values.userVolumesRoot }}
+      terminationMessagePolicy: FallbackToLogsOnError
+      securityContext:
+        runAsNonRoot: true
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          cpu: 100m
+          memory: 64Mi
+      volumeMounts:
+        {{- range . }}
+        - name: {{ . }}
+          mountPath: {{ printf "%s/%s" $.Values.userVolumesRoot . }}
+        {{- end }}
   {{- end }}
   {{- with .baseEnv }}
   baseEnv:

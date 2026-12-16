@@ -144,18 +144,24 @@ spec:
     failureThreshold: 30
   # Private cards run as their owner, with the namespace gid as a supplemental group;
   # shared (Public) cards run as the namespace. The operator allocates each user's uid
-  # and resolves these templates on every workspace create and update. The uid sits on
-  # the container, not the pod, so the VS Code ws-proxy sidecar keeps its own.
+  # and resolves these templates on every workspace create and update. The identity sits
+  # on the pod, so the init container runs as it too; the VS Code ws-proxy sidecar sets
+  # its own uid and mounts no volume.
   defaultPodSecurityContext:
     runAsNonRoot: true
     supplementalGroupsPolicy: Strict
     fsGroupChangePolicy: OnRootMismatch
+    runAsUser: "{{ .User.Uid }}"
+    runAsGroup: "{{ .User.Gid }}"
     fsGroup: "{{ .User.Gid }}"
     supplementalGroups:
       - "{{ .Namespace.Gid }}"
+    # Restores the kernel default containerd lifts: no process of the pod binds a port
+    # below 1024, which the Lustre file servers require of a client (FSx volumes).
+    sysctls:
+      - name: net.ipv4.ip_unprivileged_port_start
+        value: "1024"
   defaultContainerSecurityContext:
-    runAsUser: "{{ .User.Uid }}"
-    runAsGroup: "{{ .User.Gid }}"
     runAsNonRoot: true
     allowPrivilegeEscalation: false
     capabilities:

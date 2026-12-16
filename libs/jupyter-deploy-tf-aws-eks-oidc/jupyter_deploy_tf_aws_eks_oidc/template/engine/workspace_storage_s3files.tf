@@ -59,11 +59,13 @@ resource "aws_s3files_access_point" "users" {
     creation_permissions {
       owner_uid = 0
       owner_gid = 0
-      # Sticky bit (1), rwx for everyone (7, 7, 7): the card's init container, the only
-      # one mounting this root, creates the owner's /users.<volume>/<uid> here, and the
-      # sticky bit stops it deleting or renaming what the owner doesn't own. Read access
-      # is the kubelet's: it opens this root to mount <uid> alone in the workspace (subPath),
-      # as the squashed root user.
+      # 1777: everyone may create and list entries, and the sticky bit (leading 1) lets
+      # only an entry's owner remove or rename it, as in /tmp. The card's init container,
+      # the only one mounting this root, creates the owner's /users.<volume>/<uid> (0700).
+      # The kubelet mounts that entry alone into the workspace (subPath), and first opens
+      # this root for reading. The file-system policy grants root access to admins only,
+      # so the kubelet, root on the node, is nobody (65534) to the file system: the root
+      # must be readable by others.
       permissions = "1777"
     }
   }
