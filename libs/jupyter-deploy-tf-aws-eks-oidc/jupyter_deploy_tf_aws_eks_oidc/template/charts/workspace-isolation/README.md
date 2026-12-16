@@ -56,6 +56,9 @@ security contexts, or an old ReplicaSet recreating a pod from its former templat
 - It matches CREATE only: Kubernetes refuses any change to a pod's sysctls afterwards.
 - It keys on the operator's label, which every workspace pod carries; team members can create
   workspaces but not pods.
+- It denies only on a deployment with an FSx file system: only Lustre trusts a client's source
+  port, so without FSx the sysctl protects nothing. Elsewhere it lets the pod in with a warning and an audit annotation
+  (`podPortsValidationActions`).
 
 ### Layer 3: the egress NetworkPolicy
 

@@ -6,6 +6,8 @@ a client asserts once its source port is below 1024, and containerd lifts the ke
 anything else, such as a workspace created before, or the ReplicaSet of its old pod template,
 so that none ever runs beside the FSx file system (which waits for this release). A workspace
 pod's sysctls cannot change once created.
+Without FSx the sysctl protects nothing (EFS and S3 Files admit the CSI node role only), so the
+template sets podPortsValidationActions to warn and audit there.
 */}}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -39,4 +41,4 @@ metadata:
   name: jupyter-deploy-workspace-pod-ports
 spec:
   policyName: jupyter-deploy-workspace-pod-ports
-  validationActions: ["Deny"]
+  validationActions: {{ .Values.podPortsValidationActions | toJson }}

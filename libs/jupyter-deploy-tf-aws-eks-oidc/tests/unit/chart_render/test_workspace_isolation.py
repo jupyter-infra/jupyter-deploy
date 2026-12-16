@@ -79,3 +79,13 @@ class TestWorkspaceIsolationRender(unittest.TestCase):
         self.assertEqual(binding["spec"]["policyName"], self.admission[0]["metadata"]["name"])
         self.assertEqual(binding["spec"]["validationActions"], ["Deny"])
         self.assertNotIn("matchResources", binding["spec"])
+
+    def test_admission_can_warn_instead_of_deny(self) -> None:
+        rendered = helm_template(
+            CHART,
+            "workspace-isolation",
+            None,
+            set_values=["podPortsValidationActions[0]=Warn", "podPortsValidationActions[1]=Audit"],
+        )
+        (binding,) = docs_of_kind(rendered, "ValidatingAdmissionPolicyBinding")
+        self.assertEqual(binding["spec"]["validationActions"], ["Warn", "Audit"])

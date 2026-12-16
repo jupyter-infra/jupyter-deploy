@@ -727,12 +727,22 @@ resource "helm_release" "workspace_isolation" {
 
   # Every namespace a workspace pod may be found in (the FSx gate reads the same ones); the
   # admission policy covers workspace pods in any namespace.
-  set = [
-    for idx, ns in sort(tolist(local.workspace_guard_namespaces)) : {
-      name  = "workspaceNamespaces[${idx}]"
-      value = ns
-    }
-  ]
+  # The pod-ports policy denies only when an FSx file system exists: only Lustre trusts a
+  # client's source port. Elsewhere it warns.
+  set = concat(
+    [
+      for idx, ns in sort(tolist(local.workspace_guard_namespaces)) : {
+        name  = "workspaceNamespaces[${idx}]"
+        value = ns
+      }
+    ],
+    [
+      for idx, action in(local.workspace_fsx_enabled ? ["Deny"] : ["Warn", "Audit"]) : {
+        name  = "podPortsValidationActions[${idx}]"
+        value = action
+      }
+    ],
+  )
 
   depends_on = [kubernetes_namespace_v1.shared, kubernetes_namespace_v1.workspaces]
 }
