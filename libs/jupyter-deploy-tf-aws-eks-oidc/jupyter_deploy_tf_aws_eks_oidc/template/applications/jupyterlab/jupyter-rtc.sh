@@ -1,21 +1,40 @@
 #!/bin/bash
-# Sourced by jupyter-start.sh and jupyter-reset.sh. The card pins JUPYTER_RTC_ENABLED (true on
-# shared cards, false on private ones, engine/workspaces.tf); unset means off.
+# Decides whether JupyterLab runs with real-time collaboration (RTC), where several people
+# edit the same notebook live. Sourced by jupyter-start.sh and jupyter-reset.sh.
 #
-# Sets JUPYTER_SEED_DIR, the seed environment a home without one starts from: shared cards
-# install real-time collaboration (jupyter-server-documents), private cards do not. Off, it
-# also turns collaboration off in a home seeded with it before (or by its owner): the server
-# extensions on the command line, which beats every config file (a jupyter_server_config.d
-# entry would lose to a ~/.jupyter config enabling one), and the frontend through the
-# highest-priority config dir, whose page config disables the packages by name.
-if [ "${JUPYTER_RTC_ENABLED:-false}" = "true" ]; then
-    JUPYTER_SEED_DIR=/opt/uv/jupyter
-    JUPYTER_RTC_ARGS=()
-else
-    JUPYTER_SEED_DIR=/opt/uv/jupyter-private
-    JUPYTER_RTC_ARGS=(
-        --ServerApp.jpserver_extensions jupyter_server_documents=False
-        --ServerApp.jpserver_extensions jupyter_server_ydoc=False
-    )
-    export JUPYTER_CONFIG_PATH="/opt/jupyter/rtc-off${JUPYTER_CONFIG_PATH:+:$JUPYTER_CONFIG_PATH}"
-fi
+# The card sets JUPYTER_RTC_ENABLED (engine/workspaces.tf): true on shared cards, where
+# several members open the same workspace, false on private ones, which have one user.
+#
+# A new home starts from a copy of a "seed" Python environment, chosen here through
+# JUPYTER_SEED_DIR: the shared seed includes the RTC package (jupyter-server-documents),
+# the private seed doesn't. A home keeps the packages it was seeded with, so when RTC is
+# off this also disables it in a home that already has it (seeded earlier, or installed by
+# its owner):
+# - the server extensions, through command-line flags, which win over every config file
+#   (a ~/.jupyter config enabling them would beat any file the image adds);
+# - the frontend, through a config dir searched first (/opt/jupyter/rtc-off), whose page
+#   config disables the RTC packages by name.
+case "${JUPYTER_RTC_ENABLED:-}" in
+    true)
+        JUPYTER_SEED_DIR=/opt/uv/jupyter
+        JUPYTER_RTC_ARGS=()
+        ;;
+    false)
+        JUPYTER_SEED_DIR=/opt/uv/jupyter-private
+        JUPYTER_RTC_ARGS=(
+            --ServerApp.jpserver_extensions jupyter_server_documents=False
+            --ServerApp.jpserver_extensions jupyter_server_ydoc=False
+        )
+        export JUPYTER_CONFIG_PATH="/opt/jupyter/rtc-off${JUPYTER_CONFIG_PATH:+:$JUPYTER_CONFIG_PATH}"
+        ;;
+    *)
+        # Not set: the workspace has no card, or was created before the cards set this
+        # variable (the operator copies a card's env into a workspace only when the
+        # workspace is next updated). We can't tell whether it's shared, so:
+        # - a new home gets the private seed, without RTC;
+        # - a home that already has RTC keeps it on. If this is a shared workspace, turning
+        #   RTC off would let members editing the same notebook overwrite each other's work.
+        JUPYTER_SEED_DIR=/opt/uv/jupyter-private
+        JUPYTER_RTC_ARGS=()
+        ;;
+esac

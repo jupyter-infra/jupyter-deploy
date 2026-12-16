@@ -18,7 +18,7 @@ fileSystem:
 nodeName: ""
 # -- Teams mode: the nodes the Job may run on.
 nodeSelector: {}
-# -- Root mode: the users root (/users.<volume>, mode 1733) and the namespaces root
+# -- Root mode: the users root (/users.<volume>, mode 1777) and the namespaces root
 # (/namespaces.<volume>, the jd uid's, 0755) to create; empty skips one.
 usersRoot: ""
 namespacesRoot: ""

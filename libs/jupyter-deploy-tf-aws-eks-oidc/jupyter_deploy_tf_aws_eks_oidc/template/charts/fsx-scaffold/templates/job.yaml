@@ -52,10 +52,15 @@ spec:
               fi
               rm -f "$flag"
               {{- with .Values.usersRoot }}
-              # Each user creates their own entry, and can neither list nor remove another's.
+              # 1777: everyone may create and list entries, and the sticky bit (leading 1) lets
+              # only an entry's owner remove or rename it, as in /tmp. Each user's init container
+              # creates their own entry (a 0700 directory named after their uid), and removes no
+              # one else's. The kubelet mounts that entry alone into the workspace (subPath), and
+              # first opens this root for reading; root squash makes the kubelet, root on the
+              # node, nobody (65534) to the file server, so the root must be readable by others.
               mkdir -p /fsx/{{ . }}
               chown 0:0 /fsx/{{ . }}
-              chmod 1733 /fsx/{{ . }}
+              chmod 1777 /fsx/{{ . }}
               {{- end }}
               {{- with .Values.namespacesRoot }}
               # Only the jd uid creates a namespace's directory here.

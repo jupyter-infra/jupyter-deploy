@@ -55,11 +55,14 @@ workspaceTemplates:
   volumes:
   - name: efs-home
     persistentVolumeClaimName: efs-home
-    mountPath: /mnt/shared-storage/private
+    mountPath: /home/jovyan/private
+    subPath: '{{ .User.Uid }}'
   - &id001
     name: efs-team
     persistentVolumeClaimName: efs-team
     mountPath: /home/jovyan/shared
+  userVolumes:
+  - efs-home
 - name: jupyterlab-shared
   namespace: default
   isDefault: 'false'
@@ -109,6 +112,7 @@ workspaceTemplates:
       format: RFC3339
   volumes:
   - *id001
+  userVolumes: []
 networkPolicy:
   routerPodLabels:
     app: traefik

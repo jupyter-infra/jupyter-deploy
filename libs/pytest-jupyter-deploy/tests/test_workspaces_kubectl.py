@@ -1,4 +1,4 @@
-"""Unit tests for the workspaces.kubectl pod lookup, connection request and template-wide deletion."""
+"""Unit tests for the workspaces.kubectl pod lookup, connection request, template-wide deletion and diagnostics."""
 
 import json
 import subprocess
@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from pytest_jupyter_deploy.workspaces.kubectl import (
     kubectl_delete_workspaces_of_templates,
+    kubectl_describe_workspace_state,
     kubectl_get_workspace_pod,
     kubectl_request_workspace_connection,
 )
@@ -113,3 +114,64 @@ class TestKubectlDeleteWorkspacesOfTemplates(unittest.TestCase):
         kubectl_delete_workspaces_of_templates([], "team-a")
 
         mock_run_kubectl.assert_not_called()
+
+
+class TestKubectlDescribeWorkspaceState(unittest.TestCase):
+    @patch("pytest_jupyter_deploy.workspaces.kubectl.run_kubectl")
+    def test_reports_conditions_container_states_and_events(self, mock_run_kubectl: Mock) -> None:
+        workspace = {
+            "status": {
+                "conditions": [{"type": "Degraded", "status": "True", "reason": "PodFailed", "message": "init failed"}]
+            }
+        }
+        pod = {
+            "metadata": {"name": "workspace-ws1-abc"},
+            "status": {
+                "phase": "Pending",
+                "initContainerStatuses": [
+                    {
+                        "name": "user-directories",
+                        "state": {"terminated": {"reason": "Error", "exitCode": 1, "message": "not owned"}},
+                    }
+                ],
+                "containerStatuses": [{"name": "workspace", "state": {"waiting": {"reason": "PodInitializing"}}}],
+            },
+        }
+        events = {
+            "items": [
+                {
+                    "type": "Warning",
+                    "reason": "BackOff",
+                    "involvedObject": {"kind": "Pod", "name": "workspace-ws1-abc"},
+                    "message": "restarting",
+                },
+                {
+                    "type": "Normal",
+                    "reason": "Pulled",
+                    "involvedObject": {"kind": "Pod", "name": "other"},
+                    "message": "x",
+                },
+            ]
+        }
+        mock_run_kubectl.side_effect = [
+            _kubectl_json(workspace),
+            _kubectl_json({"items": [pod]}),
+            _kubectl_json(events),
+        ]
+
+        report = kubectl_describe_workspace_state("ws1", "team-a")
+
+        self.assertIn("condition Degraded=True PodFailed: init failed", report)
+        self.assertIn("pod workspace-ws1-abc: Pending", report)
+        self.assertIn("init user-directories: terminated Error exit=1 not owned", report)
+        self.assertIn("container workspace: waiting PodInitializing", report)
+        self.assertIn("event Warning BackOff Pod/workspace-ws1-abc: restarting", report)
+        self.assertNotIn("other", report)
+
+    @patch("pytest_jupyter_deploy.workspaces.kubectl.run_kubectl")
+    def test_failed_lookups_are_left_out(self, mock_run_kubectl: Mock) -> None:
+        mock_run_kubectl.return_value = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="boom")
+
+        report = kubectl_describe_workspace_state("ws1")
+
+        self.assertEqual(report, "State of workspace default/ws1:\n  workspace: not found")

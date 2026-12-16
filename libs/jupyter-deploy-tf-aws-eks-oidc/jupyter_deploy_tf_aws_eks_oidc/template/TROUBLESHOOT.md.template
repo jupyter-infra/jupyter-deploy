@@ -246,6 +246,14 @@ workspace's `spec.volumes` still names its `<type>-<name>` claim. Removing a vol
 on the file system.
 
 
+## A workspace with a user volume stays in Init
+
+Its `user-directories` init container refuses a `/users.<name>/<uid>` entry that is not the
+owner's own directory, as another uid could read what the owner saves there. Read why:
+`kubectl get pod -n <namespace> -l workspace.jupyter.org/workspace-name=<name> -o jsonpath='{.items[0].status.initContainerStatuses[0].lastState.terminated.message}'`.
+Check the entry as an admin (see below), remove it if it is not the user's, and the kubelet
+retries the init container.
+
 ## Fix files on a shared file system
 
 Root is squashed for workspaces. To delete a leaked secret, `chown -R` after a uid conflict or clear

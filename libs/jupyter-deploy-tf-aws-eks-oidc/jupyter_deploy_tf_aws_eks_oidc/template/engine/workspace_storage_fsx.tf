@@ -1,8 +1,8 @@
 # FSx for Lustre volumes (workspace_volumes_fsx): one FSx for Lustre file system holding
 # every volume. FSx has no access points, so the template creates the roots itself:
 #   /users.<volume>/<uid>          sharing = "user": as on EFS, /users.<volume> is
-#                                  root:root 1733 and each user's workspace creates its
-#                                  own 0700 entry and links ~/<mount point> to it.
+#                                  root:root 1777, the card's init container creates the
+#                                  owner's 0700 entry, mounted at ~/<mount point>.
 #   /namespaces.<volume>/<gid>/    sharing = "namespace": <jd uid>:<namespace gid> 2770,
 #                                  mounted at ~/<mount point> (a Lustre subdirectory mount,
 #                                  so a namespace's claim reaches its own directory only).
@@ -18,7 +18,10 @@
 #           group (so the directory gets that group), when a namespace or volume is added.
 # Neither ever changes an existing directory's contents. The claims render after both.
 # Lustre trusts the uid a client asserts: what keeps a workspace from acting as another
-# user is the cluster's admission controls (pinned identities, locked volumes).
+# user is the cluster's admission controls (pinned identities, locked volumes), and what
+# keeps a workspace process from being a client itself is the workspace-egress
+# NetworkPolicy (no Lustre port) and the cards' sysctl (no port below 1024, which the
+# file servers require of a client).
 locals {
   workspace_fsx_enabled = length(var.workspace_volumes_fsx) > 0
 
@@ -71,6 +74,54 @@ module "workspace_fsx" {
   # reruns on the next apply).
   root_squash   = local.workspace_fsx_root_squash
   combined_tags = merge(local.combined_tags, { (local.workspace_fsx_capacity_tag) = tostring(var.workspace_storage_fsx_size_gib) })
+
+  # Lustre trusts the uid a client asserts: no file server before workspace pods are fenced
+  # off (workspaces.tf, the gate below). The module reads no data source, so nothing defers.
+  depends_on = [helm_release.workspace_isolation, terraform_data.workspace_fsx_gate]
+}
+
+# ── Workload gate ─────────────────────────────────────────────────────────────
+# Once workspace_isolation applies, no workspace pod may bind a port below 1024, the one
+# thing Lustre asks of a client. A pod created before it keeps running as it was, so no FSx
+# file system exists, and no apply goes on with one, while such a pod is left. Read after the
+# release, so that no such pod can start in between (one admitted while the API servers still
+# load the policy is caught by the egress policy, long before the file system exists); when the
+# read only resolves at apply (a first upgrade), the gate still runs before the file system.
+data "kubernetes_resources" "workspace_pods" {
+  for_each = local.workspace_fsx_enabled ? local.workspace_guard_namespaces : toset([])
+
+  api_version    = "v1"
+  kind           = "Pod"
+  namespace      = each.key
+  label_selector = "workspace.jupyter.org/component=workspace"
+
+  depends_on = [helm_release.workspace_isolation]
+}
+
+locals {
+  workspace_fsx_unfenced = [
+    for o in flatten([for ns, d in data.kubernetes_resources.workspace_pods : d.objects]) :
+    "${o.metadata.namespace}/${o.metadata.name}"
+    if !contains([for c in coalesce(try(o.spec.securityContext.sysctls, null), []) : "${try(c.name, "")}=${try(c.value, "")}"], "net.ipv4.ip_unprivileged_port_start=1024")
+  ]
+}
+
+resource "terraform_data" "workspace_fsx_gate" {
+  count = local.workspace_fsx_enabled ? 1 : 0
+
+  # Changes, and so reruns the check at apply, whenever the read resolves only then.
+  input = local.workspace_fsx_unfenced
+
+  lifecycle {
+    precondition {
+      condition = length(local.workspace_fsx_unfenced) == 0
+      error_message = format(
+        "FSx volumes need every workspace pod off the ports below 1024 (Lustre trusts a client bound to one), but %d workspace pods predate the cards' sysctl, e.g. %s: a process there could act as any user on the file system. Clear their workspaces' security contexts (see the workspace_identity_pinned warning) and let them restart, or stop or delete them.",
+        length(local.workspace_fsx_unfenced),
+        join(", ", slice(local.workspace_fsx_unfenced, 0, min(length(local.workspace_fsx_unfenced), local.workspace_sharing_examples))),
+      )
+    }
+  }
 }
 
 # ── Scaffolding ───────────────────────────────────────────────────────────────

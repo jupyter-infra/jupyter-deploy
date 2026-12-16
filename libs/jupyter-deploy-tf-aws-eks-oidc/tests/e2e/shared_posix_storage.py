@@ -71,6 +71,8 @@ class PosixStorageType:
     namespace_root_owner: str
     # Whether a workspace can hard-link files (S3 Files cannot).
     hard_links: bool
+    # The TCP port its file servers listen on, which no workspace may reach.
+    server_port: int
     # The output naming the bucket files sync to, for a file system backed by one (S3 Files).
     bucket_output: str = ""
 
@@ -119,10 +121,14 @@ class PosixStorageType:
         return self.workspace_name(workspace), self.namespace_of(workspace)
 
 
-EFS = PosixStorageType(name="efs", namespace_root_owner="0", hard_links=True)
-FSX = PosixStorageType(name="fsx", namespace_root_owner=JD_UID, hard_links=True)
+EFS = PosixStorageType(name="efs", namespace_root_owner="0", hard_links=True, server_port=2049)
+FSX = PosixStorageType(name="fsx", namespace_root_owner=JD_UID, hard_links=True, server_port=988)
 S3FILES = PosixStorageType(
-    name="s3files", namespace_root_owner="0", hard_links=False, bucket_output="workspace_s3files_bucket_name"
+    name="s3files",
+    namespace_root_owner="0",
+    hard_links=False,
+    server_port=2049,
+    bucket_output="workspace_s3files_bucket_name",
 )
 STORAGE_TYPES = [EFS, FSX, S3FILES]
 # The series hosting the cases of the card that mounts every type: EFS, the fastest series, so
@@ -313,10 +319,24 @@ def shared_listing(e2e_deployment: EndToEndDeployment, storage: PosixStorageType
     return set(run(e2e_deployment, storage, name, "ls -A ~/shared").split())
 
 
-def claim_names(storage: PosixStorageType, name: str) -> list[str]:
+def workspace_volumes(storage: PosixStorageType, name: str) -> list[dict[str, Any]]:
     name, namespace = storage.ref(name)
     workspace = json.loads(run_kubectl("get", "workspace", name, "-n", namespace, "-o", "json", check=True).stdout)
-    return [v.get("persistentVolumeClaimName", "") for v in workspace["spec"].get("volumes", [])]
+    volumes: list[dict[str, Any]] = workspace["spec"].get("volumes", [])
+    return volumes
+
+
+def claim_names(storage: PosixStorageType, name: str) -> list[str]:
+    return [v.get("persistentVolumeClaimName", "") for v in workspace_volumes(storage, name)]
+
+
+def file_server_ips(region: str, file_system_id: str) -> list[str]:
+    """The private IPs of the file system's network interfaces (mount targets, file servers)."""
+    ec2 = boto3.client("ec2", region_name=region)
+    interfaces = ec2.describe_network_interfaces(Filters=[{"Name": "description", "Values": [f"*{file_system_id}*"]}])[
+        "NetworkInterfaces"
+    ]
+    return sorted(i["PrivateIpAddress"] for i in interfaces)
 
 
 def assert_claims_bound(claims: list[str], namespaces: list[str]) -> None:

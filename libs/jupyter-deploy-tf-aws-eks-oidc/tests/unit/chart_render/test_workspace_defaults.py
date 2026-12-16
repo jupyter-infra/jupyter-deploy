@@ -137,7 +137,7 @@ class TestWorkspaceDefaultsTemplatePolicies(unittest.TestCase):
                 with self.subTest(values_file=values_file, template=doc["metadata"]["name"]):
                     context = doc["spec"]["defaultContainerSecurityContext"]
                     self.assertIs(context["runAsNonRoot"], True)
-                    self.assertNotEqual(context["runAsUser"], 0)
+                    self.assertNotEqual(doc["spec"]["defaultPodSecurityContext"]["runAsUser"], 0)
                     self.assertIs(context["allowPrivilegeEscalation"], False)
                     self.assertEqual(context["capabilities"], {"drop": ["ALL"]})
 
@@ -152,6 +152,18 @@ class TestWorkspaceDefaultsTemplatePolicies(unittest.TestCase):
                     self.assertIs(context["runAsNonRoot"], True)
                     self.assertEqual(context["supplementalGroupsPolicy"], "Strict")
 
+    def test_every_template_keeps_its_pods_off_privileged_ports(self) -> None:
+        # Lustre file servers only admit clients whose source port is below 1024.
+        for values_file in self.FIXTURES:
+            for doc in workspace_template_docs(
+                helm_template("charts/workspace-defaults", "workspace-defaults", values_file)
+            ):
+                with self.subTest(values_file=values_file, template=doc["metadata"]["name"]):
+                    self.assertIn(
+                        {"name": "net.ipv4.ip_unprivileged_port_start", "value": "1024"},
+                        doc["spec"]["defaultPodSecurityContext"]["sysctls"],
+                    )
+
     def test_every_template_runs_private_cards_as_the_owner_and_shared_ones_as_the_namespace(self) -> None:
         for values_file in self.FIXTURES:
             for doc in workspace_template_docs(
@@ -160,12 +172,15 @@ class TestWorkspaceDefaultsTemplatePolicies(unittest.TestCase):
                 with self.subTest(values_file=values_file, template=doc["metadata"]["name"]):
                     spec = doc["spec"]
                     container, pod = spec["defaultContainerSecurityContext"], spec["defaultPodSecurityContext"]
+                    # On the pod, so the init container runs as the same identity.
+                    self.assertNotIn("runAsUser", container)
+                    self.assertNotIn("runAsGroup", container)
                     if spec["defaultAccessType"] == "Public":
-                        self.assertEqual((container["runAsUser"], container["runAsGroup"]), (NS_GID, NS_GID))
+                        self.assertEqual((pod["runAsUser"], pod["runAsGroup"]), (NS_GID, NS_GID))
                         self.assertEqual(pod["fsGroup"], NS_GID)
                         self.assertNotIn("supplementalGroups", pod)
                     else:
-                        self.assertEqual((container["runAsUser"], container["runAsGroup"]), (USER_UID, USER_GID))
+                        self.assertEqual((pod["runAsUser"], pod["runAsGroup"]), (USER_UID, USER_GID))
                         self.assertEqual(pod["fsGroup"], USER_GID)
                         self.assertEqual(pod["supplementalGroups"], [NS_GID])
 
@@ -215,7 +230,6 @@ class TestWorkspaceDefaultsSharedCardRender(unittest.TestCase):
                 "defaultAccessType",
                 "defaultOwnershipType",
                 "defaultPodSecurityContext",
-                "defaultContainerSecurityContext",
             },
         )
 
@@ -367,10 +381,37 @@ class TestWorkspaceDefaultsSharedStorageRender(unittest.TestCase):
         self.assertEqual([v["persistentVolumeClaimName"] for v in spec["defaultVolumes"]], ["efs-home", "efs-team"])
         self.assertEqual(spec["volumeOverrides"], {"allow": False})
 
+    def test_private_card_mounts_the_owners_directory_of_the_user_volume_only(self) -> None:
+        volumes = {v["name"]: v for v in self.templates["jupyterlab"]["spec"]["defaultVolumes"]}
+        self.assertEqual(volumes["efs-home"]["subPath"], "{{ .User.Uid }}")
+        self.assertEqual(volumes["efs-home"]["mountPath"], "/home/jovyan/private")
+        self.assertNotIn("subPath", volumes["efs-team"])
+
+    def test_init_container_alone_mounts_the_user_volume_root(self) -> None:
+        spec = self.templates["jupyterlab"]["spec"]
+        (init,) = spec["defaultInitContainers"]
+        self.assertEqual(init["image"], spec["defaultImage"])
+        self.assertEqual(init["volumeMounts"], [{"name": "efs-home", "mountPath": "/mnt/user-volumes/efs-home"}])
+        self.assertNotIn("subPath", init["volumeMounts"][0])
+        self.assertEqual(init["command"][:2], ["/bin/bash", "-c"])
+        self.assertEqual(init["command"][-1], "/mnt/user-volumes")
+        self.assertIn('mkdir -m 0700 "$dir"', init["command"][2])
+        # No identity of its own: it runs as the owner, through the pod security context.
+        self.assertEqual(
+            init["securityContext"],
+            {
+                "runAsNonRoot": True,
+                "allowPrivilegeEscalation": False,
+                "readOnlyRootFilesystem": True,
+                "capabilities": {"drop": ["ALL"]},
+            },
+        )
+
     def test_shared_card_mounts_the_namespace_directory_only(self) -> None:
         spec = self.templates["jupyterlab-shared"]["spec"]
         self.assertEqual([v["persistentVolumeClaimName"] for v in spec["defaultVolumes"]], ["efs-team"])
         self.assertEqual(spec["volumeOverrides"], {"allow": False})
+        self.assertNotIn("defaultInitContainers", spec)
 
     def test_no_claim_without_shared_storage(self) -> None:
         rendered = helm_template(
@@ -536,7 +577,9 @@ class TestWorkspaceDefaultsRemoteAccessRender(unittest.TestCase):
         self.assertNotIn("idleShutdownOverrides", self.vscode["spec"])
 
     def test_network_policy_admits_the_sidecar_port_from_the_traefik_pods_only(self) -> None:
-        policies = docs_of_kind(self.rendered, "NetworkPolicy")
+        policies = [
+            p for p in docs_of_kind(self.rendered, "NetworkPolicy") if p["metadata"]["name"] == "workspace-ingress"
+        ]
         self.assertEqual([p["metadata"]["namespace"] for p in policies], ["default"])
         self.assertEqual(
             policies[0]["spec"]["ingress"],

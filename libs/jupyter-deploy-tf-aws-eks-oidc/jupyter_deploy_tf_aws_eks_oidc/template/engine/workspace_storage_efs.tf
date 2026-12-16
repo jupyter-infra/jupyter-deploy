@@ -8,10 +8,10 @@
 # of a removed one. The roots sit at the top on purpose: EFS creates an access point root's
 # missing parents with that access point's owner and mode, so a setgid parent created for
 # one namespace would hand its group to every other namespace's root.
-#   /users.<volume>/<uid>      sharing = "user": mode 0700, owned by the user. Cards mount
-#                              /users.<volume>, whose mode 1733 lets each user create
-#                              their own directory (the image does on start, and links
-#                              ~/<mount point> to it) but list or remove no one else's.
+#   /users.<volume>/<uid>      sharing = "user": mode 0700, owned by the user, mounted at
+#                              ~/<mount point> (subPath <uid>). The card's init container
+#                              alone mounts /users.<volume> (mode 1777, sticky): it creates
+#                              the owner's directory but removes no one else's.
 #   /ns.<volume>.<ns>/         sharing = "namespace": mode 2770, root:<namespace gid>,
 #                              mounted at ~/<mount point>; every workspace of the namespace
 #                              reads and writes, and new files keep the namespace group.
@@ -85,11 +85,14 @@ resource "aws_efs_access_point" "users" {
     creation_info {
       owner_uid = 0
       owner_gid = 0
-      # Sticky bit (1), rwx for root (7), -wx for group and others (3, 3): any user can
-      # create and enter a directory here but not list the contents, and the sticky bit
-      # stops them deleting or renaming what they don't own. So each user makes their own
-      # /users.<volume>/<uid> but can neither see nor remove anyone else's.
-      permissions = "1733"
+      # 1777: everyone may create and list entries, and the sticky bit (leading 1) lets
+      # only an entry's owner remove or rename it, as in /tmp. The card's init container,
+      # the only one mounting this root, creates the owner's /users.<volume>/<uid> (0700).
+      # The kubelet mounts that entry alone into the workspace (subPath), and first opens
+      # this root for reading. The file-system policy grants root access to admins only,
+      # so the kubelet, root on the node, is nobody (65534) to the file system: the root
+      # must be readable by others.
+      permissions = "1777"
     }
   }
   tags = merge(local.combined_tags, { Name = "${local.resource_name_prefix}-users" })

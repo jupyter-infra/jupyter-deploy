@@ -94,8 +94,14 @@ Lustre), at most one per `sharing` mode; a card mounts one with `<type>-<name>[:
 its `volumes` key, at `~/<mount point>`. `sharing: namespace` (default) is one directory per
 namespace (mode 2770, namespace group: `/ns.<name>.<namespace>`, or `/namespaces.<name>/<gid>` on
 FSx), and `sharing: user` the user's own `/users.<name>/<uid>` in every namespace, which shared
-cards cannot mount. Root is squashed for workspaces, `sharing` is immutable, and removing the last
-volume of a type or `jd down` deletes its file system; with
+cards cannot mount; the card's `user-directories` init container creates it, and the workspace
+mounts it alone. No workspace process is a file-system client itself: the `workspace-egress`
+NetworkPolicy drops Lustre (988, 1018-1023) and NFS (2049) once it applies to a new pod, EFS and
+S3 Files admit the CSI node role only, and Lustre requires a source port below 1024, which the cards'
+sysctl keeps workspace processes from binding (the `jupyter-deploy-workspace-pod-ports` admission
+policy refuses a workspace pod without it once FSx is declared, and only warns before;
+FSx waits for no such pod to be left). Root is squashed for workspaces, `sharing` is immutable,
+and removing the last volume of a type or `jd down` deletes its file system; with
 `workspace_shared_storage_termination_protection: enabled` (the default), `jd config` refuses the
 former. AWS Backup keeps EFS daily backups for 35 days, FSx a final backup.
 

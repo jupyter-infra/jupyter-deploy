@@ -131,6 +131,13 @@ locals {
   combined_tags        = merge(local.default_tags, var.custom_tags)
   cluster_name         = "${var.cluster_name_prefix}-${random_id.postfix.hex}"
   resource_name_prefix = local.cluster_name
+  # The start of the template's bucket names: lowercase (S3), with the cluster name prefix
+  # cut so that "<prefix>-<postfix>-<suffix>-" fits the bucket module's 36 characters,
+  # for any cluster_name_prefix (the random postfix keeps the name unique).
+  # suffix => bucket name prefix.
+  bucket_name_prefixes = {
+    for suffix in ["build", "s3files"] : suffix => "${substr(lower(var.cluster_name_prefix), 0, 36 - length("-${random_id.postfix.hex}-${suffix}-"))}-${random_id.postfix.hex}-${suffix}-"
+  }
 }
 
 locals {

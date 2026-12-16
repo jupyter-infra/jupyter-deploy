@@ -15,7 +15,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from pytest_jupyter_deploy.cli import JDCliError
 from pytest_jupyter_deploy.deployment import EndToEndDeployment
 from pytest_jupyter_deploy.kubernetes.kubectl import run_kubectl
 from pytest_jupyter_deploy.kubernetes.nodes import assert_pods_on_node_pool
@@ -123,12 +122,12 @@ def _assert_card_rtc(
     # bash -c keeps the whole script in the container (jd server exec runs its argument unquoted).
     show = ["jupyter-deploy", "server", "exec", "--name", name, "--scope", NAMESPACE, "--"]
     show.append(f"bash -c 'cd ~ && uv pip show {RTC_PACKAGE}'")
-    try:
+    if enabled:
         e2e_deployment.cli.run_command(show)
-        installed = True
-    except JDCliError:
-        installed = False
-    assert installed == enabled, f"{RTC_PACKAGE} installed={installed} in {name}, expected {enabled}"
+    else:
+        # Any failure raises (exec not ready, quoting): only uv's own answer proves the package is absent.
+        out = e2e_deployment.cli.run_command_expecting_failure(show)
+        assert "not found" in out.lower(), f"{RTC_PACKAGE} check in {name} failed for another reason: {out}"
 
     patch = json.dumps({"spec": {"env": [{"name": RTC_ENV_NAME, "value": str(not enabled).lower()}]}})
     result = run_kubectl(
