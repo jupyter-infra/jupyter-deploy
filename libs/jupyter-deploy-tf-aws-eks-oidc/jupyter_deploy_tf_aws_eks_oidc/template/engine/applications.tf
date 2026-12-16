@@ -1,7 +1,7 @@
 module "build_artifacts_bucket" {
   source = "./modules/s3_bucket"
 
-  bucket_name_prefix = "${local.resource_name_prefix}-build-"
+  bucket_name_prefix = local.bucket_name_prefixes["build"]
   combined_tags      = local.combined_tags
 }
 
