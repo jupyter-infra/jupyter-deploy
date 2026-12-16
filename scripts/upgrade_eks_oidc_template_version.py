@@ -60,7 +60,7 @@ def main() -> None:
         for app_name in ("jupyterlab", "vscode", "ws-proxy"):
             set_app_image_name_version(defaults_file, app_name, pep440_version)
 
-    chart_dirs = ["workspace-defaults", "github-rbac", "fsx-scaffold"]
+    chart_dirs = ["workspace-defaults", "github-rbac", "fsx-scaffold", "workspace-isolation"]
     for chart_dir in chart_dirs:
         set_chart_version(template_path / "charts" / chart_dir / "Chart.yaml", semver_version)
 
