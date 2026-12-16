@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import unittest
 from unittest.mock import Mock, patch
@@ -233,7 +234,7 @@ class TestVolumeShow(unittest.TestCase):
     @patch("jupyter_deploy.cli.volume_app.volume_handler.VolumeHandler")
     def test_show_json_omits_an_unreported_capacity(self, mock_handler_cls: Mock, mock_project_dir: Mock) -> None:
         """Absent, not "": a key holding an empty size would read as a volume of size zero."""
-        detail = VolumeDetail(**{**vars(_DETAIL), "capacity": None})
+        detail = dataclasses.replace(_DETAIL, capacity=None)
         mock_handler_cls.return_value.show_volume.return_value = detail
 
         result = self.runner.invoke(volume_app, ["show", "--name", "home", "--json"])
@@ -247,17 +248,15 @@ class TestVolumeShow(unittest.TestCase):
         self, mock_handler_cls: Mock, mock_project_dir: Mock
     ) -> None:
         """An EFS mount's rendering: a `backup_id` that says so, and no state or timestamp keys at all."""
-        detail = VolumeDetail(
-            **{
-                **vars(_DETAIL),
-                "zone": "regional",
-                "capacity": "elastic",
-                "volume_class": "efs",
-                "volume_type": "generalPurpose",
-                "backup_id": "not needed",
-                "backup_state": None,
-                "backup_timestamp": None,
-            }
+        detail = dataclasses.replace(
+            _DETAIL,
+            zone="regional",
+            capacity="elastic",
+            volume_class="efs",
+            volume_type="generalPurpose",
+            backup_id="not needed",
+            backup_state=None,
+            backup_timestamp=None,
         )
         mock_handler_cls.return_value.show_volume.return_value = detail
 
