@@ -1,12 +1,21 @@
 #!/bin/bash
 # Starts the workspace application under the uid the template assigns: the owner's on
-# private cards, the namespace's on shared ones. Neither is in the image's /etc/passwd,
-# so the first start appends an entry naming the uid "jovyan", and the namespace group
-# after the namespace, for every process of the container, `jd server exec` included.
-# The image leaves both files writable: the container runs a single uid that can never
-# become root (runAsNonRoot, no privilege escalation, no capabilities), so the entries
-# grant nothing. Then links each user volume the card mounts to the user's own
-# directory in it.
+# private cards, the namespace's on shared ones.
+#
+# Neither uid is in the image's /etc/passwd, and a process whose uid has no entry has no
+# user name: the shell prompt shows "I have no name!", `whoami` and `id -un` fail, and
+# tools that look the user up (git, ssh, some pip and conda paths) break. So the first
+# start appends an entry naming the uid "jovyan". It also names each group of the
+# process, so that `ls -l` on a namespace's shared directory shows the namespace's name
+# rather than a bare number. The entries hold for every process of the container,
+# `jd server exec` included.
+#
+# The image leaves both files writable, which is safe: the container runs a single uid
+# that can never become root (runAsNonRoot, no privilege escalation, no capabilities),
+# so an entry only names the uid the process already runs as and grants nothing.
+#
+# Per-user volumes need nothing here: the card mounts the owner's own directory of each
+# at ~/<mount point>, and its init container creates that directory before this starts.
 # Keep in sync with the copy in the other applications/ image.
 set -euo pipefail
 
@@ -28,45 +37,6 @@ for g in $(id -G); do
         else
             echo "jovyan:x:${g}:" >>/etc/group
         fi
-    fi
-done
-
-# The card mounts each user volume at /mnt/shared-storage/<mount point>: a directory each
-# user may create an entry in, but neither list nor remove another's (mode 1733). The
-# entrypoint creates the user's own entry, named after the uid, and links ~/<mount point>
-# to it, where the file browser shows it. A uid is the same in every workspace of its
-# user: a second private workspace, or one recreated after a delete, finds the entry
-# already there and links the same directory, so all of a user's private workspaces
-# share it, live (EFS mounts in many pods at once). A failure only warns: the
-# application starts either way.
-# TODO: drop once the operator mounts each user's own directory (jupyter-infra/jupyter-k8s#525).
-link_user_volume() {
-    local root=$1 link=$2 own="$1/$uid"
-    # Already there on a later start or in another of the user's workspaces: keep it.
-    mkdir -m 0700 "$own" 2>/dev/null || true
-    if [ "$(stat -c %u "$own" 2>/dev/null)" != "$uid" ]; then
-        # A link a previous start left would lead into the other user's directory: drop it.
-        if [ -L "$link" ]; then rm -f "$link"; fi
-        echo "WARNING: $own is missing or belongs to another user; $link is not linked. Ask an administrator to remove it." >&2
-    elif [ -e "$link" ] && [ ! -L "$link" ]; then
-        echo "WARNING: $link exists and is not a link; rename it to link your volume there." >&2
-    else
-        # Re-tighten the entry, then point ~/<mount point> at it: -f replaces the link a
-        # previous start left, -n replaces the link itself rather than creating one inside
-        # the directory it points to. The link lives on the home volume, so it survives
-        # restarts; this refreshes it on every start.
-        chmod 0700 "$own" && ln -sfn "$own" "$link"
-    fi
-}
-# Links left by a volume the card no longer mounts point nowhere: drop them.
-for l in "$HOME"/* "$HOME"/.[!.]*; do
-    if [ -L "$l" ] && [ ! -e "$l" ] && [[ "$(readlink "$l")" == /mnt/shared-storage/* ]]; then
-        rm -f "$l"
-    fi
-done
-for root in /mnt/shared-storage/* /mnt/shared-storage/.[!.]*; do
-    if [ -d "$root" ]; then
-        link_user_volume "$root" "$HOME/${root##*/}" || echo "WARNING: could not link $HOME/${root##*/} to its volume." >&2
     fi
 done
 
