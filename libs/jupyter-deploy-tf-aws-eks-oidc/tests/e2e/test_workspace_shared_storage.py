@@ -5,7 +5,7 @@ them, a namespace a per type offering its cards and a namespace b offering every
 + jd up). Each type then runs the
 same series of ordered cases, all types at once: each of two users gets a private and a shared
 workspace, plus Alice's other workspaces in both namespaces. The private cards mount the user's
-own directory (linked at ~/private) and the namespace's (~/shared); the shared cards the
+own directory (mounted at ~/private) and the namespace's (~/shared); the shared cards the
 namespace's only. The EFS series also hosts a card mounting every type, for what only shows when
 one pod mounts them all. The last case restores the deployment's values, deleting the file systems;
 the guard restores them if a case leaves the window open.
@@ -38,8 +38,8 @@ from pytest_jupyter_deploy.workspaces.kubectl import (
 from .constants import (
     ORDER_SHARED_STORAGE,
     SHARED_STORAGE_NAMESPACE_MOUNT,
-    SHARED_STORAGE_PRIVATE_LINK,
-    SHARED_STORAGE_USERS_MOUNT,
+    SHARED_STORAGE_PRIVATE_MOUNT,
+    SHARED_STORAGE_USERS_INIT_ROOT,
     STORAGE_NAMESPACE_VOLUME,
     STORAGE_TERMINATION_PROTECTION,
     STORAGE_USER_A,
@@ -76,6 +76,7 @@ from .shared_posix_storage import (
     delete_workspaces,
     each_series,
     fails,
+    file_server_ips,
     head,
     namespace_gid,
     run,
@@ -88,6 +89,7 @@ from .shared_posix_storage import (
     window_variables,
     window_workspaces,
     with_window_cards,
+    workspace_volumes,
 )
 
 ALL_STORAGE_USERS = {STORAGE_WORKSPACE_ALL_A: STORAGE_USER_A, STORAGE_WORKSPACE_ALL_B: STORAGE_USER_B}
@@ -103,13 +105,9 @@ def _team(name: str) -> str:
     return f"/home/jovyan/{name}"
 
 
-def _private_link(name: str) -> str:
-    """Where the all-types card links the user's directory on the type's user volume."""
+def _private(name: str) -> str:
+    """Where the all-types card mounts the user's directory on the type's user volume."""
     return f"/home/jovyan/{name}-private"
-
-
-def _private_root(name: str) -> str:
-    return f"/mnt/shared-storage/{name}-private"
 
 
 def _write_from_jupyterlab(
@@ -224,8 +222,14 @@ class TestSharedStorage:
             for name in [*PRIVATE_WORKSPACES.values(), STORAGE_WORKSPACE_A_NS_B]:
                 assert claim_names(storage, name) == [storage.users_claim, storage.namespace_claim]
                 uid = uid_of(e2e_deployment, storage, name)
-                link = run(e2e_deployment, storage, name, f"readlink {SHARED_STORAGE_PRIVATE_LINK}")
-                assert link == f"{SHARED_STORAGE_USERS_MOUNT}/{uid}"
+                # The operator resolved the card's subPath to the owner's own directory.
+                volumes = {v["persistentVolumeClaimName"]: v for v in workspace_volumes(storage, name)}
+                assert volumes[storage.users_claim].get("subPath") == uid, volumes
+                assert "subPath" not in volumes[storage.namespace_claim], volumes
+                # The mount point is a real directory owned by the user, with mode 700 so
+                # nobody else can enter it.
+                stat = run(e2e_deployment, storage, name, f"stat -c %F:%u:%a {SHARED_STORAGE_PRIVATE_MOUNT}")
+                assert stat == f"directory:{uid}:700"
             for name in [*SHARED_WORKSPACES.values(), STORAGE_WORKSPACE_SHARED_A_2, STORAGE_WORKSPACE_SHARED_A_NS_B]:
                 assert claim_names(storage, name) == [storage.namespace_claim]
 
@@ -263,14 +267,14 @@ class TestSharedStorage:
             for who, name in PRIVATE_WORKSPACES.items():
                 run(e2e_deployment, storage, name, f"echo secret-{who} > ~/private/{PRIVATE_FILE}")
                 assert run(e2e_deployment, storage, name, f"stat -c %u ~/private/{PRIVATE_FILE}") == uids[who]
-                directory = f"{SHARED_STORAGE_USERS_MOUNT}/{uids[who]}"
-                assert run(e2e_deployment, storage, name, f"stat -c %u:%a {directory}") == f"{uids[who]}:700"
 
+            # Each mounts its own directory alone: the users directory, where the other's lives, is
+            # mounted by the init container only, and ~/private holds the owner's file only.
             for who, other in (("alice", "bob"), ("bob", "alice")):
                 name = PRIVATE_WORKSPACES[who]
-                fails(e2e_deployment, storage, name, f"ls {SHARED_STORAGE_USERS_MOUNT}")
-                fails(e2e_deployment, storage, name, f"ls {SHARED_STORAGE_USERS_MOUNT}/{uids[other]}")
-                fails(e2e_deployment, storage, name, f"cat {SHARED_STORAGE_USERS_MOUNT}/{uids[other]}/{PRIVATE_FILE}")
+                assert run(e2e_deployment, storage, name, f"head -1 ~/private/{PRIVATE_FILE}") == f"secret-{who}"
+                fails(e2e_deployment, storage, name, f"test -e {SHARED_STORAGE_USERS_INIT_ROOT}")
+                fails(e2e_deployment, storage, name, f"grep -q {uids[other]} /proc/self/mountinfo")
 
         each_series(storages, series)
 
@@ -282,8 +286,8 @@ class TestSharedStorage:
 
         def series(storage: PosixStorageType) -> None:
             for name in SHARED_WORKSPACES.values():
-                fails(e2e_deployment, storage, name, f"test -e {SHARED_STORAGE_USERS_MOUNT}")
-                fails(e2e_deployment, storage, name, f"test -e {SHARED_STORAGE_PRIVATE_LINK}")
+                fails(e2e_deployment, storage, name, f"test -e {SHARED_STORAGE_USERS_INIT_ROOT}")
+                fails(e2e_deployment, storage, name, f"test -e {SHARED_STORAGE_PRIVATE_MOUNT}")
 
         each_series(storages, series)
 
@@ -324,22 +328,21 @@ class TestSharedStorage:
     @pytest.mark.order(ORDER_SHARED_STORAGE + 3)
     @pytest.mark.usefixtures("all_storage")
     def test_user_gets_a_private_directory_on_every_user_volume(self, e2e_deployment: EndToEndDeployment) -> None:
-        """On the all-types card, the entrypoint links each user volume to the user's own 0700 directory.
+        """On the all-types card, the init container creates the user's own 0700 directory on each user volume.
 
-        The other user cannot read it.
+        The workspace mounts that directory alone; the other user mounts their own, where the file is not.
         """
         storage = ALL_STORAGE_SERIES
 
         def each_type(volumes: PosixStorageType) -> None:
             uid = uid_of(e2e_deployment, storage, STORAGE_WORKSPACE_ALL_A)
-            own = f"{_private_root(volumes.name)}/{uid}"
+            own = _private(volumes.name)
             assert (
-                run(e2e_deployment, storage, STORAGE_WORKSPACE_ALL_A, f"readlink {_private_link(volumes.name)}") == own
+                run(e2e_deployment, storage, STORAGE_WORKSPACE_ALL_A, f"stat -c %F:%u:%a {own}")
+                == f"directory:{uid}:700"
             )
-            assert run(e2e_deployment, storage, STORAGE_WORKSPACE_ALL_A, f"stat -c %u:%a {own}") == f"{uid}:700"
-            secret = f"echo secret-{volumes.name} > {_private_link(volumes.name)}/secret.txt"
-            run(e2e_deployment, storage, STORAGE_WORKSPACE_ALL_A, secret)
-            fails(e2e_deployment, storage, STORAGE_WORKSPACE_ALL_B, f"cat {own}/secret.txt")
+            run(e2e_deployment, storage, STORAGE_WORKSPACE_ALL_A, f"echo secret-{volumes.name} > {own}/secret.txt")
+            fails(e2e_deployment, storage, STORAGE_WORKSPACE_ALL_B, f"test -e {own}/secret.txt")
 
         each_series(STORAGE_TYPES, each_type)
 
@@ -410,6 +413,31 @@ class TestSharedStorage:
             fails(e2e_deployment, storage, STORAGE_WORKSPACE_A, f"chown $(id -u) {SHARED_STORAGE_NAMESPACE_MOUNT}")
             owner = run(e2e_deployment, storage, STORAGE_WORKSPACE_A, f"stat -c %u {SHARED_STORAGE_NAMESPACE_MOUNT}")
             assert owner == storage.namespace_root_owner
+
+        each_series(storages, series)
+
+    @pytest.mark.order(ORDER_SHARED_STORAGE + 4)
+    def test_workspaces_cannot_reach_the_file_servers(
+        self, e2e_deployment: EndToEndDeployment, storages: list[PosixStorageType]
+    ) -> None:
+        """No workspace process can talk to a file server itself, which would let it assert any uid.
+
+        The node mounts the volumes; a workspace connection to a file server port is dropped, while the
+        workspace still reaches the cluster API. Nor can it bind a port below 1024, which Lustre requires.
+        """
+        region = e2e_deployment.cli.get_str_output("region")
+
+        def series(storage: PosixStorageType) -> None:
+            ips = file_server_ips(region, e2e_deployment.cli.get_str_output(storage.file_system_output))
+            assert ips, f"no network interface found for the {storage.name} file system"
+            for name in (STORAGE_WORKSPACE_A, STORAGE_WORKSPACE_SHARED_A):
+                run(e2e_deployment, storage, name, 'timeout 10 bash -c "exec 3<>/dev/tcp/kubernetes.default.svc/443"')
+                for ip in ips:
+                    connect = f'timeout 10 bash -c "exec 3<>/dev/tcp/{ip}/{storage.server_port}"'
+                    fails(e2e_deployment, storage, name, connect)
+                assert run(e2e_deployment, storage, name, "cat /proc/sys/net/ipv4/ip_unprivileged_port_start") == "1024"
+                bind = 'python3 -c "import socket; socket.socket().bind((str(), 1023))"'
+                fails(e2e_deployment, storage, name, bind)
 
         each_series(storages, series)
 
@@ -514,9 +542,7 @@ class TestSharedStorage:
         create(storage, STORAGE_WORKSPACE_ALL_A, STORAGE_USER_A, impersonation_group)
         await_running(e2e_deployment, storage, STORAGE_WORKSPACE_ALL_A)
         for volumes in STORAGE_TYPES:
-            secret = run(
-                e2e_deployment, storage, STORAGE_WORKSPACE_ALL_A, f"cat {_private_link(volumes.name)}/secret.txt"
-            )
+            secret = run(e2e_deployment, storage, STORAGE_WORKSPACE_ALL_A, f"cat {_private(volumes.name)}/secret.txt")
             assert secret == f"secret-{volumes.name}"
             team = run(e2e_deployment, storage, STORAGE_WORKSPACE_ALL_A, f"cat {_team(volumes.name)}/e2e-combined.txt")
             assert team == f"from-{volumes.name}"
@@ -530,8 +556,8 @@ class TestSharedStorage:
         def series(storage: PosixStorageType) -> None:
             uid = uid_of(e2e_deployment, storage, STORAGE_WORKSPACE_A)
             assert uid_of(e2e_deployment, storage, STORAGE_WORKSPACE_A_NS_B) == uid
-            link = run(e2e_deployment, storage, STORAGE_WORKSPACE_A_NS_B, f"readlink {SHARED_STORAGE_PRIVATE_LINK}")
-            assert link == f"{SHARED_STORAGE_USERS_MOUNT}/{uid}"
+            volumes = {v["persistentVolumeClaimName"]: v for v in workspace_volumes(storage, STORAGE_WORKSPACE_A_NS_B)}
+            assert volumes[storage.users_claim].get("subPath") == uid, volumes
 
             path = f"~/private/{PRIVATE_FILE}"
             assert run(e2e_deployment, storage, STORAGE_WORKSPACE_A_NS_B, f"head -1 {path}") == "secret-alice"

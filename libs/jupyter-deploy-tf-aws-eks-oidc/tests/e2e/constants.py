@@ -133,7 +133,7 @@ WORKSPACE_APP_PORT = 8888
 # Ordered mutating cases of the POSIX shared storage (test_workspace_shared_storage.py): one
 # window, after the remote-access modules, declaring volumes of every file system type at once.
 ORDER_SHARED_STORAGE = 50
-# The two volumes of each type: the user's own (sharing = "user", linked at ~/private) and
+# The two volumes of each type: the user's own (sharing = "user", mounted at ~/private) and
 # the namespace's (~/shared). The private cards mount both, the shared cards the namespace's.
 STORAGE_VOLUMES = [
     {"name": "home", "sharing": "user", "default_mount_point": "private"},
@@ -144,8 +144,9 @@ STORAGE_NAMESPACE_VOLUME = "team"
 # Refuses the plan that removes the last volume, so the window lifts it for its last apply.
 STORAGE_TERMINATION_PROTECTION = "workspace_shared_storage_termination_protection"
 # Where the cards mount the volumes.
-SHARED_STORAGE_USERS_MOUNT = "/mnt/shared-storage/private"
-SHARED_STORAGE_PRIVATE_LINK = "/home/jovyan/private"
+SHARED_STORAGE_PRIVATE_MOUNT = "/home/jovyan/private"
+# Where the cards' init container alone mounts the users directories (the chart's userVolumesRoot).
+SHARED_STORAGE_USERS_INIT_ROOT = "/mnt/user-volumes"
 SHARED_STORAGE_NAMESPACE_MOUNT = "/home/jovyan/shared"
 # Two users, each with a private workspace and a shared one, in each type's namespace a.
 STORAGE_USER_A = IMPERSONATED_USER
