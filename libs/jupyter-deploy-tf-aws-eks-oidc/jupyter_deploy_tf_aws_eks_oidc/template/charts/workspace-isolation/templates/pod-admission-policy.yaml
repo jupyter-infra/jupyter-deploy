@@ -1,0 +1,42 @@
+{{- /*
+Refuses every workspace pod (operator label), in any namespace, that lets its processes bind a
+port below 1024: Lustre trusts the uid
+a client asserts once its source port is below 1024, and containerd lifts the kernel's limit
+(net.ipv4.ip_unprivileged_port_start=0). The cards set it back to 1024; this refuses a pod from
+anything else, such as a workspace created before, or the ReplicaSet of its old pod template,
+so that none ever runs beside the FSx file system (which waits for this release). A workspace
+pod's sysctls cannot change once created.
+*/}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: jupyter-deploy-workspace-pod-ports
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    # resourceRules is an atomic list: a field the server defaults inside it (scope)
+    # makes every kubectl apply replace the list, so the rule spells out each one.
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+        scope: "*"
+    objectSelector:
+      matchLabels:
+        workspace.jupyter.org/component: workspace
+  validations:
+    - expression: >-
+        has(object.spec.securityContext) && has(object.spec.securityContext.sysctls) &&
+        object.spec.securityContext.sysctls.exists(s, s.name == 'net.ipv4.ip_unprivileged_port_start' && s.value == '1024')
+      message: >-
+        a workspace pod must set net.ipv4.ip_unprivileged_port_start=1024; its workspace predates its
+        card's security contexts: clear them so the card's apply (see the workspace_identity_pinned warning).
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: jupyter-deploy-workspace-pod-ports
+spec:
+  policyName: jupyter-deploy-workspace-pod-ports
+  validationActions: ["Deny"]

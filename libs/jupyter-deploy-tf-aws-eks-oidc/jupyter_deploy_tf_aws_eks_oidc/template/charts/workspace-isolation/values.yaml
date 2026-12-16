@@ -1,0 +1,14 @@
+# -- Namespaces where workspaces run; one workspace-egress NetworkPolicy is created in each.
+workspaceNamespaces:
+  - default
+# -- TCP ports (port, optional endPort) workspace pods may connect to, anywhere: every
+# port but the shared file servers' (Lustre 988 and 1018-1023, NFS 2049). UDP stays open.
+egressTcpPorts:
+  - port: 1
+    endPort: 987
+  - port: 989
+    endPort: 1017
+  - port: 1024
+    endPort: 2048
+  - port: 2050
+    endPort: 65535
