@@ -64,6 +64,7 @@ The JupyterLab image ships the Claude Code and Codex CLIs, at the versions pinne
 Bedrock with the workspace's own credentials; see [Bedrock access](#bedrock-access).
 
 Real-time collaboration (**jupyter-server-documents**) runs on shared cards only; private cards do not install it.
+A workspace created on an earlier template version keeps its image, collaboration included, until a cluster admin patches its `spec.image`, which also refills the card's environment.
 
 With `enable_default_vscode_app = true`, the template also builds the VS Code image from
 `applications/vscode/`: the same base and coding agents, with the SSH server from the
@@ -127,6 +128,7 @@ The template installs the following Helm releases:
 | nvidia-device-plugin | `kube-system` | Registers GPU capacity on GPU pool nodes (optional; a pool entry setting `accelerator = "nvidia"` pulls it in) |
 | github-rbac (local) | Shared namespace | Namespace-scoped RBAC for the GitHub teams of each workspace namespace |
 | workspace-defaults (local) | Shared namespace | `WorkspaceTemplate`s and workspace-ingress NetworkPolicy in each workspace namespace |
+| workspace-isolation (local) | Shared namespace | Keeps workspace pods off the shared file servers: workspace-egress NetworkPolicy in each workspace namespace, and an admission policy refusing workspace pods that may bind ports below 1024 |
 
 The template pulls the operator, router, and Karpenter charts from OCI or public Helm repositories. Override the chart versions and OCI references to test against a staging registry.
 
