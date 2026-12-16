@@ -24,13 +24,13 @@ locals {
   workspace_ingress_router_pod_labels = { app = "traefik", component = "router" }
 }
 
-# The jupyter-k8s chart that enforces what every card pins (sharing types and
-# security contexts): an older CRD prunes those fields, so the pins would silently
-# not apply. helm.tf checks the result in the operator release's precondition.
+# The jupyter-k8s chart that enforces what every card pins (sharing types, security
+# contexts, volumes) and resolves the user volumes' subPath templates (0.5.1): an older
+# CRD prunes those fields, so the pins would silently not apply. helm.tf checks the result in the operator release's precondition.
 module "operator_chart_floor_template_policies" {
   source        = "./modules/chart_floor"
   chart_version = var.workspace_operator_chart_version
-  floor         = [0, 5, 0]
+  floor         = [0, 5, 1]
 }
 
 # ── Workspace namespaces ──────────────────────────────────────────────────────
@@ -424,9 +424,11 @@ locals {
         isDefault     = name == local.workspace_default_card ? "true" : "false"
         accessType    = local.workspace_access_types[lookup(b.config, "access", "private")].accessType
         ownershipType = local.workspace_access_types[lookup(b.config, "access", "private")].ownershipType
-        # The card's storage (workspace_storage.tf).
-        volumes = local.workspace_card_volumes[name]
-        baseEnv = concat(local.workspace_base_cards[b.app].baseEnv, local.workspace_card_rtc_env[name])
+        # The card's storage (workspace_storage.tf): the volumes, and the user volumes whose
+        # directory its init container creates.
+        volumes     = local.workspace_card_volumes[name]
+        userVolumes = local.workspace_card_user_volumes[name]
+        baseEnv     = concat(local.workspace_base_cards[b.app].baseEnv, local.workspace_card_rtc_env[name])
         # Locks the RTC entry: the operator refuses a workspace setting another value, and its
         # defaulting refills the entry when a workspace drops it.
         envRequirements = [for e in local.workspace_card_rtc_env[name] : { name = e.name, required = true, regex = "^${e.value}$" }]
@@ -682,15 +684,21 @@ check "workspace_sharing_types_pinned" {
 }
 
 # ── Pinned identity warning ───────────────────────────────────────────────────
-# Cards resolve each workspace's uid (its owner's, or its namespace's on a shared card).
-# A workspace created before (uid 1000) keeps running, but its next start fails the pin
-# until its security contexts are cleared. Its home files keep uid 1000: group-writable,
-# yet tools that check ownership (e.g. git's safe.directory) see another user.
+# Cards resolve each workspace's uid (its owner's, or its namespace's on a shared card) on
+# the pod security context, with the sysctl that keeps it off privileged ports, and give a
+# user volume's card its init container. A workspace created before keeps the security
+# contexts, volumes and init containers it was created with (the operator fills them only
+# while empty): it keeps running without those protections, and its next start fails the
+# pins until they are cleared. Its home files may keep uid 1000: group-writable, yet tools
+# that check ownership (e.g. git's safe.directory) see another user.
 locals {
   workspace_identity_unpinned = [
     for w in flatten([for ns, d in data.kubernetes_resources.live_workspaces : d.objects]) :
     "${w.metadata.namespace}/${w.metadata.name}"
-    if tostring(try(w.spec.containerSecurityContext.runAsUser, "")) == "1000"
+    if tostring(try(w.spec.containerSecurityContext.runAsUser, "")) == "1000" || !contains(
+      [for c in coalesce(try(w.spec.podSecurityContext.sysctls, null), []) : "${try(c.name, "")}=${try(c.value, "")}"],
+      "net.ipv4.ip_unprivileged_port_start=1024",
+    )
   ]
 }
 
@@ -698,12 +706,35 @@ check "workspace_identity_pinned" {
   assert {
     condition = length(local.workspace_identity_unpinned) == 0
     error_message = format(
-      "%d workspaces run as uid 1000, which their card no longer pins: the operator refuses to start them again, e.g. %s%s. As a cluster admin, clear their security contexts so the card's apply: kubectl patch workspace <name> -n <namespace> --type json -p '[{\"op\":\"remove\",\"path\":\"/spec/podSecurityContext\"},{\"op\":\"remove\",\"path\":\"/spec/containerSecurityContext\"}]'; or recreate them.",
+      "%d workspaces predate their card's security contexts, volumes or init container: they run without its protections, and the operator refuses to start them again, e.g. %s%s. As a cluster admin, clear them so the card's apply (a running workspace restarts): kubectl patch workspace <name> -n <namespace> --type merge -p '{\"spec\":{\"podSecurityContext\":null,\"containerSecurityContext\":null,\"volumes\":null,\"initContainers\":null}}'; or recreate them.",
       length(local.workspace_identity_unpinned),
       join(", ", slice(local.workspace_identity_unpinned, 0, min(length(local.workspace_identity_unpinned), local.workspace_sharing_examples))),
       length(local.workspace_identity_unpinned) > local.workspace_sharing_examples ? " (and ${length(local.workspace_identity_unpinned) - local.workspace_sharing_examples} more)" : "",
     )
   }
+}
+
+# What keeps workspace processes from being shared file-system clients themselves, in a
+# release of its own so that the FSx file system, which trusts the uid a client asserts, is
+# created after it (workspace_storage_fsx.tf): the workspace-egress NetworkPolicy of every
+# workspace namespace (no file server port) and the admission policy refusing a workspace
+# pod that may bind a port below 1024, all Lustre asks of a client.
+resource "helm_release" "workspace_isolation" {
+  name             = "workspace-isolation"
+  chart            = "${path.module}/../charts/workspace-isolation"
+  namespace        = local.release_namespaces.shared
+  create_namespace = false
+
+  # Every namespace a workspace pod may be found in (the FSx gate reads the same ones); the
+  # admission policy covers workspace pods in any namespace.
+  set = [
+    for idx, ns in sort(tolist(local.workspace_guard_namespaces)) : {
+      name  = "workspaceNamespaces[${idx}]"
+      value = ns
+    }
+  ]
+
+  depends_on = [kubernetes_namespace_v1.shared, kubernetes_namespace_v1.workspaces]
 }
 
 resource "helm_release" "workspace_defaults" {
