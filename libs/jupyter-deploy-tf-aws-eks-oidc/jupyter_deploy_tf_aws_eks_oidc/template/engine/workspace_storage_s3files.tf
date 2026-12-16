@@ -27,7 +27,7 @@ locals {
   workspace_s3files_ns_volume   = try([for n, v in local.workspace_s3files_volumes : n if v.sharing == "namespace"][0], "")
 
   # The Name tag of the bucket, which the termination protection looks up.
-  workspace_s3files_bucket_name_prefix = "${local.resource_name_prefix}-s3files-"
+  workspace_s3files_bucket_name_prefix = local.bucket_name_prefixes["s3files"]
 }
 
 module "workspace_s3files" {
@@ -59,11 +59,12 @@ resource "aws_s3files_access_point" "users" {
     creation_permissions {
       owner_uid = 0
       owner_gid = 0
-      # Sticky bit (1), rwx for root (7), -wx for group and others (3, 3): any user can
-      # create and enter a directory here but not list the contents, and the sticky bit
-      # stops them deleting or renaming what they don't own. So each user makes their own
-      # /users.<volume>/<uid> but can neither see nor remove anyone else's.
-      permissions = "1733"
+      # Sticky bit (1), rwx for everyone (7, 7, 7): the card's init container, the only
+      # one mounting this root, creates the owner's /users.<volume>/<uid> here, and the
+      # sticky bit stops it deleting or renaming what the owner doesn't own. Read access
+      # is the kubelet's: it opens this root to mount <uid> alone in the workspace (subPath),
+      # as the squashed root user.
+      permissions = "1777"
     }
   }
   tags = merge(local.combined_tags, { Name = "${local.resource_name_prefix}-s3files-users" })

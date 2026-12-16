@@ -8,10 +8,10 @@
 # of a removed one. The roots sit at the top on purpose: EFS creates an access point root's
 # missing parents with that access point's owner and mode, so a setgid parent created for
 # one namespace would hand its group to every other namespace's root.
-#   /users.<volume>/<uid>      sharing = "user": mode 0700, owned by the user. Cards mount
-#                              /users.<volume>, whose mode 1733 lets each user create
-#                              their own directory (the image does on start, and links
-#                              ~/<mount point> to it) but list or remove no one else's.
+#   /users.<volume>/<uid>      sharing = "user": mode 0700, owned by the user, mounted at
+#                              ~/<mount point> (subPath <uid>). The card's init container
+#                              alone mounts /users.<volume> (mode 1777, sticky): it creates
+#                              the owner's directory but removes no one else's.
 #   /ns.<volume>.<ns>/         sharing = "namespace": mode 2770, root:<namespace gid>,
 #                              mounted at ~/<mount point>; every workspace of the namespace
 #                              reads and writes, and new files keep the namespace group.
@@ -85,11 +85,12 @@ resource "aws_efs_access_point" "users" {
     creation_info {
       owner_uid = 0
       owner_gid = 0
-      # Sticky bit (1), rwx for root (7), -wx for group and others (3, 3): any user can
-      # create and enter a directory here but not list the contents, and the sticky bit
-      # stops them deleting or renaming what they don't own. So each user makes their own
-      # /users.<volume>/<uid> but can neither see nor remove anyone else's.
-      permissions = "1733"
+      # Sticky bit (1), rwx for everyone (7, 7, 7): the card's init container, the only
+      # one mounting this root, creates the owner's /users.<volume>/<uid> here, and the
+      # sticky bit stops it deleting or renaming what the owner doesn't own. Read access
+      # is the kubelet's: it opens this root to mount <uid> alone in the workspace (subPath),
+      # as the squashed root user.
+      permissions = "1777"
     }
   }
   tags = merge(local.combined_tags, { Name = "${local.resource_name_prefix}-users" })

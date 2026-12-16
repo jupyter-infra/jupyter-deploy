@@ -42,7 +42,7 @@ class TestFsxScaffoldRootRender(unittest.TestCase):
         script = container["command"][-1]
         self.assertLess(script.index("root is still squashed"), script.index("mkdir"))
         for line in (
-            "chmod 1733 /fsx/users.home",
+            "chmod 1777 /fsx/users.home",
             "chown 1343225856:0 /fsx/namespaces.team",
             "chmod 0755 /fsx/namespaces.team",
         ):
