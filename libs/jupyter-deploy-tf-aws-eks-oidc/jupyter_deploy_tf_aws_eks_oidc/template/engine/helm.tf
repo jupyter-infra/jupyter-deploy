@@ -110,7 +110,7 @@ resource "helm_release" "jupyter_k8s" {
   lifecycle {
     precondition {
       condition     = module.operator_chart_floor_template_policies.at_floor
-      error_message = "the workspace templates need the jupyter-k8s chart at 0.5.0 or later, which enforces the sharing types and security contexts they pin; workspace_operator_chart_version is \"${var.workspace_operator_chart_version}\"."
+      error_message = "the workspace templates need the jupyter-k8s chart at 0.5.1 or later, which enforces the sharing types, security contexts and volumes they pin and resolves the user volumes' directories (subPath templates); workspace_operator_chart_version is \"${var.workspace_operator_chart_version}\"."
     }
     precondition {
       condition     = !local.workspace_vscode_enabled || local.remote_access_chart_at_floor.operator
