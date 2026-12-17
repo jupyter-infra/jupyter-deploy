@@ -159,6 +159,7 @@ The template provides two variable presets:
 | time | >= 0.9 |
 | archive | >= 2.0 |
 | null | >= 3.0 |
+| external | >= 2.0 |
 
 ## Terraform Modules
 
