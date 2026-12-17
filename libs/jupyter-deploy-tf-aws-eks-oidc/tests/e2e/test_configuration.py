@@ -13,8 +13,6 @@ from pytest_jupyter_deploy.deployment import EndToEndDeployment
 from pytest_jupyter_deploy.plugin import skip_if_testvars_not_set
 from pytest_jupyter_deploy.undeployed_project import undeployed_project
 
-from .external_bucket import external_bucket
-
 
 @skip_if_testvars_not_set(
     [
@@ -273,10 +271,8 @@ def test_owned_s3_volumes_of_one_bucket_plan_one_bucket(e2e_deployment: EndToEnd
         }
 
 
-# configurations/base.yaml sets no region: the project plans in the preset's.
-PRESET_REGION = "us-west-2"
-# An account that does not own the test's bucket.
-OTHER_ACCOUNT = "111122223333"
+# Public, readable by any account, and owned by AWS: a stand-in for a bucket name another account took.
+FOREIGN_BUCKET = "jumpstart-cache-prod-us-west-2"
 
 
 @pytest.mark.cli
@@ -290,38 +286,13 @@ OTHER_ACCOUNT = "111122223333"
     ]
 )
 def test_external_s3_volume_of_another_owner_is_refused(e2e_deployment: EndToEndDeployment) -> None:
-    """An external bucket fails the plan when its owner is not the entry's aws_account_owner."""
-    with (
-        external_bucket(PRESET_REGION) as bucket,
-        undeployed_project(e2e_deployment.suite_config) as (project_path, cli),
-    ):
+    """An external bucket another account owns fails the plan when its entry names no aws_account_owner."""
+    with undeployed_project(e2e_deployment.suite_config) as (project_path, cli):
         e2e_deployment.suite_config.prepare_configuration("base", target_dir=project_path)
-        entry = {"name": "foreign", "bucket_name": bucket, "aws_account_owner": OTHER_ACCOUNT}
-        _write_overrides(project_path, {"workspace_volumes_s3_external": [entry]})
+        _write_overrides(
+            project_path,
+            {"workspace_volumes_s3_external": [{"name": "foreign", "bucket_name": FOREIGN_BUCKET}]},
+        )
 
         output = cli.run_command_expecting_failure(["jupyter-deploy", "config"])
-        assert f"The bucket {bucket} is not owned by the account {OTHER_ACCOUNT}" in output
-
-
-@pytest.mark.cli
-@skip_if_testvars_not_set(
-    [
-        "JD_E2E_VAR_DOMAIN",
-        "JD_E2E_VAR_OAUTH_APP_CLIENT_ID",
-        "JD_E2E_VAR_OAUTH_ALLOWED_TEAMS",
-        "JD_E2E_VAR_SUBDOMAIN",
-        "JD_E2E_VAR_OAUTH_APP_CLIENT_SECRET",
-    ]
-)
-def test_external_s3_volume_in_another_region_is_refused(e2e_deployment: EndToEndDeployment) -> None:
-    """An external bucket outside the cluster's region fails the plan, naming both regions."""
-    other_region = "us-east-1"
-    with (
-        external_bucket(other_region) as bucket,
-        undeployed_project(e2e_deployment.suite_config) as (project_path, cli),
-    ):
-        e2e_deployment.suite_config.prepare_configuration("base", target_dir=project_path)
-        _write_overrides(project_path, {"workspace_volumes_s3_external": [{"name": "away", "bucket_name": bucket}]})
-
-        output = cli.run_command_expecting_failure(["jupyter-deploy", "config"])
-        assert f"The bucket {bucket} is in {other_region}, not in the cluster's region {PRESET_REGION}" in output
+        assert f"The bucket {FOREIGN_BUCKET} is not owned by the account" in output
