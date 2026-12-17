@@ -41,7 +41,7 @@ def pytest_configure(config: pytest.Config) -> None:
     # a file system of each type, which takes longer than that job's budget allows.
     config.addinivalue_line(
         "markers",
-        "shared_storage: mark test as exercising the shared file systems (EFS, FSx, S3 Files); "
+        "shared_storage: mark test as exercising the shared file systems (EFS, FSx, S3 Files) and S3 mounts; "
         "selected by the shared storage CI job",
     )
 
