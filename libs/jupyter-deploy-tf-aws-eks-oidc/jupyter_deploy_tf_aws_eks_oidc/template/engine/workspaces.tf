@@ -887,7 +887,7 @@ resource "helm_release" "workspace_defaults" {
     kubernetes_namespace_v1.shared, kubernetes_namespace_v1.workspaces, helm_release.workspace_router, helm_release.jupyter_k8s,
     module.workspace_efs, module.workspace_s3files, null_resource.workspace_fsx_scaffold_root,
     null_resource.workspace_fsx_scaffold_teams, aws_iam_role_policy_attachment.workspace_s3_mountpoint,
-    module.s3_mountpoint_role, aws_s3_bucket_policy.workspace_owned,
+    module.s3_mountpoint_role, module.workspace_s3_owned_bucket,
   ]
 }
 

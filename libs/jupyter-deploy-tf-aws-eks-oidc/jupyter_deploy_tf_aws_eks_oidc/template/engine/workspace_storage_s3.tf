@@ -59,8 +59,8 @@ locals {
   workspace_s3_sources = merge(
     {
       for v in var.workspace_volumes_s3_owned : "s3own-${v["name"]}" => {
-        bucket_name = aws_s3_bucket.workspace_owned[local.workspace_s3_owned_bucket_of[v["name"]]].id
-        bucket_arn  = aws_s3_bucket.workspace_owned[local.workspace_s3_owned_bucket_of[v["name"]]].arn
+        bucket_name = module.workspace_s3_owned_bucket[local.workspace_s3_owned_bucket_of[v["name"]]].bucket_name
+        bucket_arn  = module.workspace_s3_owned_bucket[local.workspace_s3_owned_bucket_of[v["name"]]].bucket_arn
         owner       = data.aws_caller_identity.current.account_id
         keys_prefix = lookup(v, "keys_prefix", "")
       }
@@ -81,71 +81,16 @@ locals {
 }
 
 # ── Owned buckets ─────────────────────────────────────────────────────────────
-resource "aws_s3_bucket" "workspace_owned" {
+module "workspace_s3_owned_bucket" {
+  source   = "./modules/s3_bucket"
   for_each = local.workspace_s3_owned_buckets
 
-  bucket        = each.value.bucket
-  bucket_prefix = each.value.bucket_prefix
-  # `jd down` deletes the buckets and their objects; removing a bucket's last entry is
-  # refused by workspace_shared_storage_termination_protection.
-  force_destroy = true
-
+  bucket_name        = each.value.bucket
+  bucket_name_prefix = each.value.bucket_prefix
   # The termination protection finds the deployment's buckets by this tag, which names
-  # the deployment itself: custom_tags may override DeploymentId, not this.
-  tags = merge(local.combined_tags, { JupyterDeployS3Bucket = "${random_id.postfix.hex}/${each.key}" })
-}
-
-# The aws/s3 managed key: same-account principals use it through S3 without a grant.
-resource "aws_s3_bucket_server_side_encryption_configuration" "workspace_owned" {
-  for_each = aws_s3_bucket.workspace_owned
-
-  bucket = each.value.id
-  rule {
-    apply_server_side_encryption_by_default {
-      sse_algorithm = "aws:kms"
-    }
-    bucket_key_enabled = true
-  }
-}
-
-resource "aws_s3_bucket_public_access_block" "workspace_owned" {
-  for_each = aws_s3_bucket.workspace_owned
-
-  bucket                  = each.value.id
-  block_public_acls       = true
-  block_public_policy     = true
-  ignore_public_acls      = true
-  restrict_public_buckets = true
-}
-
-# Requests without TLS are refused.
-data "aws_iam_policy_document" "workspace_s3_owned_tls" {
-  for_each = aws_s3_bucket.workspace_owned
-
-  statement {
-    sid       = "DenyInsecureTransport"
-    effect    = "Deny"
-    actions   = ["s3:*"]
-    resources = [each.value.arn, "${each.value.arn}/*"]
-    principals {
-      type        = "*"
-      identifiers = ["*"]
-    }
-    condition {
-      test     = "Bool"
-      variable = "aws:SecureTransport"
-      values   = ["false"]
-    }
-  }
-}
-
-resource "aws_s3_bucket_policy" "workspace_owned" {
-  for_each = aws_s3_bucket.workspace_owned
-
-  bucket = each.value.id
-  policy = data.aws_iam_policy_document.workspace_s3_owned_tls[each.key].json
-
-  depends_on = [aws_s3_bucket_public_access_block.workspace_owned]
+  # the deployment itself: custom_tags may override DeploymentId, not this. Removing a
+  # bucket's last entry is refused by workspace_shared_storage_termination_protection.
+  combined_tags = merge(local.combined_tags, { JupyterDeployS3Bucket = "${random_id.postfix.hex}/${each.key}" })
 }
 
 # ── External buckets: read, never modified ────────────────────────────────────

@@ -1710,9 +1710,9 @@ variable "workspace_volumes_s3_owned" {
 
   validation {
     condition = alltrue([
-      for v in var.workspace_volumes_s3_owned : !contains(keys(v), "bucket_prefix") || can(regex("^[a-z0-9][a-z0-9-]{0,36}$", lookup(v, "bucket_prefix", "")))
+      for v in var.workspace_volumes_s3_owned : !contains(keys(v), "bucket_prefix") || can(regex("^[a-z0-9][a-z0-9-]{2,35}$", lookup(v, "bucket_prefix", "")))
     ])
-    error_message = "Each workspace_volumes_s3_owned bucket_prefix must start a valid S3 bucket name: 1 to 37 lowercase letters, digits and -, starting with a letter or digit."
+    error_message = "Each workspace_volumes_s3_owned bucket_prefix must start a valid S3 bucket name: 3 to 36 lowercase letters, digits and -, starting with a letter or digit."
   }
 
   validation {
@@ -1744,8 +1744,9 @@ variable "workspace_volumes_s3_external" {
     Existing buckets to mount. Keys: name, bucket_name, aws_account_owner, keys_prefix, kms_key_arn, default_mount_point.
 
     The template never modifies the buckets: their policy, encryption and objects
-    stay as they are. They must exist, in the cluster's region. As for
-    workspace_volumes_s3_owned, workspaces read the objects as files and never write
+    stay as they are. They must exist, in the cluster's region. `jd config` and
+    `jd up` check each bucket as the identity running them, which needs s3:ListBucket.
+    As for workspace_volumes_s3_owned, workspaces read the objects as files and never write
     them. A workspace_templates card mounts a volume by listing "s3ext-<name>" in its
     volumes key; every namespace whose cards mount it sees the same objects.
     Required keys per entry (all strings):
