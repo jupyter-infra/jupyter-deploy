@@ -185,11 +185,17 @@ class TestS3Mounts:
 
     @pytest.mark.order(ORDER_S3_MOUNTS + 1)
     def test_workspaces_cannot_write_to_the_bucket(self, e2e_deployment: EndToEndDeployment) -> None:
-        """No write reaches the bucket, from a private workspace or from the shared one."""
+        """No write reaches the bucket, from a private workspace or from the shared one.
+
+        Refused as read-only, not only for the mode bits: no workspace runs as the owner of
+        the files, so a writable mount would refuse these too, with permission denied.
+        """
         for name in WORKSPACES:
-            fails(e2e_deployment, S3OWN, name, f"echo x > {S3_MOUNT}/new.txt")
-            fails(e2e_deployment, S3OWN, name, f"rm {S3_MOUNT}/hello.txt")
-            fails(e2e_deployment, S3OWN, name, f"mkdir {S3_MOUNT}/dir")
+            mount = run(e2e_deployment, S3OWN, name, f'grep " {S3_MOUNT} " /proc/mounts').split()
+            assert mount[3].split(",")[0] == "ro", f"{name} mounts {S3_MOUNT} as {mount[3]}"
+            for command in (f"echo x > {S3_MOUNT}/new.txt", f"rm {S3_MOUNT}/hello.txt", f"mkdir {S3_MOUNT}/dir"):
+                out = run(e2e_deployment, S3OWN, name, f"{{ {command}; }} 2>&1 && echo WROTE || true")
+                assert "Read-only file system" in out and "WROTE" not in out, f"{name}: {command} -> {out}"
         listed = _s3(e2e_deployment).list_objects_v2(Bucket=_bucket(e2e_deployment)).get("Contents", [])
         assert sorted(o["Key"] for o in listed) == sorted(SEEDED)
 
