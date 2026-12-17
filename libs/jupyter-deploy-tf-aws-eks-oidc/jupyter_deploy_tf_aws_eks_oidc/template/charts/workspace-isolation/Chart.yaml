@@ -1,5 +1,7 @@
 apiVersion: v2
 name: workspace-isolation
 version: 0.4.4
-description: Keeps workspace pods off the shared file servers (egress NetworkPolicy, pod port admission), installed before any file system
+description: >-
+  Keeps workspace pods off the shared file servers (egress NetworkPolicy, pod port admission),
+  installed before any file system
 type: application
