@@ -98,7 +98,8 @@ overrides:
   #     alias: jupyterlab-shared
   #     access: shared
   #     display_name: JupyterLab (shared)
-  #     description: Shared JupyterLab workspace that every member of the namespace can open, with persistent EBS storage
+  #     description: >-
+  #       Shared JupyterLab workspace that every member of the namespace can open, with persistent EBS storage
   #   - name: vscode
   #     alias: vscode
   #     app: vscode
@@ -115,7 +116,9 @@ overrides:
   #     alias: jupyterlab-gpu-shared
   #     access: shared
   #     display_name: JupyterLab GPU (shared)
-  #     description: Shared JupyterLab workspace with one NVIDIA GPU that every member of the namespace can open, with persistent EBS storage
+  #     description: >-
+  #       Shared JupyterLab workspace with one NVIDIA GPU that every member of the namespace can open,
+  #       with persistent EBS storage
   #     gpus: "1"
   #     cpu: "3"
   #     memory: 12Gi
@@ -132,6 +135,8 @@ overrides:
   # workspace_volumes_fsx: []
   # workspace_storage_fsx_size_gib: 1200
   # workspace_storage_fsx_throughput_mibps_per_tib: 125
+  # workspace_volumes_s3_owned: []
+  # workspace_volumes_s3_external: []
   # workspace_shared_storage_termination_protection: enabled
   # enable_default_gpu_pool: false
   # enable_shared_workspaces: true

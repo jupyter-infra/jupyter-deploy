@@ -434,7 +434,9 @@ variable "workspace_templates" {
       volumes      - comma-separated volumes the card mounts, as "<type>-<name>"
                      (at ~/<default_mount_point>) or "<type>-<name>:<mount_point>"
                      (at ~/<mount_point>), where <type> is efs, s3files or fsx
-                     and <name> a volume of workspace_volumes_<type>; a shared
+                     and <name> a volume of workspace_volumes_<type>, or <type> is
+                     s3own (workspace_volumes_s3_owned) or s3ext
+                     (workspace_volumes_s3_external), mounted read-only; a shared
                      card cannot mount a volume with sharing = "user"
       gpus         - nvidia.com/gpu count the template pins (e.g. "1");
                      requires cpu and memory, and only accelerator pools may
@@ -494,10 +496,10 @@ variable "workspace_templates" {
     condition = alltrue(flatten([
       for t in var.workspace_templates : [
         for raw in split(",", lookup(t, "volumes", "")) :
-        can(regex("^(efs|s3files|fsx)-[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?(:\\.?[a-zA-Z0-9_-]+)?$", trimspace(raw))) if trimspace(raw) != ""
+        can(regex("^(efs|s3files|fsx|s3own|s3ext)-[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?(:\\.?[a-zA-Z0-9_-]+)?$", trimspace(raw))) if trimspace(raw) != ""
       ]
     ]))
-    error_message = "Each workspace_templates volumes reference must read <type>-<volume name> or <type>-<volume name>:<mount point>, where <type> is efs, s3files or fsx and the mount point is a directory name under the home directory (letters, digits, _ and -, optionally after a leading dot)."
+    error_message = "Each workspace_templates volumes reference must read <type>-<volume name> or <type>-<volume name>:<mount point>, where <type> is efs, s3files, fsx, s3own or s3ext and the mount point is a directory name under the home directory (letters, digits, _ and -, optionally after a leading dot)."
   }
 
   validation {
@@ -1394,6 +1396,8 @@ variable "workspace_volumes_efs" {
         { name = "team" },
         { name = "home", sharing = "user", default_mount_point = "private" },
       ]
+
+    Recommended: []
   EOT
   type        = list(map(string))
 
@@ -1467,6 +1471,8 @@ variable "workspace_volumes_s3files" {
         { name = "team" },
         { name = "home", sharing = "user", default_mount_point = "private" },
       ]
+
+    Recommended: []
   EOT
   type        = list(map(string))
 
@@ -1543,6 +1549,8 @@ variable "workspace_volumes_fsx" {
         { name = "team" },
         { name = "home", sharing = "user", default_mount_point = "private" },
       ]
+
+    Recommended: []
   EOT
   type        = list(map(string))
 
@@ -1623,16 +1631,228 @@ variable "workspace_storage_fsx_throughput_mibps_per_tib" {
   }
 }
 
+variable "workspace_volumes_s3_owned" {
+  description = <<-EOT
+    Buckets to mount on workspaces. Keys: name, bucket_name, bucket_prefix, keys_prefix, default_mount_point.
+
+    Workspaces read the objects as files; nothing in a workspace writes to the
+    bucket. Data reaches it out of band (pipelines, `aws s3 sync`), under the
+    writer's own IAM identity; objects written that way show up in the workspaces
+    within seconds. Not a POSIX file system: every file belongs to the deployment
+    and is readable by the namespace's group. A workspace_templates card mounts a
+    volume by listing "s3own-<name>" in its volumes key; every namespace whose cards
+    mount it sees the same objects. Entries naming the same bucket_name or
+    bucket_prefix share one bucket, and entries naming neither share the
+    deployment's default bucket (encrypted with the aws/s3 KMS key, public access
+    blocked). The workspace_s3_owned_bucket_names output lists the buckets.
+    Removing the last entry of a bucket deletes it and every object in it, which
+    workspace_shared_storage_termination_protection refuses; `jd down` deletes them.
+    Required keys per entry (all strings):
+      name                - volume name, referenced as "s3own-<name>"; unique;
+                            lowercase letters, digits and -, max 32 chars
+    Optional keys per entry (all strings):
+      bucket_name         - exact name of the bucket (globally unique: the apply
+                            fails if it is taken); exclusive with bucket_prefix
+      bucket_prefix       - start of the bucket's name, completed with a unique
+                            suffix; up to 37 chars
+      keys_prefix         - mount only the objects under this key prefix, ending
+                            with / (default: the whole bucket)
+      default_mount_point - as for workspace_volumes_efs
+    Two entries of one bucket must mount different keys_prefix. A volume keeps its
+    bucket and keys_prefix: declare a new name to change them.
+    Example:
+      workspace_volumes_s3_owned = [
+        { name = "models", bucket_prefix = "acme-ml-", keys_prefix = "models/" },
+        { name = "features", bucket_prefix = "acme-ml-", keys_prefix = "features/" },
+      ]
+
+    Recommended: []
+  EOT
+  type        = list(map(string))
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_s3_owned : length(setsubtract(keys(v), ["name", "bucket_name", "bucket_prefix", "keys_prefix", "default_mount_point"])) == 0
+    ])
+    error_message = "Each workspace_volumes_s3_owned entry may only set the keys name, bucket_name, bucket_prefix, keys_prefix and default_mount_point."
+  }
+
+  validation {
+    condition     = length(var.workspace_volumes_s3_owned) <= 4
+    error_message = "workspace_volumes_s3_owned holds at most 4 entries."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_s3_owned : can(regex("^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$", lookup(v, "name", "")))
+    ])
+    error_message = "Each workspace_volumes_s3_owned entry must set name: lowercase letters, digits and -, starting and ending with a letter or digit, max 32 chars."
+  }
+
+  validation {
+    condition     = length(distinct([for v in var.workspace_volumes_s3_owned : lookup(v, "name", "")])) == length(var.workspace_volumes_s3_owned)
+    error_message = "workspace_volumes_s3_owned names must be unique."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_s3_owned : !(contains(keys(v), "bucket_name") && contains(keys(v), "bucket_prefix"))
+    ])
+    error_message = "Each workspace_volumes_s3_owned entry may set bucket_name or bucket_prefix, not both."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_s3_owned : !contains(keys(v), "bucket_name") || can(regex("^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$", lookup(v, "bucket_name", "")))
+    ])
+    error_message = "Each workspace_volumes_s3_owned bucket_name must be a valid S3 bucket name: 3 to 63 lowercase letters, digits and -, starting and ending with a letter or digit."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_s3_owned : !contains(keys(v), "bucket_prefix") || can(regex("^[a-z0-9][a-z0-9-]{0,36}$", lookup(v, "bucket_prefix", "")))
+    ])
+    error_message = "Each workspace_volumes_s3_owned bucket_prefix must start a valid S3 bucket name: 1 to 37 lowercase letters, digits and -, starting with a letter or digit."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_s3_owned : !contains(keys(v), "keys_prefix") || can(regex("^[a-zA-Z0-9!_.'()-][a-zA-Z0-9!_.'()/-]{0,254}/$", lookup(v, "keys_prefix", "")))
+    ])
+    error_message = "Each workspace_volumes_s3_owned keys_prefix must be a key prefix ending with /, without a leading /, of letters, digits and !_.'()-/ (no * or ?, which IAM reads as wildcards), max 256 chars."
+  }
+
+  validation {
+    # The bucket an entry lands in: its bucket_name, its bucket_prefix, or the default one.
+    condition = length(distinct([
+      for v in var.workspace_volumes_s3_owned : "${lookup(v, "bucket_name", "")}|${lookup(v, "bucket_prefix", "")}|${lookup(v, "keys_prefix", "")}"
+    ])) == length(var.workspace_volumes_s3_owned)
+    error_message = "workspace_volumes_s3_owned entries of one bucket (same bucket_name, same bucket_prefix, or neither) must mount different keys_prefix."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_s3_owned :
+      can(regex("^\\.?[a-zA-Z0-9_-]+$", lookup(v, "default_mount_point", lookup(v, "name", ""))))
+    ])
+    error_message = "Each workspace_volumes_s3_owned default_mount_point must be a directory name under the home directory: letters, digits, _ and -, optionally after a leading dot."
+  }
+}
+
+variable "workspace_volumes_s3_external" {
+  description = <<-EOT
+    Existing buckets to mount. Keys: name, bucket_name, aws_account_owner, keys_prefix, kms_key_arn, default_mount_point.
+
+    The template never modifies the buckets: their policy, encryption and objects
+    stay as they are. They must exist, in the cluster's region. As for
+    workspace_volumes_s3_owned, workspaces read the objects as files and never write
+    them. A workspace_templates card mounts a volume by listing "s3ext-<name>" in its
+    volumes key; every namespace whose cards mount it sees the same objects.
+    Required keys per entry (all strings):
+      name                - volume name, referenced as "s3ext-<name>"; unique;
+                            lowercase letters, digits and -, max 32 chars
+      bucket_name         - name of the existing bucket
+    Optional keys per entry (all strings):
+      aws_account_owner   - 12-digit ID of the account that owns the bucket
+                            (default: the deploying account); a bucket another
+                            account owns is refused, so a deleted name taken over
+                            elsewhere is never read
+      keys_prefix         - mount only the objects under this key prefix, ending
+                            with / (default: the whole bucket)
+      kms_key_arn         - ARN of the KMS key the objects are encrypted with, when
+                            it is not the aws/s3 key; its key policy must let the
+                            account's IAM policies grant kms:Decrypt
+      default_mount_point - as for workspace_volumes_efs
+    Two entries of one bucket must mount different keys_prefix. A volume keeps its
+    bucket and keys_prefix: declare a new name to change them.
+    Example:
+      workspace_volumes_s3_external = [
+        { name = "datasets", bucket_name = "acme-datasets", keys_prefix = "curated/" },
+      ]
+
+    Recommended: []
+  EOT
+  type        = list(map(string))
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_s3_external : length(setsubtract(keys(v), ["name", "bucket_name", "aws_account_owner", "keys_prefix", "kms_key_arn", "default_mount_point"])) == 0
+    ])
+    error_message = "Each workspace_volumes_s3_external entry may only set the keys name, bucket_name, aws_account_owner, keys_prefix, kms_key_arn and default_mount_point."
+  }
+
+  validation {
+    condition     = length(var.workspace_volumes_s3_external) <= 4
+    error_message = "workspace_volumes_s3_external holds at most 4 entries."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_s3_external : can(regex("^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$", lookup(v, "name", "")))
+    ])
+    error_message = "Each workspace_volumes_s3_external entry must set name: lowercase letters, digits and -, starting and ending with a letter or digit, max 32 chars."
+  }
+
+  validation {
+    condition     = length(distinct([for v in var.workspace_volumes_s3_external : lookup(v, "name", "")])) == length(var.workspace_volumes_s3_external)
+    error_message = "workspace_volumes_s3_external names must be unique."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_s3_external : can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", lookup(v, "bucket_name", "")))
+    ])
+    error_message = "Each workspace_volumes_s3_external entry must set bucket_name, a valid S3 bucket name: 3 to 63 lowercase letters, digits, . and -."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_s3_external : !contains(keys(v), "aws_account_owner") || can(regex("^[0-9]{12}$", lookup(v, "aws_account_owner", "")))
+    ])
+    error_message = "Each workspace_volumes_s3_external aws_account_owner must be a 12-digit AWS account ID."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_s3_external : !contains(keys(v), "keys_prefix") || can(regex("^[a-zA-Z0-9!_.'()-][a-zA-Z0-9!_.'()/-]{0,254}/$", lookup(v, "keys_prefix", "")))
+    ])
+    error_message = "Each workspace_volumes_s3_external keys_prefix must be a key prefix ending with /, without a leading /, of letters, digits and !_.'()-/ (no * or ?, which IAM reads as wildcards), max 256 chars."
+  }
+
+  validation {
+    condition = length(distinct([
+      for v in var.workspace_volumes_s3_external : "${lookup(v, "bucket_name", "")}|${lookup(v, "keys_prefix", "")}"
+    ])) == length(var.workspace_volumes_s3_external)
+    error_message = "workspace_volumes_s3_external entries of one bucket must mount different keys_prefix."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_s3_external : !contains(keys(v), "kms_key_arn") || can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[a-zA-Z0-9-]+$", lookup(v, "kms_key_arn", "")))
+    ])
+    error_message = "Each workspace_volumes_s3_external kms_key_arn must be a KMS key ARN (arn:aws:kms:<region>:<account>:key/<id>), not an alias."
+  }
+
+  validation {
+    condition = alltrue([
+      for v in var.workspace_volumes_s3_external :
+      can(regex("^\\.?[a-zA-Z0-9_-]+$", lookup(v, "default_mount_point", lookup(v, "name", ""))))
+    ])
+    error_message = "Each workspace_volumes_s3_external default_mount_point must be a directory name under the home directory: letters, digits, _ and -, optionally after a leading dot."
+  }
+}
+
 variable "workspace_shared_storage_termination_protection" {
   description = <<-EOT
     Whether to refuse a plan that deletes a shared storage file system and its files.
 
     "enabled" refuses a change that deletes one: removing the last volume of
     workspace_volumes_efs, workspace_volumes_s3files or workspace_volumes_fsx, or
-    any change that requires destroying the file system.
+    any change that requires destroying the file system, or removing the last
+    workspace_volumes_s3_owned entry of a bucket.
     "disabled" lets it through. `jd down` deletes them either way. AWS Backup
     keeps a deleted EFS file system's daily backups for 35 days, and FSx a final
-    backup until you delete it; the S3 Files bucket is gone.
+    backup until you delete it; deleted buckets are gone.
 
     Recommended: enabled
   EOT
