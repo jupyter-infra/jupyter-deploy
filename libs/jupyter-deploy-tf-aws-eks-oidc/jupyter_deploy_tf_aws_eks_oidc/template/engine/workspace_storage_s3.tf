@@ -53,8 +53,9 @@ locals {
     },
   )
 
-  # claim => the bucket it mounts, the account that must own it, and the key prefix it
-  # mounts it at ("" for the whole bucket). Bucket names are global: once a bucket is
+  # claim => the bucket it mounts, the account that must own it, the bucket as declared
+  # (known at plan, unlike a created bucket's name), and the key prefix it mounts it at
+  # ("" for the whole bucket). Bucket names are global: once a bucket is
   # deleted, any account may take its name, so every read checks the owner.
   workspace_s3_sources = merge(
     {
@@ -62,6 +63,7 @@ locals {
         bucket_name = module.workspace_s3_owned_bucket[local.workspace_s3_owned_bucket_of[v["name"]]].bucket_name
         bucket_arn  = module.workspace_s3_owned_bucket[local.workspace_s3_owned_bucket_of[v["name"]]].bucket_arn
         owner       = data.aws_caller_identity.current.account_id
+        declared    = "own:${local.workspace_s3_owned_bucket_of[v["name"]]}"
         keys_prefix = lookup(v, "keys_prefix", "")
       }
     },
@@ -70,6 +72,7 @@ locals {
         bucket_name = data.aws_s3_bucket.workspace_external[v["name"]].id
         bucket_arn  = data.aws_s3_bucket.workspace_external[v["name"]].arn
         owner       = data.external.workspace_external_owner[v["name"]].result.owner
+        declared    = "ext:${v["bucket_name"]}"
         keys_prefix = lookup(v, "keys_prefix", "")
       }
     },
@@ -94,21 +97,9 @@ module "workspace_s3_owned_bucket" {
 }
 
 # ── External buckets: read, never modified ────────────────────────────────────
-data "aws_s3_bucket" "workspace_external" {
-  for_each = local.workspace_s3_external_by_name
-
-  bucket = each.value["bucket_name"]
-
-  lifecycle {
-    postcondition {
-      condition     = self.bucket_region == var.region
-      error_message = "workspace_volumes_s3_external ${each.key}: the bucket ${each.value["bucket_name"]} is in ${self.bucket_region}, not in the cluster's region ${var.region}."
-    }
-  }
-}
-
-# The owner, checked before anything is applied: a bucket name taken over by another
-# account fails the plan. Mountpoint and the driver's policy check it again on every read.
+# Checked before anything is applied: the bucket sits in the cluster's region, and
+# belongs to the declared account, so a name taken over by another account fails the
+# plan. Mountpoint and the driver's policy check the owner again on every read.
 data "external" "workspace_external_owner" {
   for_each = local.workspace_s3_external_by_name
 
@@ -119,6 +110,13 @@ data "external" "workspace_external_owner" {
     lookup(each.value, "aws_account_owner", data.aws_caller_identity.current.account_id),
     var.region,
   ]
+}
+
+# Read once the check passed, which names the bucket.
+data "aws_s3_bucket" "workspace_external" {
+  for_each = local.workspace_s3_external_by_name
+
+  bucket = data.external.workspace_external_owner[each.key].result.bucket
 }
 
 # ── The Mountpoint CSI driver's role ──────────────────────────────────────────
@@ -214,16 +212,17 @@ resource "aws_iam_role_policy_attachment" "workspace_s3_mountpoint" {
 # jd uid and the namespace group, read-only for the group, nothing for others.
 # Mountpoint also sends the expected owner with every request, so a bucket another
 # account owns fails the mount rather than serving its objects. The handle carries a
-# digest of the bucket, its owner and the key prefix, so the guard refusing a moved
-# source (workspace_storage.tf) refuses a change of any: a mount keeps its options while
-# its pod lives, so a narrowed prefix would not narrow running workspaces.
+# digest of the declared bucket, its owner and the key prefix, all known at plan, so the
+# guard refusing a moved source (workspace_storage.tf) refuses a change of any at
+# `jd config`, before a new bucket exists: a mount keeps its options while its pod
+# lives, so a narrowed prefix would not narrow running workspaces.
 locals {
   workspace_s3_pv_sources = merge([
     for ns, claims in local.workspace_ns_claims : {
       for c in claims : "${ns}/${c}" => {
         csi = {
           driver       = "s3.csi.aws.com"
-          volumeHandle = "s3-${substr(sha256("${local.workspace_s3_sources[c].owner}:${local.workspace_s3_sources[c].bucket_name}/${local.workspace_s3_sources[c].keys_prefix}"), 0, 16)}.${c}.${ns}"
+          volumeHandle = "s3-${substr(sha256("${local.workspace_s3_sources[c].owner}:${local.workspace_s3_sources[c].declared}/${local.workspace_s3_sources[c].keys_prefix}"), 0, 16)}.${c}.${ns}"
           readOnly     = true
           volumeAttributes = {
             bucketName           = local.workspace_s3_sources[c].bucket_name
