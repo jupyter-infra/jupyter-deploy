@@ -287,6 +287,15 @@ shows its logs. If `jd up` was interrupted while the node was exempted, rerun `j
 FSx CSI node plugin runs on the workspace's node:
 `kubectl get daemonset fsx-csi-node -n kube-system`.
 
+## An S3 volume does not mount, or shows no files
+
+Mountpoint for S3 serves each S3 volume from a pod in the `mount-s3` namespace, on the workspace's
+node, annotated with the volume (`<claim>.<namespace>`); its logs name the denied request:
+`kubectl get pods -n mount-s3 -o custom-columns='NAME:.metadata.name,VOLUME:.metadata.annotations.s3\.csi\.aws\.com/volume-name'`,
+then `kubectl logs -n mount-s3 <pod>`. The driver's role
+reads only each volume's bucket under its `keys_prefix`; an external bucket encrypted with a
+customer managed key also needs `kms_key_arn` on its entry, and a key policy that lets IAM grant it.
+
 
 ## Claude Code or Codex cannot reach Bedrock
 
