@@ -304,6 +304,7 @@ class TestWorkspaceDefaultsSharedStorageRender(unittest.TestCase):
                 "team-a/efs-team",
                 "team-a/s3files-results",
                 "team-a/fsx-scratch",
+                "team-a/s3own-models",
             },
         )
 
@@ -327,6 +328,7 @@ class TestWorkspaceDefaultsSharedStorageRender(unittest.TestCase):
                 "efs-team.team-a",
                 "s3files-results.team-a",
                 "fsx-scratch.team-a",
+                "s3own-models.team-a",
             },
         )
 
@@ -355,6 +357,22 @@ class TestWorkspaceDefaultsSharedStorageRender(unittest.TestCase):
         self.assertEqual(pv["spec"]["csi"]["volumeAttributes"]["mountname"], "abcdefgh/namespaces.scratch/1500000000")
         self.assertEqual(pv["spec"]["mountOptions"], ["flock"])
 
+    def test_s3_volume_mounts_read_only_as_the_namespace_group(self) -> None:
+        pv = self._of_kind("PersistentVolume")["/s3own-models.team-a"]
+        self.assertEqual(pv["spec"]["csi"]["driver"], "s3.csi.aws.com")
+        self.assertTrue(pv["spec"]["csi"]["readOnly"])
+        self.assertEqual(pv["spec"]["csi"]["volumeAttributes"]["authenticationSource"], "driver")
+        options = pv["spec"]["mountOptions"]
+        for option in ("read-only", "uid=1343225856", "gid=1500000000", "file-mode=0440", "dir-mode=0550"):
+            with self.subTest(option=option):
+                self.assertIn(option, options)
+        self.assertIn("prefix models/", options)
+
+    def test_private_card_mounts_the_s3_volume_read_only(self) -> None:
+        volumes = {v["name"]: v for v in self.templates["jupyterlab"]["spec"]["defaultVolumes"]}
+        self.assertTrue(volumes["s3own-models"]["readOnly"])
+        self.assertNotIn("readOnly", volumes["efs-team"])
+
     def test_volumes_carry_the_sharing_mode_the_guard_reads(self) -> None:
         labels = {
             f"{pv['spec']['claimRef']['namespace']}/{pv['spec']['claimRef']['name']}": pv["metadata"]["labels"]
@@ -378,7 +396,9 @@ class TestWorkspaceDefaultsSharedStorageRender(unittest.TestCase):
 
     def test_private_card_mounts_both_directories_locked(self) -> None:
         spec = self.templates["jupyterlab"]["spec"]
-        self.assertEqual([v["persistentVolumeClaimName"] for v in spec["defaultVolumes"]], ["efs-home", "efs-team"])
+        self.assertEqual(
+            [v["persistentVolumeClaimName"] for v in spec["defaultVolumes"]], ["efs-home", "efs-team", "s3own-models"]
+        )
         self.assertEqual(spec["volumeOverrides"], {"allow": False})
 
     def test_private_card_mounts_the_owners_directory_of_the_user_volume_only(self) -> None:

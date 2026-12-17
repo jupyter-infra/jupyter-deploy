@@ -824,7 +824,7 @@ resource "helm_release" "workspace_defaults" {
     precondition {
       condition = length(local.workspace_storage_source_changed) == 0
       error_message = format(
-        "volumes keep their file system, access point or directory for their lifetime (a claim's PersistentVolume pins its source), but this change moves %d claims, e.g. %s. Restore what moved them (e.g. a namespace's gid), or declare the volume under a new name.",
+        "volumes keep their file system, access point, directory or bucket for their lifetime (a claim's PersistentVolume pins its source), but this change moves %d claims, e.g. %s. Restore what moved them (e.g. a namespace's gid or a bucket_name), or declare the volume under a new name.",
         length(local.workspace_storage_source_changed),
         join(", ", slice(local.workspace_storage_source_changed, 0, min(length(local.workspace_storage_source_changed), local.workspace_sharing_examples))),
       )
@@ -881,11 +881,13 @@ resource "helm_release" "workspace_defaults" {
   }
 
   # The claims mount through the mount targets, under the file system policies, and the
-  # FSx claims reach directories the scaffold Jobs create.
+  # FSx claims reach directories the scaffold Jobs create. The S3 claims mount with the
+  # Mountpoint role's policy, on buckets that refuse requests without TLS.
   depends_on = [
     kubernetes_namespace_v1.shared, kubernetes_namespace_v1.workspaces, helm_release.workspace_router, helm_release.jupyter_k8s,
     module.workspace_efs, module.workspace_s3files, null_resource.workspace_fsx_scaffold_root,
-    null_resource.workspace_fsx_scaffold_teams,
+    null_resource.workspace_fsx_scaffold_teams, aws_iam_role_policy_attachment.workspace_s3_mountpoint,
+    module.s3_mountpoint_role, aws_s3_bucket_policy.workspace_owned,
   ]
 }
 

@@ -2,8 +2,8 @@
 # with the volumes workspace_storage.tf gives them for volumes = "efs-home,efs-team" on
 # the private card and "efs-team" on the shared one (home: sharing = "user", mount point
 # "private"; team: sharing = "namespace", mount point "shared"), and the claims of two
-# namespaces, plus an S3 Files, an FSx and an external S3 claim in team-a. Keep in sync
-# with workspace_storage*.tf.
+# namespaces, plus an S3 Files, an FSx and an owned S3 claim in team-a, and the private
+# card mounting the S3 one read-only at ~/models. Keep in sync with workspace_storage*.tf.
 workspaceTemplates:
 - name: jupyterlab
   namespace: default
@@ -61,6 +61,10 @@ workspaceTemplates:
     name: efs-team
     persistentVolumeClaimName: efs-team
     mountPath: /home/jovyan/shared
+  - name: s3own-models
+    persistentVolumeClaimName: s3own-models
+    mountPath: /home/jovyan/models
+    readOnly: true
   userVolumes:
   - efs-home
 - name: jupyterlab-shared
@@ -164,3 +168,22 @@ sharedStorage:
         dnsname: fs-0fedcba9876543210.fsx.us-west-2.amazonaws.com
         mountname: abcdefgh/namespaces.scratch/1500000000
     mountOptions: [flock]
+  - namespace: team-a
+    claim: s3own-models
+    sharing: bucket
+    csi:
+      driver: s3.csi.aws.com
+      volumeHandle: s3-0123456789abcdef.s3own-models.team-a
+      readOnly: true
+      volumeAttributes:
+        bucketName: jd-1234abcd-s3own-0001
+        authenticationSource: driver
+    mountOptions:
+    - read-only
+    - region us-west-2
+    - allow-other
+    - uid=1343225856
+    - gid=1500000000
+    - file-mode=0440
+    - dir-mode=0550
+    - prefix models/

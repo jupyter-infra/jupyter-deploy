@@ -212,6 +212,11 @@ output "workspace_s3files_bucket_name" {
   value       = try(module.workspace_s3files[0].bucket_name, "")
 }
 
+output "workspace_s3_owned_bucket_names" {
+  description = "JSON-encoded map of each workspace_volumes_s3_owned volume (s3own-<name>) to the name of its bucket, where data for it is written."
+  value       = jsonencode({ for claim, src in local.workspace_s3_sources : claim => src.bucket_name if startswith(claim, "s3own-") })
+}
+
 output "workspace_fsx_file_system_id" {
   description = "ID of the FSx for Lustre file system holding the workspace_volumes_fsx volumes; empty when the list is empty."
   value       = try(module.workspace_fsx[0].id, "")

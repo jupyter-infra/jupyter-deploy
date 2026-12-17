@@ -37,6 +37,12 @@ terraform {
       source  = "hashicorp/null"
       version = ">= 3.0"
     }
+    # The plan-time owner check of external buckets (workspace_storage_s3.tf): no AWS
+    # provider data source reads a bucket's owner.
+    external = {
+      source  = "hashicorp/external"
+      version = ">= 2.0"
+    }
   }
 }
 
@@ -136,7 +142,7 @@ locals {
   # for any cluster_name_prefix (the random postfix keeps the name unique).
   # suffix => bucket name prefix.
   bucket_name_prefixes = {
-    for suffix in ["build", "s3files"] : suffix => "${substr(lower(var.cluster_name_prefix), 0, 36 - length("-${random_id.postfix.hex}-${suffix}-"))}-${random_id.postfix.hex}-${suffix}-"
+    for suffix in ["build", "s3files", "s3own"] : suffix => "${substr(lower(var.cluster_name_prefix), 0, 36 - length("-${random_id.postfix.hex}-${suffix}-"))}-${random_id.postfix.hex}-${suffix}-"
   }
 }
 
