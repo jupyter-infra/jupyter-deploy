@@ -261,9 +261,10 @@ def test_owned_s3_volumes_of_one_bucket_plan_one_bucket(e2e_deployment: EndToEnd
         def planned(resource: str) -> set[str]:
             return {address for address in created if address.startswith(f"{resource}[")}
 
-        assert planned("aws_s3_bucket.workspace_owned") == {
-            'aws_s3_bucket.workspace_owned["default"]',
-            'aws_s3_bucket.workspace_owned["prefix:e2e-archive-"]',
+        buckets = {a for a in planned("module.workspace_s3_owned_bucket") if a.endswith(".aws_s3_bucket.this")}
+        assert buckets == {
+            'module.workspace_s3_owned_bucket["default"].aws_s3_bucket.this',
+            'module.workspace_s3_owned_bucket["prefix:e2e-archive-"].aws_s3_bucket.this',
         }
         assert planned("aws_iam_policy.workspace_s3_mountpoint") == {
             f'aws_iam_policy.workspace_s3_mountpoint["s3own-{name}"]' for name in ("models", "datasets", "archive")
