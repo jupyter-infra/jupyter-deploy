@@ -287,6 +287,24 @@ shows its logs. If `jd up` was interrupted while the node was exempted, rerun `j
 FSx CSI node plugin runs on the workspace's node:
 `kubectl get daemonset fsx-csi-node -n kube-system`.
 
+## An S3 volume does not mount, or shows no files
+
+Mountpoint for S3 serves each S3 volume from a pod in the `mount-s3` namespace, on the workspace's
+node, annotated with the volume (`<claim>.<namespace>`); its logs name the denied request:
+`kubectl get pods -n mount-s3 -o custom-columns='NAME:.metadata.name,VOLUME:.metadata.annotations.s3\.csi\.aws\.com/volume-name'`,
+then `kubectl logs -n mount-s3 <pod>`. The driver's role
+reads only each volume's bucket under its `keys_prefix`; an external bucket encrypted with a
+customer managed key also needs `kms_key_arn` on its entry, and a key policy that lets IAM grant it.
+
+## `jd config` fails on an external bucket
+
+`jd config` and `jd up` check every `workspace_volumes_s3_external` bucket as the identity running
+them, and fail on a bucket not found or "is not owned by the account ..., or the identity running
+this plan cannot read it". Either the bucket was deleted or its name now belongs to another account,
+the owner revoked access, or your identity lacks `s3:ListBucket` on it (a grant to the workspaces'
+role alone is not enough). Fix the access, or remove the entry and every card's `s3ext-<name>`
+reference, then rerun `jd config`. `jd down` skips these checks.
+
 
 ## Claude Code or Codex cannot reach Bedrock
 

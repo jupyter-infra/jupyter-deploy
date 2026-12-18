@@ -1300,6 +1300,30 @@ components:
         method: k8s.core.deployment-logs
       restart:
         method: k8s.apps.rollout-restart
+  s3-csi-node:
+    type: DaemonSet
+    description: Mountpoint for S3 CSI node plugin, which mounts the S3 volumes into workspace pods
+    resource-name: s3-csi-node
+    scope: kube_system_namespace
+    verbs:
+      status:
+        method: k8s.apps.get-daemonset-status
+      show:
+        method: k8s.apps.get-daemonset
+  s3-csi-controller:
+    type: Deployment
+    description: Mountpoint for S3 CSI controller, which starts the Mountpoint pods serving the S3 volumes
+    resource-name: s3-csi-controller
+    scope: kube_system_namespace
+    verbs:
+      status:
+        method: k8s.apps.get-deployment-status
+      show:
+        method: k8s.apps.get-deployment
+      logs:
+        method: k8s.core.deployment-logs
+      restart:
+        method: k8s.apps.rollout-restart
   workspace-crd:
     type: CustomResourceDefinition
     description: Workspace CRD

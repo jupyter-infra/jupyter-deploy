@@ -105,6 +105,12 @@ and removing the last volume of a type or `jd down` deletes its file system; wit
 `workspace_shared_storage_termination_protection: enabled` (the default), `jd config` refuses the
 former. AWS Backup keeps EFS daily backups for 35 days, FSx a final backup.
 
+`workspace_volumes_s3_owned` (buckets the template creates) and `workspace_volumes_s3_external`
+(existing buckets, never modified) declare S3 buckets cards mount read-only with Mountpoint for S3,
+as `s3own-<name>` or `s3ext-<name>`, optionally under a `keys_prefix`. Workspaces only read: data
+reaches a bucket out of band (`jd show -o workspace_s3_owned_bucket_names` lists the owned ones),
+and every file shows as uid 1343225856, the namespace's group, mode 0440.
+
 To refill a workspace's volumes or fix files as an admin, refer to `TROUBLESHOOT.md`.
 
 A team must be in both: `jd config` refuses a namespace team missing from `oauth_allowed_teams`,

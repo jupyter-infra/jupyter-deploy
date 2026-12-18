@@ -53,6 +53,7 @@ resource "null_resource" "cluster_addons" {
     aws_eks_addon.external_dns,
     aws_eks_addon.efs_csi_driver,
     aws_eks_addon.fsx_csi_driver,
+    aws_eks_addon.s3_mountpoint_csi_driver,
   ]
 }
 
@@ -295,6 +296,44 @@ resource "aws_eks_addon" "fsx_csi_driver" {
       lustreClientInstaller = { enabled = local.workspace_fsx_enabled }
     }
   })
+
+  depends_on = [aws_eks_addon.pod_identity_agent, time_sleep.wait_for_nodes]
+}
+
+# Mounts the S3 buckets (workspace_storage_s3.tf). Installed with or without them, like the
+# EFS driver. Pinned to the cluster's default version, like the EFS driver. Its node plugin
+# runs on every node, the tainted workspace pools included (its default), and spawns a
+# Mountpoint pod per mounted volume and node, which tolerates every taint too.
+data "aws_eks_addon_version" "s3_mountpoint_csi_driver" {
+  addon_name         = "aws-mountpoint-s3-csi-driver"
+  kubernetes_version = var.kubernetes_version
+}
+
+resource "aws_eks_addon" "s3_mountpoint_csi_driver" {
+  cluster_name  = module.eks_cluster.cluster_name
+  addon_name    = "aws-mountpoint-s3-csi-driver"
+  addon_version = data.aws_eks_addon_version.s3_mountpoint_csi_driver.version
+  tags          = local.combined_tags
+
+  configuration_values = jsonencode({
+    controller = {
+      nodeSelector = local.components_node_selector
+    }
+  })
+
+  # The driver's own credentials, which every Mountpoint pod uses (authenticationSource
+  # driver): read-only on the declared buckets.
+  pod_identity_association {
+    role_arn        = module.s3_mountpoint_role.role_arn
+    service_account = "s3-csi-driver-sa"
+  }
+
+  lifecycle {
+    precondition {
+      condition     = !contains([var.workspace_operator_namespace, var.workspace_router_namespace, var.workspace_shared_namespace], local.release_namespaces.mount_s3)
+      error_message = "workspace_operator_namespace, workspace_router_namespace and workspace_shared_namespace must not be \"${local.release_namespaces.mount_s3}\", where the Mountpoint for S3 add-on runs its pods."
+    }
+  }
 
   depends_on = [aws_eks_addon.pod_identity_agent, time_sleep.wait_for_nodes]
 }

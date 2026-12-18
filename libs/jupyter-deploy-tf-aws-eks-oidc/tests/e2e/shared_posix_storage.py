@@ -5,7 +5,9 @@ namespace a and a namespace b they share, its private and shared cards, and the 
 case runs its steps for every series at once, a process per type (each_series), so the slow waits of one type
 (FSx installs the Lustre client on a fresh node) overlap with the others'.
 
-PosixStorageType carries what differs between the types; the assertions are the same.
+PosixStorageType carries what differs between the types; the assertions are the same. Its base,
+StorageSeries, names a series' namespaces, cards and workspaces, which the S3 mounts suite
+(test_workspace_s3_mounts) reuses.
 """
 
 import json
@@ -13,7 +15,7 @@ import multiprocessing
 import os
 import tempfile
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from pathlib import Path
@@ -61,36 +63,11 @@ from .overrides import with_names
 
 
 @dataclass(frozen=True)
-class PosixStorageType:
-    """A POSIX file system type, and what its series expects of it."""
+class StorageSeries:
+    """A volume type's series: its namespaces, its private and shared cards, its workspaces."""
 
-    # The type's prefix: workspace_volumes_<name>, <name>-<volume> claims, workspace_<name>_file_system_id.
+    # The type's prefix: <name>-<volume> claims, e2e-<name>-* namespaces and cards.
     name: str
-    # The uid owning each namespace's directory: root where an access point creates it (EFS, S3
-    # Files), the deployment's own where a scaffold Job does (FSx).
-    namespace_root_owner: str
-    # Whether a workspace can hard-link files (S3 Files cannot).
-    hard_links: bool
-    # The TCP port its file servers listen on, which no workspace may reach.
-    server_port: int
-    # The output naming the bucket files sync to, for a file system backed by one (S3 Files).
-    bucket_output: str = ""
-
-    @property
-    def variable(self) -> str:
-        return f"workspace_volumes_{self.name}"
-
-    @property
-    def file_system_output(self) -> str:
-        return f"workspace_{self.name}_file_system_id"
-
-    @property
-    def users_claim(self) -> str:
-        return f"{self.name}-{STORAGE_USERS_VOLUME}"
-
-    @property
-    def namespace_claim(self) -> str:
-        return f"{self.name}-{STORAGE_NAMESPACE_VOLUME}"
 
     @property
     def namespace_a(self) -> str:
@@ -119,6 +96,37 @@ class PosixStorageType:
     def ref(self, workspace: str) -> tuple[str, str]:
         """The workspace's (name, namespace) in the cluster."""
         return self.workspace_name(workspace), self.namespace_of(workspace)
+
+
+@dataclass(frozen=True)
+class PosixStorageType(StorageSeries):
+    """A POSIX file system type, and what its series expects of it."""
+
+    # The uid owning each namespace's directory: root where an access point creates it (EFS, S3
+    # Files), the deployment's own where a scaffold Job does (FSx).
+    namespace_root_owner: str
+    # Whether a workspace can hard-link files (S3 Files cannot).
+    hard_links: bool
+    # The TCP port its file servers listen on, which no workspace may reach.
+    server_port: int
+    # The output naming the bucket files sync to, for a file system backed by one (S3 Files).
+    bucket_output: str = ""
+
+    @property
+    def variable(self) -> str:
+        return f"workspace_volumes_{self.name}"
+
+    @property
+    def file_system_output(self) -> str:
+        return f"workspace_{self.name}_file_system_id"
+
+    @property
+    def users_claim(self) -> str:
+        return f"{self.name}-{STORAGE_USERS_VOLUME}"
+
+    @property
+    def namespace_claim(self) -> str:
+        return f"{self.name}-{STORAGE_NAMESPACE_VOLUME}"
 
 
 EFS = PosixStorageType(name="efs", namespace_root_owner="0", hard_links=True, server_port=2049)
@@ -172,7 +180,7 @@ def selected_storage_types() -> list[PosixStorageType]:
     return [s for s in STORAGE_TYPES if s.name in names]
 
 
-def runs_all_storage_cases(storages: list[PosixStorageType]) -> bool:
+def runs_all_storage_cases(storages: Sequence[StorageSeries]) -> bool:
     """Whether the window declares the card mounting every type: only when every series runs."""
     return len(storages) == len(STORAGE_TYPES)
 
@@ -229,7 +237,7 @@ def _run_series(case: Callable[[PosixStorageType], Any], storage: PosixStorageTy
     sender.close()
 
 
-def render_workspace(storage: PosixStorageType, name: str) -> Path:
+def render_workspace(storage: StorageSeries, name: str) -> Path:
     """Write the workspace's manifest for the type: its namespace, and the type's card for the generic one.
 
     Returns the directory holding it, for kubectl_apply_workspace.
@@ -245,12 +253,12 @@ def render_workspace(storage: PosixStorageType, name: str) -> Path:
     return directory
 
 
-def create(storage: PosixStorageType, name: str, user: str, impersonation_group: str) -> None:
+def create(storage: StorageSeries, name: str, user: str, impersonation_group: str) -> None:
     directory = render_workspace(storage, name)
     kubectl_apply_workspace(storage.workspace_name(name), directory, as_user=user, as_groups=[impersonation_group])
 
 
-def await_running(e2e_deployment: EndToEndDeployment, storage: PosixStorageType, name: str) -> None:
+def await_running(e2e_deployment: EndToEndDeployment, storage: StorageSeries, name: str) -> None:
     name, namespace = storage.ref(name)
     kubectl_poll_workspace_status(name, "Running", namespace=namespace, timeout_s=RUNNING_TIMEOUT_S)
     e2e_deployment.cli.wait_for_workspace_pod_exec_ready(name, scope=namespace, timeout_s=60)
@@ -272,12 +280,12 @@ def window_workspaces(storages: list[PosixStorageType]) -> list[tuple[str, str]]
     return names
 
 
-def _exec(storage: PosixStorageType, name: str, script: str) -> list[str]:
+def _exec(storage: StorageSeries, name: str, script: str) -> list[str]:
     name, namespace = storage.ref(name)
     return ["jupyter-deploy", "server", "exec", "--name", name, "--scope", namespace, "--", script]
 
 
-def run(e2e_deployment: EndToEndDeployment, storage: PosixStorageType, name: str, script: str) -> str:
+def run(e2e_deployment: EndToEndDeployment, storage: StorageSeries, name: str, script: str) -> str:
     """Run a bash script (no single quotes) in the type's workspace, as its uid; fails on a non-zero exit.
 
     An exec session does not inherit the entrypoint's umask, so the script sets the one the
@@ -292,12 +300,12 @@ def exec_text(stdout: str) -> str:
     return "\n".join(line for line in stdout.splitlines() if not line.startswith("─")).strip()
 
 
-def fails(e2e_deployment: EndToEndDeployment, storage: PosixStorageType, name: str, script: str) -> None:
+def fails(e2e_deployment: EndToEndDeployment, storage: StorageSeries, name: str, script: str) -> None:
     with pytest.raises(JDCliError):
         e2e_deployment.cli.run_command(_exec(storage, name, f"bash -c 'umask 0002; {script}'"))
 
 
-def head(e2e_deployment: EndToEndDeployment, storage: PosixStorageType, name: str, path: str) -> str:
+def head(e2e_deployment: EndToEndDeployment, storage: StorageSeries, name: str, path: str) -> str:
     """The first line of the file, empty if the workspace cannot read it."""
     try:
         result = e2e_deployment.cli.run_command(_exec(storage, name, f"bash -c 'head -1 {path}'"))
@@ -306,7 +314,7 @@ def head(e2e_deployment: EndToEndDeployment, storage: PosixStorageType, name: st
     return exec_text(result.stdout)
 
 
-def uid_of(e2e_deployment: EndToEndDeployment, storage: PosixStorageType, name: str) -> str:
+def uid_of(e2e_deployment: EndToEndDeployment, storage: StorageSeries, name: str) -> str:
     return run(e2e_deployment, storage, name, "id -u")
 
 
@@ -314,19 +322,19 @@ def namespace_gid(namespace: str) -> str:
     return get_namespace_labels(namespace)[POSIX_GID_LABEL]
 
 
-def shared_listing(e2e_deployment: EndToEndDeployment, storage: PosixStorageType, name: str) -> set[str]:
+def shared_listing(e2e_deployment: EndToEndDeployment, storage: StorageSeries, name: str) -> set[str]:
     """The files of the workspace's ~/shared."""
     return set(run(e2e_deployment, storage, name, "ls -A ~/shared").split())
 
 
-def workspace_volumes(storage: PosixStorageType, name: str) -> list[dict[str, Any]]:
+def workspace_volumes(storage: StorageSeries, name: str) -> list[dict[str, Any]]:
     name, namespace = storage.ref(name)
     workspace = json.loads(run_kubectl("get", "workspace", name, "-n", namespace, "-o", "json", check=True).stdout)
     volumes: list[dict[str, Any]] = workspace["spec"].get("volumes", [])
     return volumes
 
 
-def claim_names(storage: PosixStorageType, name: str) -> list[str]:
+def claim_names(storage: StorageSeries, name: str) -> list[str]:
     return [v.get("persistentVolumeClaimName", "") for v in workspace_volumes(storage, name)]
 
 
@@ -372,6 +380,12 @@ def window_variables(storages: list[PosixStorageType]) -> list[str]:
     return [*(s.variable for s in storages), "workspace_templates", "workspace_nodepools", "workspace_namespaces"]
 
 
+def window_card_names(storages: Sequence[StorageSeries]) -> list[str]:
+    """Each series' private and shared cards, and the card mounting every type when every series runs."""
+    names = [card for s in storages for card in (s.private_card, s.shared_card)]
+    return [*names, ALL_STORAGE_CARD] if runs_all_storage_cases(storages) else names
+
+
 def window_cards(
     storages: list[PosixStorageType], private_mounts: bool = True, shared_mounts: bool = True
 ) -> list[dict[str, str]]:
@@ -414,7 +428,7 @@ def with_window_cards(
 
 
 def pools_offering_window_cards(
-    e2e_deployment: EndToEndDeployment, storages: list[PosixStorageType]
+    e2e_deployment: EndToEndDeployment, storages: Sequence[StorageSeries]
 ) -> list[dict[str, str]]:
     """The deployment's pools, the pool with alias cpu also listing the window's cards.
 
@@ -422,11 +436,11 @@ def pools_offering_window_cards(
     """
     pools = [dict(pool) for pool in e2e_deployment.get_list_of_maps_variable_value("workspace_nodepools")]
     cpu_pool = next(pool for pool in pools if pool.get("alias") == "cpu")
-    cpu_pool["templates"] = with_names(cpu_pool.get("templates", ""), [c["name"] for c in window_cards(storages)])
+    cpu_pool["templates"] = with_names(cpu_pool.get("templates", ""), window_card_names(storages))
     return pools
 
 
-def window_namespaces(e2e_deployment: EndToEndDeployment, storages: list[PosixStorageType]) -> list[dict[str, str]]:
+def window_namespaces(e2e_deployment: EndToEndDeployment, storages: Sequence[StorageSeries]) -> list[dict[str, str]]:
     """The deployment's mapping plus each type's namespace a, offering the type's cards, and namespace b.
 
     Namespace a is open to every allowed team, as default is, for the browser user's cases.

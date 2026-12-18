@@ -1,6 +1,10 @@
 """E2E tests for EKS OIDC template project configuration validation."""
 
+import json
 import re
+import subprocess
+from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -205,3 +209,90 @@ def test_pool_list_fails_gracefully_when_not_deployed(e2e_deployment: EndToEndDe
         pytest.raises(JDCliError),
     ):
         cli.run_command(["jupyter-deploy", "pool", "list"])
+
+
+def _write_overrides(project_path: Path, overrides: dict[str, Any]) -> None:
+    variables_path = project_path / "variables.yaml"
+    config = yaml.safe_load(variables_path.read_text())
+    config["overrides"] = {**(config.get("overrides") or {}), **overrides}
+    variables_path.write_text(yaml.dump(config, sort_keys=False))
+
+
+@pytest.mark.cli
+@skip_if_testvars_not_set(
+    [
+        "JD_E2E_VAR_DOMAIN",
+        "JD_E2E_VAR_OAUTH_APP_CLIENT_ID",
+        "JD_E2E_VAR_OAUTH_ALLOWED_TEAMS",
+        "JD_E2E_VAR_SUBDOMAIN",
+        "JD_E2E_VAR_OAUTH_APP_CLIENT_SECRET",
+    ]
+)
+def test_owned_s3_volumes_of_one_bucket_plan_one_bucket(e2e_deployment: EndToEndDeployment) -> None:
+    """Owned S3 volumes in the same bucket share it: the plan creates each bucket once, one policy per volume."""
+    with undeployed_project(e2e_deployment.suite_config) as (project_path, cli):
+        e2e_deployment.suite_config.prepare_configuration("base", target_dir=project_path)
+
+        _write_overrides(
+            project_path,
+            {
+                "workspace_volumes_s3_owned": [
+                    {"name": "models", "keys_prefix": "models/"},
+                    {"name": "datasets", "keys_prefix": "datasets/"},
+                    {"name": "archive", "bucket_prefix": "e2e-archive-", "keys_prefix": "archive/"},
+                ]
+            },
+        )
+
+        result = cli.run_command(["jupyter-deploy", "config"])
+        assert "Your project is ready" in result.stdout
+
+        plan = json.loads(
+            subprocess.run(
+                ["terraform", "show", "-json", "jdout-tfplan"],
+                cwd=project_path / "engine",
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+        )
+        created = {change["address"] for change in plan["resource_changes"] if "create" in change["change"]["actions"]}
+
+        def planned(resource: str) -> set[str]:
+            return {address for address in created if address.startswith(f"{resource}[")}
+
+        buckets = {a for a in planned("module.workspace_s3_owned_bucket") if a.endswith(".aws_s3_bucket.this")}
+        assert buckets == {
+            'module.workspace_s3_owned_bucket["default"].aws_s3_bucket.this',
+            'module.workspace_s3_owned_bucket["prefix:e2e-archive-"].aws_s3_bucket.this',
+        }
+        assert planned("aws_iam_policy.workspace_s3_mountpoint") == {
+            f'aws_iam_policy.workspace_s3_mountpoint["s3own-{name}"]' for name in ("models", "datasets", "archive")
+        }
+
+
+# Public, readable by any account, and owned by AWS: a stand-in for a bucket name another account took.
+FOREIGN_BUCKET = "jumpstart-cache-prod-us-west-2"
+
+
+@pytest.mark.cli
+@skip_if_testvars_not_set(
+    [
+        "JD_E2E_VAR_DOMAIN",
+        "JD_E2E_VAR_OAUTH_APP_CLIENT_ID",
+        "JD_E2E_VAR_OAUTH_ALLOWED_TEAMS",
+        "JD_E2E_VAR_SUBDOMAIN",
+        "JD_E2E_VAR_OAUTH_APP_CLIENT_SECRET",
+    ]
+)
+def test_external_s3_volume_of_another_owner_is_refused(e2e_deployment: EndToEndDeployment) -> None:
+    """An external bucket another account owns fails the plan when its entry names no aws_account_owner."""
+    with undeployed_project(e2e_deployment.suite_config) as (project_path, cli):
+        e2e_deployment.suite_config.prepare_configuration("base", target_dir=project_path)
+        _write_overrides(
+            project_path,
+            {"workspace_volumes_s3_external": [{"name": "foreign", "bucket_name": FOREIGN_BUCKET}]},
+        )
+
+        output = cli.run_command_expecting_failure(["jupyter-deploy", "config"])
+        assert f"The bucket {FOREIGN_BUCKET} is not owned by the account" in output

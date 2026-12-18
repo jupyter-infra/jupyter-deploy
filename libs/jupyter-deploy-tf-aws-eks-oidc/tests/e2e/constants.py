@@ -168,6 +168,16 @@ STORAGE_WORKSPACE_UI_PRIVATE = "e2e-storage-ui-private"
 ALL_STORAGE_CARD = "e2e-all-storage"
 STORAGE_WORKSPACE_ALL_A = "e2e-storage-all-alice"
 STORAGE_WORKSPACE_ALL_B = "e2e-storage-all-bob"
+# Ordered mutating cases of the S3 mounts (test_workspace_s3_mounts.py): one window, after
+# the POSIX shared storage's, declaring two owned volumes on the default bucket, each under
+# its own key prefix. The private cards mount both, the shared card the first.
+ORDER_S3_MOUNTS = 70
+S3_OWNED_VOLUMES = [
+    {"name": "models", "keys_prefix": "models/"},
+    {"name": "features", "keys_prefix": "features/", "default_mount_point": "feats"},
+]
+S3_MOUNT = "/home/jovyan/models"
+S3_MOUNT_FEATURES = "/home/jovyan/feats"
 # The uid the deployment reserves for itself (engine/workspace_storage.tf).
 JD_UID = "1343225856"
 # The label the operator reads a namespace's gid from, and the one it stamps a workspace's uid in.

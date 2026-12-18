@@ -1,5 +1,5 @@
 {{- /*
-Static claims of the shared volumes (EFS, S3 Files, FSx): in each workspace
+Static claims of the shared volumes (EFS, S3 Files, FSx, S3 buckets): in each workspace
 namespace, one claim per volume its cards mount, bound to the volume's source (csi: the
 driver, handle and attributes the template computes) through a PersistentVolume reserved
 for it (claimRef), so no other claim binds it. The PersistentVolume is named

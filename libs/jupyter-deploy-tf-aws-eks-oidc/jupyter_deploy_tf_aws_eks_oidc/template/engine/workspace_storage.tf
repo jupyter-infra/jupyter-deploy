@@ -2,11 +2,12 @@
 # claims the workspace-defaults chart binds per {namespace x volume}, and the guards
 # that keep a change from dropping a claim a live workspace mounts. The storage itself
 # lives in workspace_storage_<type>.tf: the POSIX file systems (efs, s3files, fsx), one
-# of each at most.
+# of each at most, and the S3 buckets workspaces mount read-only (s3).
 locals {
   # The POSIX identity of the deployment itself, never a user's: the floor of the range the
   # operator leaves to deployers, which it never allocates. It owns what no member may own:
-  # the FSx namespace directories (workspace_storage_fsx.tf). A namespace whose gid equals it fails the plan (workspaces.tf),
+  # the FSx namespace directories (workspace_storage_fsx.tf) and the files of the S3 mounts
+  # (workspace_storage_s3.tf). A namespace whose gid equals it fails the plan (workspaces.tf),
   # as a shared card runs as its namespace gid.
   workspace_jd_uid = 1343225856
 
@@ -15,15 +16,20 @@ locals {
     efs     = "workspace_volumes_efs"
     s3files = "workspace_volumes_s3files"
     fsx     = "workspace_volumes_fsx"
+    s3own   = "workspace_volumes_s3_owned"
+    s3ext   = "workspace_volumes_s3_external"
   }
 
-  # claim ("<kind>-<name>") => the volume: kind, sharing mode ("namespace" or "user"),
-  # default mount point.
+  # claim ("<kind>-<name>") => the volume: kind, sharing mode ("namespace" or "user" on
+  # the file systems, "bucket" on the S3 mounts), default mount point.
   workspace_storage_volumes = merge(
     local.workspace_efs_claims,
     local.workspace_s3files_claims,
     local.workspace_fsx_claims,
+    local.workspace_s3_claims,
   )
+  # The kinds workspaces mount read-only.
+  workspace_storage_read_only_kinds = ["s3own", "s3ext"]
 
   # card => its volumes references, parsed: <kind>-<volume>[:<mount point>].
   workspace_card_volume_refs = {
@@ -75,7 +81,9 @@ locals {
   # defaultVolumes), each at ~/<mount point>. A per-user volume mounts only the owner's
   # directory, <volume root>/<uid>: the operator fills in the uid when the workspace is
   # created, and the card's init container creates the directory
-  # (charts/workspace-defaults/files/user-directories.sh).
+  # (charts/workspace-defaults/files/user-directories.sh). The S3 mounts mount read-only;
+  # the other volumes leave readOnly unset, so the volumes their workspaces pin stay as
+  # they were.
   workspace_card_volumes = {
     for card, mounts in local.workspace_card_volume_mounts : card => [
       for m in mounts : merge(
@@ -85,6 +93,7 @@ locals {
           mountPath                 = "/home/jovyan/${m.mount_point}"
         },
         m.sharing == "user" ? { subPath = "{{ .User.Uid }}" } : {},
+        contains(local.workspace_storage_read_only_kinds, m.kind) ? { readOnly = true } : {},
       )
     ]
   }
@@ -153,7 +162,7 @@ locals {
   ])
 
   # The rest of a PersistentVolume's source is immutable too (spec.csi): a claim keeps its
-  # file system, access point or directory for its lifetime. A change would fail
+  # file system, access point, directory or bucket for its lifetime. A change would fail
   # mid-apply on the chart; refuse it at plan instead. When the apply itself creates or
   # replaces the file system or access point, the new handle is not known at plan, so
   # Terraform runs this check during the apply instead.
@@ -214,6 +223,8 @@ locals {
     efs     = local.workspace_efs_pv_sources
     s3files = local.workspace_s3files_pv_sources
     fsx     = local.workspace_fsx_pv_sources
+    s3own   = local.workspace_s3_pv_sources
+    s3ext   = local.workspace_s3_pv_sources
   }
   workspace_storage_values = {
     claims = flatten([

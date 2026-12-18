@@ -31,6 +31,8 @@ locals {
     operator    = var.workspace_operator_namespace
     router      = var.workspace_router_namespace
     shared      = var.workspace_shared_namespace
+    # The Mountpoint for S3 add-on runs its Mountpoint pods there (eks_addons.tf).
+    mount_s3 = "mount-s3"
   }
 }
 

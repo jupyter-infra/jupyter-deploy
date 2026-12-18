@@ -183,7 +183,9 @@ class TestWorkspaceTemplatesValidation(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_volume_references_of_every_type_are_accepted(self) -> None:
-        result = self._plan('[{name = "jupyterlab", volumes = "efs-team,s3files-results,fsx-scratch:data"}]')
+        result = self._plan(
+            '[{name = "jupyterlab", volumes = "efs-team,s3files-results,fsx-scratch:data,s3own-models,s3ext-data:ds"}]'
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_malformed_volume_references_are_refused(self) -> None:
@@ -353,6 +355,122 @@ class TestWorkspaceVolumesFsxValidation(_FileSystemVolumesValidation):
 
     __test__ = True
     variable = "workspace_volumes_fsx"
+
+
+class _S3MountsValidation(unittest.TestCase):
+    """The rules both S3 mount lists share, evaluated by terraform."""
+
+    # Collected through its subclasses only.
+    __test__ = False
+
+    variable: ClassVar[str]
+    # Keys placing an entry in one given bucket.
+    bucket: ClassVar[str]
+    root: ClassVar[tempfile.TemporaryDirectory[str]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.root = tempfile.TemporaryDirectory()
+        (Path(cls.root.name) / "variables.tf").write_text(_variable_block(cls.variable))
+        init = _terraform(cls.root.name, "init", "-backend=false", "-input=false")
+        assert init.returncode == 0, init.stderr
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.root.cleanup()
+
+    def _plan(self, volumes: str) -> subprocess.CompletedProcess[str]:
+        return _terraform(self.root.name, "plan", "-refresh=false", "-input=false", f"-var={self.variable}={volumes}")
+
+    def _refused(self, volumes: str, message: str) -> None:
+        result = self._plan(volumes)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(message, _diagnostic_text(result))
+
+    def test_entries_of_one_bucket_under_different_prefixes_are_accepted(self) -> None:
+        """Overlapping prefixes too: only the pair (bucket, keys_prefix) must be unique."""
+        result = self._plan(
+            f'[{{name = "a", {self.bucket}, keys_prefix = "a/"}}, {{name = "ab", {self.bucket}, keys_prefix = "a/b/"}}]'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_entries_of_one_bucket_under_one_prefix_are_refused(self) -> None:
+        self._refused(
+            f'[{{name = "a", {self.bucket}, keys_prefix = "x/"}}, {{name = "b", {self.bucket}, keys_prefix = "x/"}}]',
+            "must mount different keys_prefix",
+        )
+
+    def test_malformed_keys_prefixes_are_refused(self) -> None:
+        for prefix in ("data", "/data/", "data*/", "da?ta/"):
+            with self.subTest(prefix=prefix):
+                self._refused(
+                    f'[{{name = "a", {self.bucket}, keys_prefix = "{prefix}"}}]',
+                    f"Each {self.variable} keys_prefix must be a key prefix ending with /",
+                )
+
+    def test_sharing_is_refused(self) -> None:
+        self._refused(f'[{{name = "a", {self.bucket}, sharing = "user"}}]', f"Each {self.variable} entry may only set")
+
+    def test_at_most_four_entries_are_accepted(self) -> None:
+        entries = ", ".join(f'{{name = "v{i}", {self.bucket}, keys_prefix = "p{i}/"}}' for i in range(5))
+        self._refused(f"[{entries}]", f"{self.variable} holds at most 4 entries")
+
+
+@_SKIP_WITHOUT_TERRAFORM
+class TestWorkspaceVolumesS3OwnedValidation(_S3MountsValidation):
+    """The workspace_volumes_s3_owned validation rules."""
+
+    __test__ = True
+    variable = "workspace_volumes_s3_owned"
+    bucket = 'bucket_prefix = "acme-ml-"'
+
+    def test_entries_without_a_bucket_share_the_default_one(self) -> None:
+        self._refused('[{name = "a"}, {name = "b"}]', "must mount different keys_prefix")
+
+    def test_bucket_name_and_prefix_together_are_refused(self) -> None:
+        self._refused(
+            '[{name = "a", bucket_name = "acme-ml", bucket_prefix = "acme-"}]', "may set bucket_name or bucket_prefix"
+        )
+
+    def test_invalid_bucket_names_and_prefixes_are_refused(self) -> None:
+        for keys, message in (
+            ('bucket_name = "Acme"', "bucket_name must be a valid S3 bucket name"),
+            ('bucket_name = "acme.ml"', "bucket_name must be a valid S3 bucket name"),
+            (f'bucket_prefix = "{"a" * 38}"', "bucket_prefix must start a valid S3 bucket name"),
+        ):
+            with self.subTest(keys=keys):
+                self._refused(f'[{{name = "a", {keys}}}]', message)
+
+
+@_SKIP_WITHOUT_TERRAFORM
+class TestWorkspaceVolumesS3ExternalValidation(_S3MountsValidation):
+    """The workspace_volumes_s3_external validation rules."""
+
+    __test__ = True
+    variable = "workspace_volumes_s3_external"
+    bucket = 'bucket_name = "acme.datasets"'
+
+    def test_bucket_name_is_required(self) -> None:
+        self._refused('[{name = "a"}]', "entry must set bucket_name")
+
+    def test_kms_key_arn_must_name_a_key(self) -> None:
+        key = "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+        result = self._plan(f'[{{name = "a", {self.bucket}, kms_key_arn = "{key}"}}]')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self._refused(
+            f'[{{name = "a", {self.bucket}, kms_key_arn = "arn:aws:kms:us-west-2:111122223333:alias/acme"}}]',
+            "kms_key_arn must be a KMS key ARN",
+        )
+
+    def test_aws_account_owner_must_be_an_account_id(self) -> None:
+        result = self._plan(f'[{{name = "a", {self.bucket}, aws_account_owner = "111122223333"}}]')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for owner in ("11112222333", "arn:aws:iam::111122223333:root", "acme"):
+            with self.subTest(owner=owner):
+                self._refused(
+                    f'[{{name = "a", {self.bucket}, aws_account_owner = "{owner}"}}]',
+                    "aws_account_owner must be a 12-digit AWS account ID",
+                )
 
 
 @_SKIP_WITHOUT_TERRAFORM
