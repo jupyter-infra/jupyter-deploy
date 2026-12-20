@@ -36,6 +36,7 @@ def _make_handler(
     handler._component_handler = mock_component_handler if has_components else None  # type: ignore[assignment]
     handler._image_handler = mock_image_handler if has_images else None  # type: ignore[assignment]
     handler._open_handler = mock_open_handler if has_open else None  # type: ignore[assignment]
+    handler._storage_handler = None
     mock_manifest.has_command.side_effect = lambda cmd: cmd == "cluster.loadbalancer.health" and has_lb
     mock_manifest.health = None
 
@@ -393,6 +394,34 @@ class TestHealthHandlerCheckConnection(unittest.TestCase):
         self.assertEqual(result.status_category, StatusCategory.HEALTHY)
 
 
+class TestHealthHandlerCheckStorage(unittest.TestCase):
+    def test_storage_skipped_when_no_handler(self) -> None:
+        handler, _, _, _, _ = _make_handler()
+
+        results = handler.check_layer(HealthLayer.STORAGE)
+
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0].skipped)
+
+    def test_delegates_to_the_storage_handler(self) -> None:
+        handler, _, _, _, _ = _make_handler()
+        rows = [
+            HealthLayerResult(
+                layer=HealthLayer.STORAGE,
+                name="AWS FSx",
+                status_category=StatusCategory.HEALTHY,
+                status_text="available",
+                detail="Lustre file system",
+                sub_component="fsx-home",
+            )
+        ]
+        storage_handler: Mock = Mock()
+        storage_handler.health.return_value = rows
+
+        with patch.object(handler, "_storage_handler", storage_handler):
+            self.assertEqual(handler.check_layer(HealthLayer.STORAGE), rows)
+
+
 class TestHealthHandlerCheckLayer(unittest.TestCase):
     def test_check_layer_raises_on_unknown(self) -> None:
         handler, _, _, _, _ = _make_handler()
@@ -422,3 +451,37 @@ class TestHealthHandlerCheckLayer(unittest.TestCase):
 
         self.assertIsInstance(results, list)
         self.assertEqual(len(results), 1)
+
+
+class TestHealthHandlerCheckAll(unittest.TestCase):
+    def test_storage_follows_the_load_balancer(self) -> None:
+        handler, _, _, _, _ = _make_handler()
+
+        def row(layer: HealthLayer) -> HealthLayerResult:
+            return HealthLayerResult(
+                layer=layer, name="", status_category=StatusCategory.HEALTHY, status_text="", detail=""
+            )
+
+        connection: Mock = Mock()
+        with (
+            patch.object(handler, "_check_cluster", Mock(return_value=row(HealthLayer.CLUSTER))),
+            patch.object(handler, "_check_load_balancer", Mock(return_value=row(HealthLayer.LOAD_BALANCER))),
+            patch.object(handler, "_check_storage", Mock(return_value=[row(HealthLayer.STORAGE)])),
+            patch.object(handler, "_check_components", Mock(return_value=[row(HealthLayer.COMPONENTS)])),
+            patch.object(handler, "_check_images", Mock(return_value=[row(HealthLayer.IMAGES)])),
+            patch.object(handler, "_check_connection", Mock(return_value=connection)),
+        ):
+            results, conn = handler.check_all()
+
+        self.assertEqual([r.layer for r in results], list(HealthLayer))
+        self.assertEqual(
+            [r.layer for r in results],
+            [
+                HealthLayer.CLUSTER,
+                HealthLayer.LOAD_BALANCER,
+                HealthLayer.STORAGE,
+                HealthLayer.COMPONENTS,
+                HealthLayer.IMAGES,
+            ],
+        )
+        self.assertIs(conn, connection)

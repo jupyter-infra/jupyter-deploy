@@ -19,7 +19,7 @@ from jupyter_deploy.exceptions import (
 )
 from jupyter_deploy.handlers.base_project_handler import BaseProjectHandler
 from jupyter_deploy.handlers.payloads import ResolvedVolume, VolumeBackupResult, VolumeDetail, VolumeInfo
-from jupyter_deploy.handlers.resource.resource_utils import collect_results, resolve_node
+from jupyter_deploy.handlers.resource.resource_utils import collect_results, resolve_str_or_empty
 from jupyter_deploy.manifest import (
     VOLUME_READINESS_COMMAND,
     VOLUME_SHOW_COMMAND,
@@ -125,6 +125,7 @@ class VolumeHandler(BaseProjectHandler):
             description=declared.description,
             backups_map=declared.backups_map,
             volume_class=declared.type,
+            backup=declared.backup,
         )
 
     def _resolve_dynamic(self, declared: JupyterDeployDynamicVolumeV1) -> list[ResolvedVolume]:
@@ -132,17 +133,15 @@ class VolumeHandler(BaseProjectHandler):
         if not isinstance(entries, list):
             return []
 
-        def path_or_empty(entry: dict[str, Any], path: str) -> str:
-            return str(resolve_node(entry, path) or "") if path else ""
-
         return [
             ResolvedVolume(
-                name=path_or_empty(entry, declared.name_path),
-                volume_id=path_or_empty(entry, declared.volume_id_path),
-                mount_point=path_or_empty(entry, declared.mount_point_path),
-                description=path_or_empty(entry, declared.description_path),
+                name=resolve_str_or_empty(entry, declared.name_path),
+                volume_id=resolve_str_or_empty(entry, declared.volume_id_path),
+                mount_point=resolve_str_or_empty(entry, declared.mount_point_path),
+                description=resolve_str_or_empty(entry, declared.description_path),
                 backups_map=declared.backups_map,
                 volume_class=declared.type,
+                backup=declared.backup,
             )
             for entry in entries
             if isinstance(entry, dict)
@@ -184,7 +183,10 @@ class VolumeHandler(BaseProjectHandler):
         return name or self.default_volume_name()
 
     def _find(self, name: str) -> ResolvedVolume:
-        """Return the volume `name` identifies, by identity or by provider id.
+        """Return the volume `name` identifies: the name `jd volume list` shows for it.
+
+        That is its identity, or its provider id when it has none. Never the provider id of a named volume:
+        several volumes may live on one storage resource, so the id would not say which one.
 
         Raises:
             VolumeNotFoundError: If nothing this deployment mounts answers to that name. Carries the
@@ -192,7 +194,7 @@ class VolumeHandler(BaseProjectHandler):
         """
         inventory = self._inventory()
         for volume in inventory:
-            if name in (volume.name, volume.volume_id):
+            if name == (volume.name or volume.volume_id):
                 return volume
         raise VolumeNotFoundError(name, [v.name or v.volume_id for v in inventory])
 
@@ -230,7 +232,10 @@ class VolumeHandler(BaseProjectHandler):
 
         by_class: dict[str, list[str]] = {}
         for volume in volumes:
-            by_class.setdefault(volume.volume_class, []).append(volume.volume_id)
+            # Several volumes may live on one storage resource: ask for each once.
+            ids = by_class.setdefault(volume.volume_class, [])
+            if volume.volume_id not in ids:
+                ids.append(volume.volume_id)
 
         live: dict[str, dict[str, Any]] = {}
         for volume_class, volume_ids in by_class.items():
@@ -374,7 +379,7 @@ class VolumeHandler(BaseProjectHandler):
                 volume_class=volume.volume_class,
                 hint="Back it up by the same means you created it with.",
             )
-        if not volume.backups_map:
+        if not volume.backup_eligible:
             kind = f"'{volume.volume_class}'" if volume.volume_class else "this class of"
             raise VolumeNotBackupableError(
                 name,
@@ -504,10 +509,10 @@ class VolumeHandler(BaseProjectHandler):
             InvalidManifestError: If the eligible volumes declare more than one backups-map. A template
                 defect, not a user error: nothing the caller does changes it.
         """
-        eligible = [v for v in self._inventory() if v.backup_eligible]
+        eligible = [v for v in self._inventory() if v.restore_eligible]
         if not eligible:
             raise BackupsNotReadyError(
-                "this deployment creates no storage volumes, so there is nothing to restore",
+                "this deployment creates no storage volumes it can restore, so there is nothing to restore",
                 hint="Run 'jd volume list' to see what this deployment mounts.",
             )
 

@@ -49,6 +49,11 @@ VOLUME_READINESS_COMMAND = "volume.validate-backups-ready"
 VOLUME_SHOW_COMMAND = "volume.show"
 VOLUME_STATUS_COMMAND = "volume.status"
 
+# The manifest command that reports the state of the storage declared under `storage:`, for `jd health`.
+# Same contract as VOLUME_STATUS_COMMAND -- one command, branching on the kind of storage it is handed --
+# but asked per storage resource: it receives `storage_type` and the comma-separated `storage_ids`.
+STORAGE_STATUS_COMMAND = "storage.status"
+
 
 class JupyterDeployTemplateV1(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -416,6 +421,8 @@ class JupyterDeployStaticVolumeV1(BaseModel):
     mount_point: str = Field(alias="mount-point", default="")
     volume_id_value: str = Field(alias="volume-id-value")
     backups_map: str = Field(alias="backups-map", default="")
+    # Opts the volume into `jd volume backup` without a restore path. A `backups-map` implies it.
+    backup: bool = False
 
 
 class JupyterDeployDynamicVolumeV1(BaseModel):
@@ -428,9 +435,9 @@ class JupyterDeployDynamicVolumeV1(BaseModel):
     extension point if a template ever needs the key to differ from the display name -- which is why no
     backup-key field exists.
 
-    Omitting `backups-map` declares that this kind of volume has no backup mechanism (a network file
-    system backed up by a separate service, say), which is distinct from an individual volume having no
-    identity because the template only references it.
+    Omitting `backups-map` declares that this kind of volume cannot be restored by `jd config
+    --restore-volumes`, which is distinct from an individual volume having no identity because the
+    template only references it. `backup: true` still lets `jd volume backup` take backups of it.
 
     `state-command` names the command that reads live provider state, and `type` says which kind of
     storage this group is. Kinds answer to different APIs, but that branch belongs to the command (which
@@ -447,6 +454,8 @@ class JupyterDeployDynamicVolumeV1(BaseModel):
     volume_id_path: str = Field(alias="volume-id-path")
     description_path: str = Field(alias="description-path", default="")
     backups_map: str = Field(alias="backups-map", default="")
+    # Opts the group into `jd volume backup` without a restore path. A `backups-map` implies it.
+    backup: bool = False
 
 
 class JupyterDeployVolumesV1(BaseModel):
@@ -497,6 +506,25 @@ class JupyterDeployVolumesV1(BaseModel):
         return self
 
 
+class JupyterDeployStorageV1(BaseModel):
+    """The storage resources holding the deployment's volumes: what `jd health --storage` checks.
+
+    A storage resource is not a volume: several volumes may live on one, and it is what has a state.
+    `inventory-value` names a values: entry resolving to a JSON list with one entry per storage resource;
+    the `*-path` fields extract each field, as in `volumes.dynamic`. `type-path` gives the kind of storage,
+    which the `STORAGE_STATUS_COMMAND` command branches on; `volumes-path` gives the names of the volumes
+    it holds, as `jd volume list` shows them.
+    """
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+    inventory_value: str = Field(alias="inventory-value")
+    name_path: str = Field(alias="name-path")
+    detail_path: str = Field(alias="detail-path", default="")
+    storage_id_path: str = Field(alias="storage-id-path")
+    type_path: str = Field(alias="type-path")
+    volumes_path: str = Field(alias="volumes-path", default="")
+
+
 class JupyterDeployHealthV1(BaseModel):
     model_config = ConfigDict(extra="allow", populate_by_name=True)
     active: bool = False
@@ -539,6 +567,7 @@ class JupyterDeployManifestV1(BaseModel):
     components: dict[str, JupyterDeployComponentDefinitionV1] | None = None
     images: dict[str, JupyterDeployImageDefinitionV1] | None = None
     volumes: JupyterDeployVolumesV1 | None = None
+    storage: JupyterDeployStorageV1 | None = None
     health: JupyterDeployHealthV1 | None = None
     open: JupyterDeployOpenV1 | None = None
 
