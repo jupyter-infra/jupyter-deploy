@@ -247,3 +247,75 @@ locals {
     ])
   }
 }
+
+# The volume inventory, for `jd volume` (manifest `volumes:`): one entry per declared volume,
+# named by the claim cards mount it by, with the id of the file system or bucket holding it;
+# a backup of one volume covers the whole file system. The storage inventory, for `jd health --storage`
+# (manifest `storage:`): one entry per file system or bucket, listing the volumes it holds.
+locals {
+  workspace_storage_sharing_text = {
+    user      = "One directory per user"
+    namespace = "One directory per namespace"
+  }
+  workspace_storage_fs_inventory = {
+    for kind, fs in {
+      efs     = local.workspace_efs_volumes
+      fsx     = local.workspace_fsx_volumes
+      s3files = local.workspace_s3files_volumes
+      } : kind => [
+      for name in sort(keys(fs)) : {
+        name        = fs[name].claim
+        volume_id   = local.workspace_storage_fs_ids[kind]
+        mount_point = "~/${fs[name].mount_point}"
+        description = "${local.workspace_storage_sharing_text[fs[name].sharing]}, at ~/${fs[name].mount_point} by default"
+      }
+    ]
+  }
+  workspace_storage_fs_ids = {
+    efs     = try(module.workspace_efs[0].id, "")
+    fsx     = try(module.workspace_fsx[0].id, "")
+    s3files = try(module.workspace_s3files[0].id, "")
+  }
+  workspace_storage_s3_inventory = [
+    for claim in sort(keys(local.workspace_s3_sources)) : {
+      name        = claim
+      volume_id   = local.workspace_s3_sources[claim].bucket_name
+      mount_point = "~/${local.workspace_s3_claims[claim].mount_point}"
+      description = "Objects ${local.workspace_s3_sources[claim].keys_prefix == "" ? "of the bucket" : "under ${local.workspace_s3_sources[claim].keys_prefix}"}, read-only, at ~/${local.workspace_s3_claims[claim].mount_point} by default"
+    }
+  ]
+
+  # Claims per bucket: several S3 volumes may mount one bucket.
+  workspace_storage_s3_bucket_claims = {
+    for claim in sort(keys(local.workspace_s3_sources)) : local.workspace_s3_sources[claim].bucket_name => claim...
+  }
+  workspace_storage_inventory = concat(
+    [
+      for kind, storage in {
+        efs     = { name = "AWS EFS", detail = "NFS file system" }
+        fsx     = { name = "AWS FSx", detail = "Lustre file system" }
+        s3files = { name = "S3Files Bucket", detail = "NFS file system" }
+        } : {
+        name       = storage.name
+        detail     = storage.detail
+        storage_id = local.workspace_storage_fs_ids[kind]
+        type       = kind
+        volumes    = [for v in local.workspace_storage_fs_inventory[kind] : v.name]
+      } if length(local.workspace_storage_fs_inventory[kind]) > 0
+    ],
+    [
+      for bucket in sort(keys(local.workspace_storage_s3_bucket_claims)) : {
+        name = "S3 Bucket"
+        # An owned bucket is always in the deploying account, so an account id alone means external.
+        detail = (
+          startswith(local.workspace_storage_s3_bucket_claims[bucket][0], "s3own-") ? "read-only" :
+          local.workspace_s3_sources[local.workspace_storage_s3_bucket_claims[bucket][0]].owner == data.aws_caller_identity.current.account_id ? "read-only (external)" :
+          "read-only (${local.workspace_s3_sources[local.workspace_storage_s3_bucket_claims[bucket][0]].owner})"
+        )
+        storage_id = bucket
+        type       = "s3"
+        volumes    = local.workspace_storage_s3_bucket_claims[bucket]
+      }
+    ],
+  )
+}
