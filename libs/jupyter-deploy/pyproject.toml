@@ -36,17 +36,20 @@ deploy = "jupyter_deploy.cli.app:main"
 
 [project.optional-dependencies]
 aws = [
-    "boto3>=1.38.23",
+    # 1.42.85 is the first release with the s3files client.
+    "boto3>=1.42.85",
     "boto3-stubs>=1.38.23",
     "mypy-boto3-ec2>=1.40.4",
     "mypy-boto3-ecr>=1.38.0",
     "mypy-boto3-efs>=1.38.0",
     "mypy-boto3-eks>=1.38.0",
     "mypy-boto3-elbv2>=1.38.0",
+    "mypy-boto3-fsx>=1.38.0",
     "mypy-boto3-inspector2>=1.38.0",
     "mypy-boto3-resourcegroupstaggingapi>=1.38.0",
     "mypy-boto3-ssm>=1.38.5",
     "mypy-boto3-s3>=1.38.0",
+    "mypy-boto3-s3files>=1.42.85",
     "mypy-boto3-dynamodb>=1.38.0",
     "mypy-boto3-sts>=1.38.0",
     "mypy-boto3-secretsmanager>=1.38.0",
