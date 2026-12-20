@@ -1063,9 +1063,11 @@ aws = [
     { name = "mypy-boto3-efs" },
     { name = "mypy-boto3-eks" },
     { name = "mypy-boto3-elbv2" },
+    { name = "mypy-boto3-fsx" },
     { name = "mypy-boto3-inspector2" },
     { name = "mypy-boto3-resourcegroupstaggingapi" },
     { name = "mypy-boto3-s3" },
+    { name = "mypy-boto3-s3files" },
     { name = "mypy-boto3-secretsmanager" },
     { name = "mypy-boto3-ssm" },
     { name = "mypy-boto3-sts" },
@@ -1089,7 +1091,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "boto3", marker = "extra == 'aws'", specifier = ">=1.38.23" },
+    { name = "boto3", marker = "extra == 'aws'", specifier = ">=1.42.85" },
     { name = "boto3-stubs", marker = "extra == 'aws'", specifier = ">=1.38.23" },
     { name = "certifi", specifier = ">=2024.0.0" },
     { name = "click", specifier = "<8.2.0" },
@@ -1103,9 +1105,11 @@ requires-dist = [
     { name = "mypy-boto3-efs", marker = "extra == 'aws'", specifier = ">=1.38.0" },
     { name = "mypy-boto3-eks", marker = "extra == 'aws'", specifier = ">=1.38.0" },
     { name = "mypy-boto3-elbv2", marker = "extra == 'aws'", specifier = ">=1.38.0" },
+    { name = "mypy-boto3-fsx", marker = "extra == 'aws'", specifier = ">=1.38.0" },
     { name = "mypy-boto3-inspector2", marker = "extra == 'aws'", specifier = ">=1.38.0" },
     { name = "mypy-boto3-resourcegroupstaggingapi", marker = "extra == 'aws'", specifier = ">=1.38.0" },
     { name = "mypy-boto3-s3", marker = "extra == 'aws'", specifier = ">=1.38.0" },
+    { name = "mypy-boto3-s3files", marker = "extra == 'aws'", specifier = ">=1.42.85" },
     { name = "mypy-boto3-secretsmanager", marker = "extra == 'aws'", specifier = ">=1.38.0" },
     { name = "mypy-boto3-ssm", marker = "extra == 'aws'", specifier = ">=1.38.5" },
     { name = "mypy-boto3-sts", marker = "extra == 'aws'", specifier = ">=1.38.0" },
@@ -1261,9 +1265,11 @@ dependencies = [
     { name = "mypy-boto3-efs" },
     { name = "mypy-boto3-eks" },
     { name = "mypy-boto3-elbv2" },
+    { name = "mypy-boto3-fsx" },
     { name = "mypy-boto3-inspector2" },
     { name = "mypy-boto3-resourcegroupstaggingapi" },
     { name = "mypy-boto3-s3" },
+    { name = "mypy-boto3-s3files" },
     { name = "mypy-boto3-secretsmanager" },
     { name = "mypy-boto3-ssm" },
     { name = "mypy-boto3-sts" },
@@ -1293,9 +1299,11 @@ requires-dist = [
     { name = "mypy-boto3-efs" },
     { name = "mypy-boto3-eks" },
     { name = "mypy-boto3-elbv2" },
+    { name = "mypy-boto3-fsx" },
     { name = "mypy-boto3-inspector2" },
     { name = "mypy-boto3-resourcegroupstaggingapi" },
     { name = "mypy-boto3-s3" },
+    { name = "mypy-boto3-s3files" },
     { name = "mypy-boto3-secretsmanager" },
     { name = "mypy-boto3-ssm" },
     { name = "mypy-boto3-sts" },
@@ -1328,9 +1336,11 @@ dependencies = [
     { name = "mypy-boto3-efs" },
     { name = "mypy-boto3-eks" },
     { name = "mypy-boto3-elbv2" },
+    { name = "mypy-boto3-fsx" },
     { name = "mypy-boto3-inspector2" },
     { name = "mypy-boto3-resourcegroupstaggingapi" },
     { name = "mypy-boto3-s3" },
+    { name = "mypy-boto3-s3files" },
     { name = "mypy-boto3-secretsmanager" },
     { name = "mypy-boto3-ssm" },
     { name = "mypy-boto3-sts" },
@@ -1360,9 +1370,11 @@ requires-dist = [
     { name = "mypy-boto3-efs" },
     { name = "mypy-boto3-eks" },
     { name = "mypy-boto3-elbv2" },
+    { name = "mypy-boto3-fsx" },
     { name = "mypy-boto3-inspector2" },
     { name = "mypy-boto3-resourcegroupstaggingapi" },
     { name = "mypy-boto3-s3" },
+    { name = "mypy-boto3-s3files" },
     { name = "mypy-boto3-secretsmanager" },
     { name = "mypy-boto3-ssm" },
     { name = "mypy-boto3-sts" },
@@ -1995,6 +2007,15 @@ wheels = [
 ]
 
 [[package]]
+name = "mypy-boto3-fsx"
+version = "1.45.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/ac/6f/6262548626f668a0141ef392c68a3fde8a7cb4decd7b712faad70be0fe2f/mypy_boto3_fsx-1.45.0.tar.gz", hash = "sha256:ff0245eeef0ac30801b78f0b1ea199765fc9753a92d19311aee46b9eba71f96c", size = 49731, upload-time = "2026-12-14T22:04:27.63Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/62/3a/897b23285cba573eabb9d419b5383cb1fac0ee12b14bc439a24929779a66/mypy_boto3_fsx-1.45.0-py3-none-any.whl", hash = "sha256:d6ab411f6a458500ff80909d25de93ce9a9b42ba7f264fe9ac7aa3f01b67e78d", size = 56804, upload-time = "2026-12-14T22:04:25.615Z" },
+]
+
+[[package]]
 name = "mypy-boto3-inspector2"
 version = "1.43.120"
 source = { registry = "https://pypi.org/simple" }
@@ -2019,6 +2040,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/46/db/e3922d6c62365c1098da97d9a775e78c66827df5cba11619a7d2a11cdae4/mypy_boto3_s3-1.43.106.tar.gz", hash = "sha256:731195f15830699a36e29d3c8abb2918bccd3587eb2edcb233f8046967893279", size = 79447, upload-time = "2026-09-30T22:44:48.472Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b8/4a/52419b5496215ab52c6c257134c1ac0da25c1ca5d802f133424d02a43686/mypy_boto3_s3-1.43.106-py3-none-any.whl", hash = "sha256:e233d04dbcf3925522dff4346e75c37344ec3d1cbb82337e5eed2af263847668", size = 86791, upload-time = "2026-09-30T22:44:46.139Z" },
+]
+
+[[package]]
+name = "mypy-boto3-s3files"
+version = "1.45.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/f4/b7/f136f8719ad614e335fc4dd6b229ffffa1cc1b921d0798581bf02aad8f16/mypy_boto3_s3files-1.45.0.tar.gz", hash = "sha256:bde9f2aa9ca1351cce70323366d6655c1cd90023b5be61da8a3ddc8cb0627cc8", size = 19894, upload-time = "2026-12-14T22:08:27.826Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ae/dc/7e4391ed1fd95449e1417790bc54d835dd836f9f13487e66a67ef96cbc72/mypy_boto3_s3files-1.45.0-py3-none-any.whl", hash = "sha256:8adf8134442cb687887a007f51551b3cbbd540dd207a93af1ff107490a86ef8c", size = 27100, upload-time = "2026-12-14T22:08:25.579Z" },
 ]
 
 [[package]]

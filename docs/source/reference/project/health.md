@@ -13,6 +13,7 @@ $ jd health [OPTIONS] COMMAND [ARGS]...
 * `-p, --path <path>`: Directory of the project.
 * `--cluster`: Check only the cluster layer.
 * `--load-balancer`: Check only the load balancer layer.
+* `--storage`: Check only the storage layer.
 * `--components`: Check only the components layer.
 * `--images`: Check only the images layer.
 * `--connection`: Check only the end-to-end connection.
