@@ -7,7 +7,7 @@ from mypy_boto3_ec2.client import EC2Client
 from mypy_boto3_ec2.type_defs import TagTypeDef
 
 from jupyter_deploy import str_utils
-from jupyter_deploy.api.aws.ec2 import ebs_snapshot, ebs_volume, ec2_instance
+from jupyter_deploy.api.aws.ec2 import ebs_snapshot, ebs_volume, ec2_instance, ec2_subnet
 from jupyter_deploy.engine.supervised_execution import DisplayManager
 from jupyter_deploy.exceptions import IncompatibleHostStateError, InstructionNotFoundError
 from jupyter_deploy.provider.instruction_runner import InstructionRunner
@@ -94,6 +94,7 @@ class AwsEc2Instruction(str, Enum):
     DESCRIBE_SNAPSHOTS = "describe-snapshots"
     DELETE_SNAPSHOT = "delete-snapshot"
     DESCRIBE_VOLUMES = "describe-volumes"
+    DESCRIBE_SUBNETS = "describe-subnets"
 
 
 class AwsEc2Runner(InstructionRunner):
@@ -505,6 +506,18 @@ class AwsEc2Runner(InstructionRunner):
 
         return {"SnapshotId": StrResolvedInstructionResult(result_name="SnapshotId", value=snapshot_id)}
 
+    def _describe_subnets(
+        self,
+        resolved_arguments: dict[str, ResolvedInstructionArgument],
+    ) -> dict[str, ResolvedInstructionResult]:
+        """The zone of each subnet, as a JSON map, for a later step that reports resources by subnet."""
+        vpc_id = require_arg(resolved_arguments, "vpc_id", StrResolvedInstructionArgument).value
+        raw_ids = require_arg(resolved_arguments, "subnet_ids", StrResolvedInstructionArgument).value
+        subnet_ids = [s.strip() for s in raw_ids.split(",") if s.strip()]
+        subnets = ec2_subnet.describe_subnets(self.client, vpc_id, subnet_ids)
+        zones = {s.get("SubnetId", ""): s.get("AvailabilityZone", "") for s in subnets}
+        return {"SubnetZones": StrResolvedInstructionResult(result_name="SubnetZones", value=json.dumps(zones))}
+
     def execute_instruction(
         self,
         instruction_name: str,
@@ -559,5 +572,7 @@ class AwsEc2Runner(InstructionRunner):
             return self._delete_snapshot(resolved_arguments=resolved_arguments)
         elif instruction_name == AwsEc2Instruction.DESCRIBE_VOLUMES:
             return self._describe_volumes(resolved_arguments=resolved_arguments)
+        elif instruction_name == AwsEc2Instruction.DESCRIBE_SUBNETS:
+            return self._describe_subnets(resolved_arguments=resolved_arguments)
 
         raise InstructionNotFoundError(f"No execution implementation for command: 'aws.ec2.{instruction_name}'")
