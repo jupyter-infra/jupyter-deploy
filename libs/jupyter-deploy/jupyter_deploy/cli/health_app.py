@@ -49,6 +49,10 @@ def health(
         bool,
         typer.Option("--load-balancer", help="Check only the load balancer layer."),
     ] = False,
+    storage: Annotated[
+        bool,
+        typer.Option("--storage", help="Check only the storage layer."),
+    ] = False,
     components: Annotated[
         bool,
         typer.Option("--components", help="Check only the components layer."),
@@ -82,6 +86,8 @@ def health(
             requested_layers.append(HealthLayer.CLUSTER)
         if load_balancer:
             requested_layers.append(HealthLayer.LOAD_BALANCER)
+        if storage:
+            requested_layers.append(HealthLayer.STORAGE)
         if components:
             requested_layers.append(HealthLayer.COMPONENTS)
         if images:
@@ -136,7 +142,7 @@ def health(
                 console.print(f"{layer_conn.detail}", style="red")
             console.line()
 
-        # then display health of each layer (cluster, load-balancer, components)
+        # then display health of each layer (cluster, load-balancer, storage, components, images)
         if results:
             table = Table()
             table.add_column("Layer", style="bold cyan")
