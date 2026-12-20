@@ -272,6 +272,14 @@ class TestBucketExists(unittest.TestCase):
         self.assertTrue(bucket_exists(mock_s3, "my-bucket"))
         mock_s3.head_bucket.assert_called_once_with(Bucket="my-bucket")
 
+    def test_passes_the_expected_owner(self) -> None:
+        """A bucket of that name in another account then answers 403, which counts as missing."""
+        mock_s3 = Mock()
+        mock_s3.head_bucket.return_value = {}
+
+        self.assertTrue(bucket_exists(mock_s3, "my-bucket", "111122223333"))
+        mock_s3.head_bucket.assert_called_once_with(Bucket="my-bucket", ExpectedBucketOwner="111122223333")
+
     def test_returns_false_on_404(self) -> None:
         client_error = type("ClientError", (Exception,), {})
         mock_s3 = Mock()
