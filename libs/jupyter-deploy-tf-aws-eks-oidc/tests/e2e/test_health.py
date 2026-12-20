@@ -19,7 +19,7 @@ def test_health_all_layers(e2e_deployment: EndToEndDeployment) -> None:
     result = e2e_deployment.cli.run_command(["jupyter-deploy", "health"])
     output = result.stdout
 
-    for layer in ["cluster", "load-balancer", "components", "images"]:
+    for layer in ["cluster", "load-balancer", "storage", "components", "images"]:
         assert layer in output, f"Expected layer '{layer}' in health output"
     assert "Connection" in output, "Expected 'Connection' in health output"
 
@@ -228,3 +228,18 @@ def test_health_connection_flag(e2e_deployment: EndToEndDeployment) -> None:
     conn = data["connection"]
     assert conn["status_category"] == "healthy"
     assert "status=" in conn["detail"]
+
+
+def test_health_storage_layer(e2e_deployment: EndToEndDeployment) -> None:
+    """Verify --storage reports each file system and bucket of the deployment healthy, or one skipped row if none."""
+    e2e_deployment.ensure_deployed()
+
+    result = e2e_deployment.cli.run_command(["jupyter-deploy", "health", "--storage", "--json"])
+    rows = json.loads(result.stdout)["layers"]
+
+    assert rows, "Expected at least one storage row"
+    assert all(r["layer"] == "storage" for r in rows), rows
+    if len(rows) == 1 and rows[0]["skipped"]:
+        return
+    for row in rows:
+        assert row["status_category"] == "healthy", row
