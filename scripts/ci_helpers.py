@@ -10,6 +10,7 @@ import sys
 import time
 
 import boto3
+from mypy_boto3_fsx.type_defs import BackupPaginatorTypeDef
 from mypy_boto3_secretsmanager import SecretsManagerClient
 from mypy_boto3_ssm import SSMClient
 
@@ -144,8 +145,8 @@ def delete_fsx_final_backups(region: str, deployment_id: str) -> None:
     """
     fsx = boto3.client("fsx", region_name=region)
 
-    def backups() -> list[dict]:
-        found: list[dict] = []
+    def backups() -> list[BackupPaginatorTypeDef]:
+        found: list[BackupPaginatorTypeDef] = []
         for page in fsx.get_paginator("describe_backups").paginate(
             Filters=[{"Name": "backup-type", "Values": ["USER_INITIATED"]}]
         ):
