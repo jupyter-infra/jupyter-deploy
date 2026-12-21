@@ -2,7 +2,7 @@ schema_version: 1
 template:
   name: tf-aws-eks-oidc
   engine: terraform
-  version: 0.1.4
+  version: 0.4.4
 health:
   active: true
   expected-status-code: 302
@@ -38,16 +38,204 @@ values:
 - name: server_default_scope
   source: output
   source-key: server_default_scope
+- name: workspace_storage_efs_inventory
+  source: output
+  source-key: workspace_storage_efs_inventory
+- name: workspace_storage_fsx_inventory
+  source: output
+  source-key: workspace_storage_fsx_inventory
+- name: workspace_storage_s3files_inventory
+  source: output
+  source-key: workspace_storage_s3files_inventory
+- name: workspace_storage_s3_inventory
+  source: output
+  source-key: workspace_storage_s3_inventory
+- name: workspace_storage_inventory
+  source: output
+  source-key: workspace_storage_inventory
+volumes:
+  # The volumes that outlive their workspaces, one per workspace_volumes_* entry, named by the claim
+  # cards mount it by. Each points at the file system or bucket holding it (`storage:` below). Only FSx
+  # volumes can be backed up (`jd volume backup`), and a backup covers the whole file system; nothing is
+  # restored from a backup yet.
+  dynamic:
+  - group: efs
+    type: efs
+    inventory-value: workspace_storage_efs_inventory
+    name-path: .name
+    volume-id-path: .volume_id
+    mount-point-path: .mount_point
+    description-path: .description
+  - group: fsx
+    type: fsx
+    inventory-value: workspace_storage_fsx_inventory
+    name-path: .name
+    volume-id-path: .volume_id
+    mount-point-path: .mount_point
+    description-path: .description
+    backup: true
+  - group: s3files
+    type: s3files
+    inventory-value: workspace_storage_s3files_inventory
+    name-path: .name
+    volume-id-path: .volume_id
+    mount-point-path: .mount_point
+    description-path: .description
+  - group: s3
+    type: s3
+    inventory-value: workspace_storage_s3_inventory
+    name-path: .name
+    volume-id-path: .volume_id
+    mount-point-path: .mount_point
+    description-path: .description
+storage:
+  # The file systems and buckets holding the volumes above, one `jd health --storage` row each.
+  inventory-value: workspace_storage_inventory
+  name-path: .name
+  detail-path: .detail
+  storage-id-path: .storage_id
+  type-path: .type
+  volumes-path: .volumes
 project-store:
   store-type: s3-only
 multi-host: true
 multi-server: true
 services: []
 server-status-rules:
+# jd uses the first matching rule: keep each reason-specific rule above its bare-word rule.
+# image pull failures the kubelet reports
+- display: Degraded (ImagePullBackOff)
+  all:
+  - path: .status.conditions[type=Degraded].status
+    equals: "True"
+  - path: .status.conditions[type=Degraded].reason
+    equals: ImagePullBackOff
+- display: Degraded (ErrImageNeverPull)
+  all:
+  - path: .status.conditions[type=Degraded].status
+    equals: "True"
+  - path: .status.conditions[type=Degraded].reason
+    equals: ErrImageNeverPull
+- display: Degraded (ImageInspectError)
+  all:
+  - path: .status.conditions[type=Degraded].status
+    equals: "True"
+  - path: .status.conditions[type=Degraded].reason
+    equals: ImageInspectError
+- display: Degraded (InvalidImageName)
+  all:
+  - path: .status.conditions[type=Degraded].status
+    equals: "True"
+  - path: .status.conditions[type=Degraded].reason
+    equals: InvalidImageName
+# container start failures the kubelet reports
+- display: Degraded (CreateContainerConfigError)
+  all:
+  - path: .status.conditions[type=Degraded].status
+    equals: "True"
+  - path: .status.conditions[type=Degraded].reason
+    equals: CreateContainerConfigError
+- display: Degraded (PreCreateHookError)
+  all:
+  - path: .status.conditions[type=Degraded].status
+    equals: "True"
+  - path: .status.conditions[type=Degraded].reason
+    equals: PreCreateHookError
+- display: Degraded (CreateContainerError)
+  all:
+  - path: .status.conditions[type=Degraded].status
+    equals: "True"
+  - path: .status.conditions[type=Degraded].reason
+    equals: CreateContainerError
+- display: Degraded (PreStartHookError)
+  all:
+  - path: .status.conditions[type=Degraded].status
+    equals: "True"
+  - path: .status.conditions[type=Degraded].reason
+    equals: PreStartHookError
+- display: Degraded (PostStartHookError)
+  all:
+  - path: .status.conditions[type=Degraded].status
+    equals: "True"
+  - path: .status.conditions[type=Degraded].reason
+    equals: PostStartHookError
+- display: Degraded (RunContainerError)
+  all:
+  - path: .status.conditions[type=Degraded].status
+    equals: "True"
+  - path: .status.conditions[type=Degraded].reason
+    equals: RunContainerError
+- display: Degraded (CrashLoopBackOff)
+  all:
+  - path: .status.conditions[type=Degraded].status
+    equals: "True"
+  - path: .status.conditions[type=Degraded].reason
+    equals: CrashLoopBackOff
+- display: Degraded (ContainerStartFailed)
+  all:
+  - path: .status.conditions[type=Degraded].status
+    equals: "True"
+  - path: .status.conditions[type=Degraded].reason
+    equals: ContainerStartFailed
+# the operator's own failures
+- display: Degraded (FailedCreate)
+  all:
+  - path: .status.conditions[type=Degraded].status
+    equals: "True"
+  - path: .status.conditions[type=Degraded].reason
+    equals: FailedCreate
+- display: Degraded (ComputeStalled)
+  all:
+  - path: .status.conditions[type=Degraded].status
+    equals: "True"
+  - path: .status.conditions[type=Degraded].reason
+    equals: ComputeStalled
+- display: Degraded (ComputeError)
+  all:
+  - path: .status.conditions[type=Degraded].status
+    equals: "True"
+  - path: .status.conditions[type=Degraded].reason
+    equals: ComputeError
+- display: Degraded (ServiceError)
+  all:
+  - path: .status.conditions[type=Degraded].status
+    equals: "True"
+  - path: .status.conditions[type=Degraded].reason
+    equals: ServiceError
+- display: Degraded (AccessProbeThresholdExceeded)
+  all:
+  - path: .status.conditions[type=Degraded].status
+    equals: "True"
+  - path: .status.conditions[type=Degraded].reason
+    equals: AccessProbeThresholdExceeded
 - display: Degraded
   all:
   - path: .status.conditions[type=Degraded].status
     equals: "True"
+- display: Starting (provisioning node)
+  all:
+  - path: .status.conditions[type=Progressing].status
+    equals: "True"
+  - path: .spec.desiredStatus
+    equals: Running
+  - path: .status.conditions[type=Progressing].reason
+    equals: WaitingForNode
+- display: Starting (pulling image)
+  all:
+  - path: .status.conditions[type=Progressing].status
+    equals: "True"
+  - path: .spec.desiredStatus
+    equals: Running
+  - path: .status.conditions[type=Progressing].reason
+    equals: PullingImage
+- display: Starting (starting container)
+  all:
+  - path: .status.conditions[type=Progressing].status
+    equals: "True"
+  - path: .spec.desiredStatus
+    equals: Running
+  - path: .status.conditions[type=Progressing].reason
+    equals: StartingContainer
 - display: Starting
   all:
   - path: .status.conditions[type=Progressing].status
@@ -68,11 +256,68 @@ server-status-rules:
   all:
   - path: .status.conditions[type=Available].status
     equals: "True"
+pool-status-rules:
+# Karpenter NodePool aggregates ValidationSucceeded + NodeClassReady into a
+# single Ready condition (True / Unknown while reconciling / False on failure).
+- display: Ready
+  all:
+  - path: .status.conditions[type=Ready].status
+    equals: "True"
+- display: Creating
+  all:
+  - path: .status.conditions[type=Ready].status
+    equals: Unknown
+- display: Degraded
+  all:
+  - path: .status.conditions[type=Ready].status
+    equals: "False"
+# EKS managed node group status: boto3 DescribeNodegroup exposes a bare string `.status`.
+# Karpenter's `.status` is an object, so resolve_path's string-leaf gate never matches these
+# rules against a NodePool (and vice-versa). All seven boto3 states are mapped onto the
+# existing Ready/Creating/Degraded vocabulary (no MNG-only display words).
+- display: Ready
+  all:
+  - path: .status
+    equals: ACTIVE
+- display: Creating
+  all:
+  - path: .status
+    equals: CREATING
+- display: Creating
+  all:
+  - path: .status
+    equals: UPDATING
+- display: Degraded
+  all:
+  - path: .status
+    equals: DEGRADED
+- display: Degraded
+  all:
+  - path: .status
+    equals: DELETING
+- display: Degraded
+  all:
+  - path: .status
+    equals: CREATE_FAILED
+- display: Degraded
+  all:
+  - path: .status
+    equals: DELETE_FAILED
 images:
   jupyterlab:
     description: JupyterLab workspace image
     repository-output: jupyterlab_ecr_repository_name
     tag-output: jupyterlab_image_tag
+  vscode:
+    description: VS Code workspace image, built with enable_default_vscode_app
+    repository-output: vscode_ecr_repository_name
+    tag-output: vscode_image_tag
+    enabled-by: enable_default_vscode_app
+  ws-proxy:
+    description: WebSocket proxy sidecar of VS Code workspaces, copied into ECR with enable_default_vscode_app
+    repository-output: ws_proxy_ecr_repository_name
+    tag-output: ws_proxy_image_tag
+    enabled-by: enable_default_vscode_app
 secrets:
 - name: oauth_app_client_secret
   source: output
@@ -155,8 +400,16 @@ commands:
     source: result
     source-key: '[0].Scheme'
 - cmd: pool.list
+  # Merge every pool of hosts into one flat name list, blind to which subsystem backs it:
+  # the managed node group(s) [0] AND Karpenter NodePools [1], concatenated [2].
+  # MNGs are listed first (list_1) so the platform node group heads the output.
   sequence:
-  - api-name: k8s.custom.list-cluster
+  - api-name: aws.eks.list-nodegroups        # [0] managed node groups
+    arguments:
+    - api-attribute: cluster_name
+      source: output
+      source-key: cluster_name
+  - api-name: k8s.custom.list-cluster        # [1] Karpenter NodePools
     arguments:
     - api-attribute: group
       source: literal
@@ -167,13 +420,35 @@ commands:
     - api-attribute: plural
       source: literal
       value: nodepools
+  - api-name: core.concat-lists-of-str       # [2] concat [0].Names (MNG) + [1].Names (Karpenter)
+    arguments:
+    - api-attribute: list_1
+      source: result
+      source-key: '[0].Names'
+    - api-attribute: list_2
+      source: result
+      source-key: '[1].Names'
   results:
   - result-name: pool.list
     source: result
-    source-key: '[0].Items'
+    source-key: '[2].Names'
 - cmd: pool.status
+  # Branch by pool type: is-mng is true when the requested name is one of the managed node
+  # groups. The Karpenter branch [0] runs when !is-mng, the MNG branch [1] when is-mng, then
+  # coalesce picks whichever branch ran (resource [2] and name [3]).
+  flags:
+  - name: is-mng
+    conditions:
+    - left:
+        source: cli
+        source-key: name
+      operator: in
+      right:
+        source: output
+        source-key: platform_mng_names
   sequence:
-  - api-name: k8s.custom.get-cluster
+  - api-name: k8s.custom.get-cluster         # [0] Karpenter branch
+    when: "!is-mng"
     arguments:
     - api-attribute: group
       source: literal
@@ -187,13 +462,38 @@ commands:
     - api-attribute: name
       source: cli
       source-key: name
+  - api-name: aws.eks.describe-nodegroup     # [1] MNG branch
+    when: is-mng
+    arguments:
+    - api-attribute: cluster_name
+      source: output
+      source-key: cluster_name
+    - api-attribute: nodegroup_name
+      source: cli
+      source-key: name
+  - api-name: core.coalesce-str                # [2] resource of whichever branch ran
+    arguments:
+    - api-attribute: value_1
+      source: result
+      source-key: '[0].Resource'
+    - api-attribute: value_2
+      source: result
+      source-key: '[1].Resource'
+  - api-name: core.coalesce-str                # [3] name of whichever branch ran
+    arguments:
+    - api-attribute: value_1
+      source: result
+      source-key: '[0].Name'
+    - api-attribute: value_2
+      source: result
+      source-key: '[1].NodegroupName'
   results:
   - result-name: pool.status.name
     source: result
-    source-key: '[0].Name'
+    source-key: '[3].Value'
   - result-name: pool.status.resource
     source: result
-    source-key: '[0].Resource'
+    source-key: '[2].Value'
 - cmd: host.list
   sequence:
   - api-name: k8s.core.list-nodes
@@ -965,6 +1265,361 @@ commands:
   - result-name: image.vulnerabilities.scanner_type
     source: result
     source-key: '[0].ScannerType'
+- cmd: volume.show
+  # Backs `jd volume show`; the same sequence as volume.status, which one call per kind answers.
+  # One sequence for every kind of storage: the caller passes the `type` of the volumes it asks about,
+  # and only the matching branch runs.
+  flags:
+  - name: is-efs
+    conditions:
+    - left:
+        source: cli
+        source-key: volume_type
+      operator: equals
+      right:
+        source: literal
+        value: efs
+  - name: is-fsx
+    conditions:
+    - left:
+        source: cli
+        source-key: volume_type
+      operator: equals
+      right:
+        source: literal
+        value: fsx
+  - name: is-s3files
+    conditions:
+    - left:
+        source: cli
+        source-key: volume_type
+      operator: equals
+      right:
+        source: literal
+        value: s3files
+  - name: is-s3
+    conditions:
+    - left:
+        source: cli
+        source-key: volume_type
+      operator: equals
+      right:
+        source: literal
+        value: s3
+  sequence:
+  - api-name: aws.efs.describe-file-systems       # [0]
+    when: is-efs
+    arguments:
+    - api-attribute: file_system_ids
+      source: cli
+      source-key: volume_ids
+  - api-name: aws.ec2.describe-subnets           # [1] FSx reports subnets, not its zone
+    when: is-fsx
+    arguments:
+    - api-attribute: vpc_id
+      source: output
+      source-key: vpc_id
+    - api-attribute: subnet_ids
+      source: output
+      source-key: workspace_fsx_subnet_ids
+  - api-name: aws.fsx.describe-file-systems       # [2]
+    when: is-fsx
+    arguments:
+    - api-attribute: file_system_ids
+      source: cli
+      source-key: volume_ids
+    - api-attribute: subnet_zones
+      source: result
+      source-key: '[1].SubnetZones'
+  - api-name: aws.s3files.describe-file-systems   # [3]
+    when: is-s3files
+    arguments:
+    - api-attribute: file_system_ids
+      source: cli
+      source-key: volume_ids
+  - api-name: aws.s3.describe-buckets             # [4]
+    when: is-s3
+    arguments:
+    - api-attribute: bucket_names
+      source: cli
+      source-key: volume_ids
+    - api-attribute: bucket_owners
+      source: output
+      source-key: workspace_s3_bucket_owners
+  - api-name: core.coalesce-str                   # [5] whichever branch ran
+    arguments:
+    - api-attribute: value_1
+      source: result
+      source-key: '[0].FileSystems'
+    - api-attribute: value_2
+      source: result
+      source-key: '[2].FileSystems'
+    - api-attribute: value_3
+      source: result
+      source-key: '[3].FileSystems'
+    - api-attribute: value_4
+      source: result
+      source-key: '[4].Buckets'
+  results:
+  - result-name: volume.show.volumes
+    source: result
+    source-key: '[5].Value'
+- cmd: volume.status
+  # Backs `jd volume status`.
+  # One sequence for every kind of storage: the caller passes the `type` of the volumes it asks about,
+  # and only the matching branch runs.
+  flags:
+  - name: is-efs
+    conditions:
+    - left:
+        source: cli
+        source-key: volume_type
+      operator: equals
+      right:
+        source: literal
+        value: efs
+  - name: is-fsx
+    conditions:
+    - left:
+        source: cli
+        source-key: volume_type
+      operator: equals
+      right:
+        source: literal
+        value: fsx
+  - name: is-s3files
+    conditions:
+    - left:
+        source: cli
+        source-key: volume_type
+      operator: equals
+      right:
+        source: literal
+        value: s3files
+  - name: is-s3
+    conditions:
+    - left:
+        source: cli
+        source-key: volume_type
+      operator: equals
+      right:
+        source: literal
+        value: s3
+  sequence:
+  - api-name: aws.efs.describe-file-systems       # [0]
+    when: is-efs
+    arguments:
+    - api-attribute: file_system_ids
+      source: cli
+      source-key: volume_ids
+  - api-name: aws.ec2.describe-subnets           # [1] FSx reports subnets, not its zone
+    when: is-fsx
+    arguments:
+    - api-attribute: vpc_id
+      source: output
+      source-key: vpc_id
+    - api-attribute: subnet_ids
+      source: output
+      source-key: workspace_fsx_subnet_ids
+  - api-name: aws.fsx.describe-file-systems       # [2]
+    when: is-fsx
+    arguments:
+    - api-attribute: file_system_ids
+      source: cli
+      source-key: volume_ids
+    - api-attribute: subnet_zones
+      source: result
+      source-key: '[1].SubnetZones'
+  - api-name: aws.s3files.describe-file-systems   # [3]
+    when: is-s3files
+    arguments:
+    - api-attribute: file_system_ids
+      source: cli
+      source-key: volume_ids
+  - api-name: aws.s3.describe-buckets             # [4]
+    when: is-s3
+    arguments:
+    - api-attribute: bucket_names
+      source: cli
+      source-key: volume_ids
+    - api-attribute: bucket_owners
+      source: output
+      source-key: workspace_s3_bucket_owners
+  - api-name: core.coalesce-str                   # [5] whichever branch ran
+    arguments:
+    - api-attribute: value_1
+      source: result
+      source-key: '[0].FileSystems'
+    - api-attribute: value_2
+      source: result
+      source-key: '[2].FileSystems'
+    - api-attribute: value_3
+      source: result
+      source-key: '[3].FileSystems'
+    - api-attribute: value_4
+      source: result
+      source-key: '[4].Buckets'
+  results:
+  - result-name: volume.status.volumes
+    source: result
+    source-key: '[5].Value'
+- cmd: storage.status
+  # Backs the storage layer of `jd health`: the state of each file system or bucket, asked once
+  # for each. The same calls as volume.status, which asks on behalf of a volume.
+  flags:
+  - name: is-efs
+    conditions:
+    - left:
+        source: cli
+        source-key: storage_type
+      operator: equals
+      right:
+        source: literal
+        value: efs
+  - name: is-fsx
+    conditions:
+    - left:
+        source: cli
+        source-key: storage_type
+      operator: equals
+      right:
+        source: literal
+        value: fsx
+  - name: is-s3files
+    conditions:
+    - left:
+        source: cli
+        source-key: storage_type
+      operator: equals
+      right:
+        source: literal
+        value: s3files
+  - name: is-s3
+    conditions:
+    - left:
+        source: cli
+        source-key: storage_type
+      operator: equals
+      right:
+        source: literal
+        value: s3
+  sequence:
+  - api-name: aws.efs.describe-file-systems       # [0]
+    when: is-efs
+    arguments:
+    - api-attribute: file_system_ids
+      source: cli
+      source-key: storage_ids
+  - api-name: aws.ec2.describe-subnets           # [1] FSx reports subnets, not its zone
+    when: is-fsx
+    arguments:
+    - api-attribute: vpc_id
+      source: output
+      source-key: vpc_id
+    - api-attribute: subnet_ids
+      source: output
+      source-key: workspace_fsx_subnet_ids
+  - api-name: aws.fsx.describe-file-systems       # [2]
+    when: is-fsx
+    arguments:
+    - api-attribute: file_system_ids
+      source: cli
+      source-key: storage_ids
+    - api-attribute: subnet_zones
+      source: result
+      source-key: '[1].SubnetZones'
+  - api-name: aws.s3files.describe-file-systems   # [3]
+    when: is-s3files
+    arguments:
+    - api-attribute: file_system_ids
+      source: cli
+      source-key: storage_ids
+  - api-name: aws.s3.describe-buckets             # [4]
+    when: is-s3
+    arguments:
+    - api-attribute: bucket_names
+      source: cli
+      source-key: storage_ids
+    - api-attribute: bucket_owners
+      source: output
+      source-key: workspace_s3_bucket_owners
+  - api-name: core.coalesce-str                   # [5] whichever branch ran
+    arguments:
+    - api-attribute: value_1
+      source: result
+      source-key: '[0].FileSystems'
+    - api-attribute: value_2
+      source: result
+      source-key: '[2].FileSystems'
+    - api-attribute: value_3
+      source: result
+      source-key: '[3].FileSystems'
+    - api-attribute: value_4
+      source: result
+      source-key: '[4].Buckets'
+  results:
+  - result-name: storage.status.states
+    source: result
+    source-key: '[5].Value'
+- cmd: volume.backups
+  # User-initiated FSx backups of this deployment that `jd volume backup` took (they carry a volume
+  # identity tag, which FSx's automatic and final backups never do).
+  sequence:
+  - api-name: aws.fsx.describe-backups
+    arguments:
+    - api-attribute: filter_DeploymentId
+      source: output
+      source-key: deployment_id
+  results:
+  - result-name: volume.backups.backups
+    source: result
+    source-key: '[0].Backups'
+- cmd: volume.backup
+  # Taken while workspaces write to the file system: an FSx backup is consistent across it. No restore
+  # reads these yet. `jd down` deletes them (null_resource.reap_fsx_volume_backups); FSx keeps its own
+  # final backup of a deleted file system.
+  sequence:
+  - api-name: aws.fsx.create-backup
+    arguments:
+    - api-attribute: file_system_id
+      source: cli
+      source-key: volume_id
+    - api-attribute: volume_name
+      source: cli
+      source-key: volume_name
+    - api-attribute: tag_Source
+      source: literal
+      value: jupyter-deploy
+    - api-attribute: tag_Template
+      source: literal
+      value: tf-aws-eks-oidc
+    - api-attribute: tag_DeploymentId
+      source: output
+      source-key: deployment_id
+  # The caller deletes the backup this one supersedes only once it is available.
+  - api-name: aws.fsx.wait-backup-available
+    arguments:
+    - api-attribute: backup_id
+      source: result
+      source-key: '[0].BackupId'
+  results:
+  - result-name: volume.backup.backup_id
+    source: result
+    source-key: '[1].BackupId'
+  - result-name: volume.backup.state
+    source: result
+    source-key: '[1].State'
+- cmd: volume.delete-backup
+  sequence:
+  - api-name: aws.fsx.delete-backup
+    arguments:
+    - api-attribute: backup_id
+      source: cli
+      source-key: backup_id
+  results:
+  - result-name: volume.delete-backup.backup_id
+    source: result
+    source-key: '[0].BackupId'
 components:
   aws-node:
     type: DaemonSet
@@ -986,6 +1641,16 @@ components:
         method: k8s.apps.get-daemonset-status
       show:
         method: k8s.apps.get-daemonset
+  efs-csi-node:
+    type: DaemonSet
+    description: EFS CSI node plugin, which mounts the EFS volumes into workspace pods
+    resource-name: efs-csi-node
+    scope: kube_system_namespace
+    verbs:
+      status:
+        method: k8s.apps.get-daemonset-status
+      show:
+        method: k8s.apps.get-daemonset
   fluent-bit:
     type: DaemonSet
     description: Ships component and workspace pod logs to CloudWatch
@@ -1000,6 +1665,68 @@ components:
     type: Deployment
     description: Scales managed node groups on pending pods
     resource-name: cluster-autoscaler
+    scope: kube_system_namespace
+    verbs:
+      status:
+        method: k8s.apps.get-deployment-status
+      show:
+        method: k8s.apps.get-deployment
+      logs:
+        method: k8s.core.deployment-logs
+      restart:
+        method: k8s.apps.rollout-restart
+  efs-csi-controller:
+    type: Deployment
+    description: EFS CSI controller of the EFS volumes
+    resource-name: efs-csi-controller
+    scope: kube_system_namespace
+    verbs:
+      status:
+        method: k8s.apps.get-deployment-status
+      show:
+        method: k8s.apps.get-deployment
+      logs:
+        method: k8s.core.deployment-logs
+      restart:
+        method: k8s.apps.rollout-restart
+  fsx-csi-node:
+    type: DaemonSet
+    description: FSx for Lustre CSI node plugin, which mounts the FSx volumes into workspace pods
+    resource-name: fsx-csi-node
+    scope: kube_system_namespace
+    verbs:
+      status:
+        method: k8s.apps.get-daemonset-status
+      show:
+        method: k8s.apps.get-daemonset
+  fsx-csi-controller:
+    type: Deployment
+    description: FSx for Lustre CSI controller
+    resource-name: fsx-csi-controller
+    scope: kube_system_namespace
+    verbs:
+      status:
+        method: k8s.apps.get-deployment-status
+      show:
+        method: k8s.apps.get-deployment
+      logs:
+        method: k8s.core.deployment-logs
+      restart:
+        method: k8s.apps.rollout-restart
+  s3-csi-node:
+    type: DaemonSet
+    description: Mountpoint for S3 CSI node plugin, which mounts the S3 volumes into workspace pods
+    resource-name: s3-csi-node
+    scope: kube_system_namespace
+    verbs:
+      status:
+        method: k8s.apps.get-daemonset-status
+      show:
+        method: k8s.apps.get-daemonset
+  s3-csi-controller:
+    type: Deployment
+    description: Mountpoint for S3 CSI controller, which starts the Mountpoint pods serving the S3 volumes
+    resource-name: s3-csi-controller
     scope: kube_system_namespace
     verbs:
       status:
@@ -1066,7 +1793,9 @@ components:
     type: CustomResourceWithoutStatus
     type-display: WorkspaceTemplate
     description: Default workspace template
-    scope: workspace_shared_namespace
+    # Every workspace namespace holds its own copy; component_template_scope picks one:
+    # default when it is a workspace namespace, else the first entry of workspace_namespaces.
+    scope: component_template_scope
     resource-name: jupyterlab
     crd-group: workspace.jupyter.org
     crd-version: v1alpha1
@@ -1179,6 +1908,20 @@ components:
     description: Periodic web-app session key rotation
     scope: workspace_router_namespace
     query: "app=web-app-session-rotator"
+    verbs:
+      status:
+        method: k8s.batch.get-cronjob-status
+      show:
+        method: k8s.batch.get-cronjob
+      logs:
+        method: k8s.batch.get-job-logs
+      trigger:
+        method: k8s.batch.create-job-from-cronjob
+  oauth2-proxy-cert-restart:
+    type: CronJob
+    description: Periodic oauth2-proxy restart to serve its renewed internal TLS certificate
+    scope: workspace_router_namespace
+    query: "app=oauth2-proxy-cert-restart"
     verbs:
       status:
         method: k8s.batch.get-cronjob-status

@@ -19,14 +19,17 @@ FROM ${BASE_IMAGE}
 ARG INSTALL_MODE=workspace
 # Install variant (only applies when INSTALL_MODE=pypi):
 #   "release" (default) — renders pyproject.release.toml with placeholders
-#   "canary" — uses pyproject.canary.toml (all from prod PyPI, no pins)
+#   "canary" — renders pyproject.canary.toml: prod PyPI, template pinned to PKG_VERSION if set, harness from checkout
+#   any other — renders pyproject.<variant>.toml with the release placeholders, e.g. jupyterlab's
+#               "proxy-release" (client proxy pinned to PKG_VERSION from EXTRA_INDEX_URL)
 ARG INSTALL_VARIANT=release
 ARG PKG_VERSION=""
 ARG EXTRA_INDEX_URL=https://test.pypi.org/simple/
 # Template under test (only applies when INSTALL_MODE=pypi): selects which
 # .github/e2e-<template>/pyproject.*.toml declares the published package.
-#   "base"     — jupyter-deploy-tf-aws-ec2-base
-#   "eks-oidc" — jupyter-deploy-tf-aws-eks-oidc
+#   "base"       — jupyter-deploy-tf-aws-ec2-base
+#   "eks-oidc"   — jupyter-deploy-tf-aws-eks-oidc
+#   "jupyterlab" — jupyter-deploy-tf-aws-ec2-jupyterlab
 ARG TEMPLATE=base
 
 # --- Dependency layer (cached when pyproject.toml unchanged) ---
@@ -36,11 +39,13 @@ ARG TEMPLATE=base
 USER root
 COPY --chown=testuser:testuser pyproject.toml /workspace/
 COPY --chown=testuser:testuser libs/jupyter-deploy/pyproject.toml /workspace/libs/jupyter-deploy/
+COPY --chown=testuser:testuser libs/jupyter-deploy-client-proxy/pyproject.toml /workspace/libs/jupyter-deploy-client-proxy/
 COPY --chown=testuser:testuser libs/jupyter-deploy-tf-aws-ec2-base/pyproject.toml /workspace/libs/jupyter-deploy-tf-aws-ec2-base/
+COPY --chown=testuser:testuser libs/jupyter-deploy-tf-aws-ec2-jupyterlab/pyproject.toml /workspace/libs/jupyter-deploy-tf-aws-ec2-jupyterlab/
 COPY --chown=testuser:testuser libs/jupyter-deploy-tf-aws-eks-oidc/pyproject.toml /workspace/libs/jupyter-deploy-tf-aws-eks-oidc/
 COPY --chown=testuser:testuser libs/jupyter-infra-tf-aws-iam-ci/pyproject.toml /workspace/libs/jupyter-infra-tf-aws-iam-ci/
 COPY --chown=testuser:testuser libs/pytest-jupyter-deploy/pyproject.toml /workspace/libs/pytest-jupyter-deploy/
-RUN for lib in jupyter-deploy jupyter-deploy-tf-aws-ec2-base jupyter-deploy-tf-aws-eks-oidc jupyter-infra-tf-aws-iam-ci pytest-jupyter-deploy; do \
+RUN for lib in jupyter-deploy jupyter-deploy-client-proxy jupyter-deploy-tf-aws-ec2-base jupyter-deploy-tf-aws-ec2-jupyterlab jupyter-deploy-tf-aws-eks-oidc jupyter-infra-tf-aws-iam-ci pytest-jupyter-deploy; do \
         touch /workspace/libs/$lib/LICENSE /workspace/libs/$lib/README.md; \
     done && chown -R testuser /workspace/libs
 USER testuser
@@ -48,7 +53,8 @@ USER testuser
 RUN cd /workspace && uv sync --all-packages
 
 # --- Playwright layer (cached when playwright version unchanged) ---
-RUN cd /workspace && uv run playwright install firefox && \
+# Each `playwright install` retries 3 times: the browser download is a network fetch.
+RUN cd /workspace && { for i in 1 2 3; do uv run playwright install firefox && break; [ "$i" = 3 ] && exit 1; sleep 15; done; } && \
     mkdir -p ~/.local/bin && \
     ln -sf ~/.cache/ms-playwright/firefox-*/firefox/firefox ~/.local/bin/firefox
 
@@ -64,31 +70,34 @@ USER testuser
 # package under test from local source — base AND eks-oidc are workspace members).
 # Release mode: render template, uv sync (resolves everything including the
 # published package under test from the configured index), then install Playwright.
-#   release variant: sed-render placeholders from pyproject.release.toml
-#   canary variant: copy pyproject.canary.toml as-is (no placeholders)
+#   release (and other) variants: sed-render placeholders from pyproject.<variant>.toml
+#   canary variant: render {{PKG_PIN}} in pyproject.canary.toml to ==PKG_VERSION, or to nothing when unset
+# Both variants install the pytest-jupyter-deploy harness from the checkout (path source in the pyproject),
+# so its own workspace source for jupyter-deploy is stripped: uv rejects it outside a workspace.
 RUN if [ "$INSTALL_MODE" = "pypi" ]; then \
         cd /workspace && \
         rm -rf .venv && \
         uv cache clean && \
         if [ "$INSTALL_VARIANT" = "canary" ]; then \
-            cp ".github/e2e-${TEMPLATE}/pyproject.canary.toml" pyproject.toml; \
+            sed -e "s|{{PKG_PIN}}|${PKG_VERSION:+==$PKG_VERSION}|g" \
+                ".github/e2e-${TEMPLATE}/pyproject.canary.toml" > pyproject.toml; \
         else \
             sed -e "s|{{PKG_VERSION}}|${PKG_VERSION}|g" \
                 -e "s|{{EXTRA_INDEX_URL}}|${EXTRA_INDEX_URL}|g" \
-                ".github/e2e-${TEMPLATE}/pyproject.release.toml" > pyproject.toml && \
-            # Strip workspace source — uv errors on it outside workspace context
-            sed -i '/\[tool\.uv\.sources\.jupyter-deploy\]/,+1d' libs/pytest-jupyter-deploy/pyproject.toml; \
+                ".github/e2e-${TEMPLATE}/pyproject.${INSTALL_VARIANT}.toml" > pyproject.toml; \
         fi && \
+        # Strip workspace source — uv errors on it outside workspace context
+        sed -i '/\[tool\.uv\.sources\.jupyter-deploy\]/,+1d' libs/pytest-jupyter-deploy/pyproject.toml && \
         # Drop the now-unused pyproject templates so the image ships no stale copies.
         rm -rf .github/e2e-base .github/e2e-eks-oidc && \
         uv sync && \
-        .venv/bin/playwright install firefox && \
+        { for i in 1 2 3; do .venv/bin/playwright install firefox && break; [ "$i" = 3 ] && exit 1; sleep 15; done; } && \
         ln -sf ~/.cache/ms-playwright/firefox-*/firefox/firefox ~/.local/bin/firefox; \
     else \
         cd /workspace && \
         rm -rf .github/e2e-base .github/e2e-eks-oidc && \
         uv sync --all-packages && \
-        uv run playwright install firefox && \
+        { for i in 1 2 3; do uv run playwright install firefox && break; [ "$i" = 3 ] && exit 1; sleep 15; done; } && \
         ln -sf ~/.cache/ms-playwright/firefox-*/firefox/firefox ~/.local/bin/firefox; \
     fi
 

@@ -1,16 +1,25 @@
 terraform {
+  # 1.5+: the engine uses `check` blocks (main.tf, workspaces.tf, workspace_bedrock.tf).
+  required_version = ">= 1.5.7"
+
   required_providers {
     aws = {
+      # 6.65+: the S3 Files resources (workspace_storage_s3files.tf), which Terraform validates even
+      # with S3 Files off; 6.x also carries the per-resource `region` attribute of the ECR Public
+      # token below. A project locked to an older provider fails on the version, not on an
+      # unknown resource type.
       source  = "hashicorp/aws"
-      version = ">= 5.0"
+      version = ">= 6.65"
     }
     kubernetes = {
       source  = "hashicorp/kubernetes"
       version = ">= 2.30"
     }
+    # 3.0+, not 2.14: the `kubernetes`/`exec` and `registries` provider attributes and the
+    # `set = [...]` list on helm_release below are all v3 syntax, which v2 cannot parse.
     helm = {
       source  = "hashicorp/helm"
-      version = ">= 2.14"
+      version = ">= 3.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -24,11 +33,42 @@ terraform {
       source  = "hashicorp/archive"
       version = ">= 2.0"
     }
+    null = {
+      source  = "hashicorp/null"
+      version = ">= 3.0"
+    }
+    # The plan-time owner check of external buckets (workspace_storage_s3.tf): no AWS
+    # provider data source reads a bucket's owner.
+    external = {
+      source  = "hashicorp/external"
+      version = ">= 2.0"
+    }
   }
 }
 
 provider "aws" {
   region = var.region
+}
+
+# Authenticates the Karpenter chart pull from oci://public.ecr.aws (platform_karpenter.tf), the only
+# public.ecr.aws chart source in this template. Anonymous pulls share a 500 GB/month non-adjustable
+# ECR Public quota keyed on source IP, which CI runners exhaust for reasons unrelated to us -- a plan
+# then dies on `429 toomanyrequests: Data limit exceeded`. Authenticating moves us to a per-account
+# quota and 10 pulls/s instead of 1. See issue #411.
+#
+# The helm provider re-fetches the chart to render a diff, so this is on the path of every plan, not
+# just an apply. Being a data source, the 12h token is re-read each run and cannot go stale -- which
+# is the failure the upstream Karpenter docs work around by telling you to `helm registry logout`.
+#
+# Commercial partition only: ECR Public is served from us-east-1 and us-west-2 alone, and a caller in
+# aws-us-gov or aws-cn cannot sign against either, so those partitions skip the token and keep the
+# anonymous pull the template used before. `region` here rather than a second aliased provider -- an
+# aliased provider is configured whenever anything references it, so it would validate credentials
+# against us-east-1 STS on every run even at count = 0, defeating the guard in the partitions it
+# exists to protect.
+data "aws_ecrpublic_authorization_token" "public_ecr" {
+  count  = data.aws_partition.current.partition == "aws" ? 1 : 0
+  region = "us-east-1"
 }
 
 provider "kubernetes" {
@@ -42,6 +82,16 @@ provider "kubernetes" {
 }
 
 provider "helm" {
+  # Empty outside the commercial partition, which leaves the pull anonymous. A comprehension over the
+  # count-ed token yields [] when it has no instances, so there is no index to fall out of range.
+  registries = [
+    for token in data.aws_ecrpublic_authorization_token.public_ecr : {
+      url      = "oci://public.ecr.aws"
+      username = token.user_name
+      password = token.password
+    }
+  ]
+
   kubernetes = {
     host                   = module.eks_cluster.cluster_endpoint
     cluster_ca_certificate = base64decode(module.eks_cluster.cluster_ca_certificate)
@@ -59,11 +109,24 @@ data "aws_caller_identity" "current" {}
 
 resource "random_id" "postfix" {
   byte_length = 4
+
+  # Domain ownership guard (see dns.tf). It fires here, not on a resource of its own,
+  # because it needs this deployment's cluster name: known at plan on every run once the
+  # id exists; on a first deploy, checked at apply as soon as the id is generated, before
+  # any AWS resource starts (they all depend on the id).
+  lifecycle {
+    postcondition {
+      condition = alltrue([
+        for owner in values(local.domain_record_owners) : owner == null || owner == "${var.cluster_name_prefix}-${self.hex}"
+      ])
+      error_message = "${local.full_domain} already routes to another live deployment: ${join(", ", local.domain_record_live_owners)}. Pick another subdomain, or tear that deployment down first."
+    }
+  }
 }
 
 locals {
   template_name    = "tf-aws-eks-oidc"
-  template_version = "0.1.4"
+  template_version = "0.4.4"
 
   default_tags = {
     Source       = "jupyter-deploy"
@@ -74,10 +137,13 @@ locals {
   combined_tags        = merge(local.default_tags, var.custom_tags)
   cluster_name         = "${var.cluster_name_prefix}-${random_id.postfix.hex}"
   resource_name_prefix = local.cluster_name
-}
-
-data "aws_route53_zone" "domain" {
-  name = var.domain
+  # The start of the template's bucket names: lowercase (S3), with the cluster name prefix
+  # cut so that "<prefix>-<postfix>-<suffix>-" fits the bucket module's 36 characters,
+  # for any cluster_name_prefix (the random postfix keeps the name unique).
+  # suffix => bucket name prefix.
+  bucket_name_prefixes = {
+    for suffix in ["build", "s3files", "s3own"] : suffix => "${substr(lower(var.cluster_name_prefix), 0, 36 - length("-${random_id.postfix.hex}-${suffix}-"))}-${random_id.postfix.hex}-${suffix}-"
+  }
 }
 
 locals {
@@ -108,20 +174,35 @@ resource "null_resource" "wait_for_lb_cleanup" {
     hosted_zone_id = data.aws_route53_zone.domain.zone_id
     full_domain    = local.full_domain
     cluster_name   = local.cluster_name
-    script = templatefile("${path.module}/local-destroy-cleanup.sh.tftpl", {
-      vpc_id         = module.vpc.vpc_id
-      region         = var.region
-      hosted_zone_id = data.aws_route53_zone.domain.zone_id
-      full_domain    = local.full_domain
-      cluster_name   = local.cluster_name
-    })
   }
 
+  # The script is rendered at destroy time, NOT stored in triggers: a trigger change
+  # replaces this resource, and a replacement runs the destroy provisioner, i.e. this
+  # whole teardown against a live cluster during `jd up`.
   provisioner "local-exec" {
     when        = destroy
     interpreter = ["/bin/bash", "-c"]
-    command     = self.triggers.script
+    quiet       = true
+    command = templatefile("${path.module}/local-destroy-cleanup.sh.tftpl", {
+      vpc_id         = self.triggers.vpc_id
+      region         = self.triggers.region
+      hosted_zone_id = self.triggers.hosted_zone_id
+      full_domain    = self.triggers.full_domain
+      cluster_name   = self.triggers.cluster_name
+    })
   }
+
+  lifecycle {
+    # Older deployments still hold the rendered script in their state's triggers: ignore
+    # it, so dropping it does not replace the resource and run the old teardown on a live
+    # cluster.
+    # Drop at v1.0.
+    ignore_changes = [triggers["script"]]
+  }
+
+  # On destroy, the CSI volume reaper waits for this script to terminate the Karpenter
+  # instances its volumes may be attached to.
+  depends_on = [null_resource.reap_csi_volumes]
 }
 
 module "eks_cluster" {
@@ -242,8 +323,15 @@ check "platform_node_group_size" {
 # min=2 ensures one node per AZ for HA.
 
 resource "aws_eks_node_group" "platform" {
-  cluster_name    = module.eks_cluster.cluster_name
-  node_group_name = "${local.cluster_name}-platform"
+  cluster_name = module.eks_cluster.cluster_name
+  # Static "platform" (not "${cluster_name}-platform") for a friendly `jd pool list` name.
+  # Node group names are unique per-CLUSTER, not per-account (ARN: .../<cluster>/<name>/<uuid>),
+  # so multiple stacks each having a "platform" node group is safe.
+  # Do NOT add create_before_destroy here: with a static name, a forced replacement (e.g. a
+  # change to platform_instance_types / platform_disk_size_gb / ami_type — all ForceNew) would
+  # try to create a second node group also named "platform" in the same cluster before
+  # destroying the old one → ResourceInUseException. Plain destroy-then-create avoids that.
+  node_group_name = "platform"
   node_role_arn   = module.node_role.role_arn
   subnet_ids      = module.vpc.private_subnet_ids
   ami_type        = local.platform_ami_type
@@ -268,7 +356,8 @@ resource "aws_eks_node_group" "platform" {
 
   tags = local.combined_tags
 
-  depends_on = [null_resource.core_node_addons]
+  # null_resource.reap_csi_volumes: on destroy, the reaper runs once these nodes are gone.
+  depends_on = [null_resource.core_node_addons, null_resource.reap_csi_volumes]
 }
 
 module "oauth_secret" {
@@ -292,5 +381,6 @@ resource "aws_eks_identity_provider_config" "dex" {
     groups_prefix                 = "github:"
   }
 
-  depends_on = [helm_release.workspace_router]
+  # Depends on the cluster only: the association takes ~10 min and does not need
+  # dex reachable, so it runs in parallel with the addons and platform releases.
 }

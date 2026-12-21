@@ -7,102 +7,18 @@ Usage:
 """
 
 import argparse
-import re
 import sys
-import tomllib
 from pathlib import Path
 
-import tomli_w
-
-
-def pep440_to_semver(version: str) -> str:
-    """Convert PEP 440 pre-release to SemVer (e.g. '0.1.0rc1' -> '0.1.0-rc.1')."""
-    match = re.match(r"^(\d+\.\d+\.\d+)(rc|a|b)(\d+)$", version)
-    if match:
-        base, pre_type, pre_num = match.groups()
-        return f"{base}-{pre_type}.{pre_num}"
-    return version
-
-
-def update_pyproject_toml(file_path: Path, new_version: str) -> None:
-    """Update version in pyproject.toml file."""
-    with open(file_path, "rb") as f:
-        data = tomllib.load(f)
-
-    data["project"]["version"] = new_version
-
-    with open(file_path, "wb") as f:
-        tomli_w.dump(data, f)
-
-    print(f"✓ Updated version in {file_path}")
-
-
-def update_init_py(file_path: Path, new_version: str) -> None:
-    """Update __version__ in __init__.py file."""
-    content = file_path.read_text()
-    updated_content = re.sub(
-        r'__version__\s*=\s*["\']([^"\']+)["\']',
-        f'__version__ = "{new_version}"',
-        content,
-    )
-
-    if content == updated_content:
-        print(f"! Warning: No version pattern found in {file_path}")
-    else:
-        file_path.write_text(updated_content)
-        print(f"✓ Updated version in {file_path}")
-
-
-def update_manifest_yaml(file_path: Path, new_version: str) -> None:
-    """Update version in manifest.yaml file (regex to preserve formatting)."""
-    content = file_path.read_text()
-    updated_content = re.sub(
-        r"^(\s+version:\s*).+$",
-        rf"\g<1>{new_version}",
-        content,
-        count=1,
-        flags=re.MULTILINE,
-    )
-
-    if content == updated_content:
-        print(f"! Warning: No version pattern found in {file_path}")
-    else:
-        file_path.write_text(updated_content)
-        print(f"✓ Updated version in {file_path}")
-
-
-def update_main_tf(file_path: Path, new_version: str) -> None:
-    """Update template_version in main.tf file."""
-    content = file_path.read_text()
-    updated_content = re.sub(
-        r'template_version\s*=\s*["\']([^"\']+)["\']',
-        f'template_version = "{new_version}"',
-        content,
-    )
-
-    if content == updated_content:
-        print(f"! Warning: No template_version pattern found in {file_path}")
-    else:
-        file_path.write_text(updated_content)
-        print(f"✓ Updated version in {file_path}")
-
-
-def update_chart_yaml(file_path: Path, new_version: str) -> None:
-    """Update version in a Helm Chart.yaml file (regex to preserve formatting)."""
-    content = file_path.read_text()
-    updated_content = re.sub(
-        r"^(version:\s*).+$",
-        rf"\g<1>{new_version}",
-        content,
-        count=1,
-        flags=re.MULTILINE,
-    )
-
-    if content == updated_content:
-        print(f"! Warning: No version pattern found in {file_path}")
-    else:
-        file_path.write_text(updated_content)
-        print(f"✓ Updated version in {file_path}")
+from version_edit import (
+    pep440_to_semver,
+    set_app_image_name_version,
+    set_chart_version,
+    set_init_version,
+    set_manifest_version,
+    set_tf_template_version,
+    set_toml_version,
+)
 
 
 def main() -> None:
@@ -124,16 +40,29 @@ def main() -> None:
     template_path = project_path / "jupyter_deploy_tf_aws_eks_oidc" / "template"
 
     # Python files use PEP 440
-    update_pyproject_toml(project_path / "pyproject.toml", pep440_version)
-    update_init_py(project_path / "jupyter_deploy_tf_aws_eks_oidc" / "__init__.py", pep440_version)
+    set_toml_version(project_path / "pyproject.toml", pep440_version)
+    set_init_version(project_path / "jupyter_deploy_tf_aws_eks_oidc" / "__init__.py", pep440_version)
 
     # Template files use SemVer (Helm requires it)
-    update_manifest_yaml(template_path / "manifest.yaml", semver_version)
-    update_main_tf(template_path / "engine" / "main.tf", semver_version)
+    set_manifest_version(template_path / "manifest.yaml", semver_version)
+    set_tf_template_version(template_path / "engine" / "main.tf", semver_version)
 
-    chart_dirs = ["workspace-defaults", "github-rbac"]
+    # The jupyterlab app and the three image names (jupyterlab, vscode and the ws-proxy sidecar
+    # copy) track the template version, so each release builds into new ECR repositories.
+    # PEP 440, like the app's pyproject.toml.
+    for manifest in ("pyproject.toml", "pyproject-private.toml"):
+        set_toml_version(template_path / "applications" / "jupyterlab" / manifest, pep440_version)
+    for defaults_file in [
+        template_path / "engine" / "presets" / "defaults-all.tfvars",
+        template_path / "variables.yaml",
+        template_path / "engine" / "variables.tf",
+    ]:
+        for app_name in ("jupyterlab", "vscode", "ws-proxy"):
+            set_app_image_name_version(defaults_file, app_name, pep440_version)
+
+    chart_dirs = ["workspace-defaults", "github-rbac", "fsx-scaffold", "workspace-isolation"]
     for chart_dir in chart_dirs:
-        update_chart_yaml(template_path / "charts" / chart_dir / "Chart.yaml", semver_version)
+        set_chart_version(template_path / "charts" / chart_dir / "Chart.yaml", semver_version)
 
     print("\nVersion update completed successfully!")
 

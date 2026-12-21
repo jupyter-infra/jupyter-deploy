@@ -5,6 +5,12 @@ import subprocess
 from collections.abc import Generator
 from contextlib import contextmanager
 
+from pytest_jupyter_deploy.polling import poll
+
+# Seconds to wait for the service account controller to create a new namespace's "default"
+# service account; the API server refuses pods in the namespace until it exists.
+DEFAULT_SERVICE_ACCOUNT_TIMEOUT_S = 60
+
 
 def create_namespace(name: str, labels: dict[str, str] | None = None) -> None:
     """Create a namespace, optionally applying labels."""
@@ -46,11 +52,26 @@ def get_namespace_labels(name: str) -> dict[str, str]:
 def temporary_namespace(name: str, labels: dict[str, str] | None = None) -> Generator[str, None, None]:
     """Create a namespace for the duration of the block, deleting it on exit.
 
-    Yields the namespace name. Deletion is best-effort and runs even if the body
-    raises.
+    Yields the namespace name once it can run pods: its "default" service account
+    exists. Deletion is best-effort and runs even if the body raises.
     """
     create_namespace(name, labels=labels)
     try:
+        poll(
+            lambda: _service_account_exists("default", name),
+            timeout_s=DEFAULT_SERVICE_ACCOUNT_TIMEOUT_S,
+            interval_s=1,
+            msg=f'namespace {name} has no "default" service account',
+        )
         yield name
     finally:
         delete_namespace(name)
+
+
+def _service_account_exists(name: str, namespace: str) -> bool:
+    result = subprocess.run(
+        ["kubectl", "get", "serviceaccount", name, "-n", namespace, "-o", "name"],
+        capture_output=True,
+        text=True,
+    )
+    return result.returncode == 0

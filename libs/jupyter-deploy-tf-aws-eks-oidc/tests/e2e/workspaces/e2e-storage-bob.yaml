@@ -1,0 +1,11 @@
+apiVersion: workspace.jupyter.org/v1alpha1
+kind: Workspace
+# Rendered per file system type by shared_posix_storage.render_workspace: it sets the type's
+# namespace and swaps in its cards (jupyterlab-shared, or the private card without a templateRef).
+metadata:
+  name: e2e-storage-bob
+spec:
+  displayName: "E2E Storage Bob"
+  desiredStatus: Running
+  ownershipType: OwnerOnly
+  accessType: OwnerOnly

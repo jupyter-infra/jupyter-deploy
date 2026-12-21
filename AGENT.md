@@ -57,10 +57,25 @@ outside of the instruction runner code paths.
 4. **No Engine-specific implementation in Core**: use the `/engine/<engine-name>` module
 5. **Not Provider-specific implementation in Core**: use the `/provider/<provider-name>` or `/api/<api-name>` modules
 
-## Base template package
-Code: `./libs/jupyter-deploy-tf-ec2-base`
+## Client proxy package
+Code: `./libs/jupyter-deploy-client-proxy`
 
-Primary template used by the CLI, referred to as "base template".
+Client-side local reverse proxy that lets `jd open`/`jd proxy` reach a template's remote host over
+pinned self-signed TLS, injecting the rotating AWS-identity credential. Runs on the user's laptop,
+not the cloud host. Two boundary invariants define this package:
+- **Zero cloud / `jupyter_deploy` dependencies.** It must not import `boto3`, any cloud SDK, or the
+  `jupyter_deploy` CLI package. It ships only via the CLI's optional `[proxy]` extra.
+- **`jd` never imports it — it shells out to the `jupyter-deploy-client-proxy` console script.** The
+  bare-install test (`libs/jupyter-deploy/tests/e2e/test_bare_installation.py::test_no_client_proxy`)
+  enforces this: a handler importing it turns the bare CI track red.
+
+Its functional suite is a separate track — see "Running the client-proxy functional tests" below.
+
+## Base template package
+Code: `./libs/jupyter-deploy-tf-aws-ec2-base`
+
+Multi-user JupyterLab on EC2 behind a public URL on your own domain, referred to as "base template".
+It was the default `jd init` template until v0.8.0, when the EC2 JupyterLab template replaced it.
 - infrastructure-as-code engine: `terraform`
 - cloud provider: `aws`
 - identity provider: `github`
@@ -72,6 +87,33 @@ There MUST NOT BE be any `variable` blocks in files other than `variables.tf`.
 IMPORTANT: Do not copy files to `/home/jovyan` during Docker build time.
 The EBS volume for Jupyter data is mounted at runtime, and any files copied during build will be hidden by this mount.
 Instead, copy files to a location like `/opt` during build and then copy them to `/home/jovyan` in startup scripts.
+
+## EC2 JupyterLab template package
+Code: `./libs/jupyter-deploy-tf-aws-ec2-jupyterlab`
+
+Single-user JupyterLab on a remote EC2 instance, reached from the user's laptop through the local
+client proxy over pinned self-signed TLS and authorized by the caller's AWS identity. AWS
+credentials are the only prerequisite — no domain, Route53, ACM, or OAuth app; no public URL, no EIP.
+
+**Default `jd init` template since v0.8.0** (`constants.DEFAULT_TEMPLATE`), replacing the base
+template. A user overrides it per project with `--template`, or for good with
+`jd preferences set --default-template`.
+- infrastructure-as-code engine: `terraform`
+- cloud provider: `aws`
+- identity provider: none — access is gated by AWS IAM identity (`auth_arn_allowlist`)
+
+Same variable rules as the base template: all variables in `variables.tf` (no defaults), defaults in
+`presets/defaults-all.tfvars`, no `variable` blocks elsewhere. The same `/opt`-vs-`/home/jovyan`
+build-time gotcha applies (the data volume mounts over `/home/jovyan` at runtime).
+
+`template/engine/` holds the EC2 infra (`main`/`variables`/`outputs` plus `iam`/`cert`/`commands`/
+`services`/`waiter.tf`) with reusable resources under `modules/`. `template/services/` holds the
+docker-compose stack rendered at boot: `jupyter` (two package-manager image flavors, `jupyter/` and
+`jupyter-pixi/`), `traefik` (TLS on :443), `auth-sidecar/` (Go ForwardAuth that replays a presigned
+`sts:GetCallerIdentity` token and allowlists the returned ARN), `fluent-bit`, and `log-rotator`.
+The auth boundary is pinned TLS + the STS-identity token, NOT the network layer (the security group
+opens :443 to the world). The Go sidecar is stdlib-only; build/test it with `go build`/`go test` in
+`template/services/auth-sidecar/` (no CI target yet).
 
 ## EKS OIDC template package
 Code: `./libs/jupyter-deploy-tf-aws-eks-oidc`
@@ -86,15 +128,20 @@ The engine directory has three tiers — keep them separate:
 
 1. **Core infra** (`modules/`, `main.tf`, `iam.tf`, `eks_addons.tf`, `platform.tf`): VPC, IAM roles, EKS cluster, MNG, security groups. Use `modules/` for reusable resources. These must exist before a kubeconfig is available.
 2. **Platform components** (`platform_*.tf`): Helm charts deployed onto the cluster once a working MNG is available — one file per component, named `platform_<component>.tf` (e.g. `platform_karpenter.tf`, `platform_keda.tf`, `platform_logging.tf`). Never put Helm releases in `modules/`.
-3. **App/charts** (`helm.tf`, `workspaces.tf`): consumer charts and workspace-specific resources (operator, router, workspace-defaults).
+3. **App/charts** (`helm.tf`, `workspaces.tf`, `workspace_*.tf`): consumer charts and workspace-specific resources (operator, router, workspace-defaults). A workspace feature that needs both AWS and in-cluster resources (e.g. `workspace_bedrock.tf`: IAM role + service account) keeps them together in its own `workspace_<feature>.tf`, not split into `iam.tf`.
 
 All variables MUST be defined in `variables.tf`. Default values MUST be in `presets/defaults-all.tfvars`. No `variable` blocks elsewhere.
 
 All `local-exec` provisioners MUST set `interpreter = ["/bin/bash", "-c"]` — Terraform defaults to `/bin/sh`.
-With `bootstrap_cluster_creator_admin_permissions = false`, the caller's IAM role MUST be listed in `admin_role_names` to retain cluster access. A `check` block validates this at plan time.
+With `bootstrap_cluster_creator_admin_permissions = false`, only principals with an access entry get cluster admin. The template merges the caller of the current apply into that set automatically (`local.caller_role_name` in `main.tf`), so list every role that may later run `jd config`/`jd up` in `admin_role_names` — a caller switch is what produces `Forbidden`.
 Destroy order is load-bearing and enforced via `depends_on` (see `eks_addons.tf`/`iam_role`/`vpc` comments): VPC+roles → DaemonSet addons (CNI/kube-proxy) → node groups → Deployment addons (coredns/ebs-csi/…) → Helm releases → workspaces, so the operator stays alive through Helm uninstalls.
 
 Do NOT bump the `version` in the local charts' `Chart.yaml` (`charts/*/Chart.yaml`) when editing chart contents. Only bump versions with the versioning script.
+
+Do NOT bump the `workspace_app_*_image_build` defaults (e.g. `workspace_app_jupyterlab_image_build`)
+when editing files under `applications/`. That tag belongs to the deployer: it exists so they can
+rebuild and re-tag their own image after deploying the template. Changing the source files is enough
+to retrigger CodeBuild on the next `jd up`; deployers who need a new tag increment it themselves.
 
 ## CI infrastructure template package
 Code: `./libs/jupyter-infra-tf-aws-iam-ci`
@@ -123,6 +170,21 @@ Always run from the root of the repository:
    - Runs `ruff format`, `ruff check --fix`, `mypy`, `terraform fmt`, and `yamllint`
 2. Run unit tests: `just unit-test`
    - Runs `uv run pytest`
+3. If you added a CLI command or edited any CLI docstring, regenerate the reference docs: `just docs-cli-ref`
+   - `just docs-verify` is the CI gate: it fails whenever the committed docs and the CLI disagree
+
+## Running the client-proxy functional tests
+
+`libs/jupyter-deploy-client-proxy/tests/functional/` exercises the real proxy in-process
+against a `trustme` self-signed origin (no cloud). It's a **separate track** from
+`unit-test` - the root pytest run excludes `tests/functional` via `norecursedirs`.
+Run them with:
+
+```
+just functional-test
+```
+
+When you touch the proxy package, run both `just unit-test` and `just functional-test`.
 
 ## Automated code review
 
@@ -132,6 +194,7 @@ Open PRs are reviewed automatically in CI by [roborev](https://roborev.io) (poli
 1. you MUST NOT silence linters without the user's permission
 2. you MUST NOT write docstrings that merely repeat a method name
 3. you MUST NOT use `TYPE_CHECKING` imports anywhere
+4. you MUST NEVER inline YAML in code (e.g. a manifest built as a Python string); keep it in a `.yaml` file and load or apply that file
 
 ## CLI docstring style
 In CLI command docstrings and help strings (`libs/jupyter-deploy/jupyter_deploy/cli/`):
@@ -155,17 +218,24 @@ Unit tests are located in `libs/<package-name>/tests/unit`
 Smoke tests live in `libs/jupyter-deploy/tests/e2e/`. No browser interaction, no deployed template — pure CLI validation.
 They run inside a container built from `.github/e2e-cli/`.
 
-Three variants, each installing a different dependency set and running a matching test track:
+Four variants, each installing a different dependency set and running a matching test track:
 - **bare** — CLI only; tests validate that `boto3` is NOT installed
 - **aws** — `jupyter-deploy[aws]` + base template; runs the aws installation tests
 - **aws-k8s** — `jupyter-deploy[aws,k8s]` + base template; runs the aws AND k8s installation tests
+
+**Gotcha:** the aws and aws-k8s variants install the base template but NOT the default one, so a bare
+`jd init` inside them fails with `TemplateNotFoundError`. That is asserted rather than accidental:
+`test_aws_installation.py` runs `jd init` and expects the error, `test_proxy_installation.py` runs it in
+the aws-proxy track -- the only one installing the default template -- and expects a scaffolded project.
+Both skip or invert if a variant's install set changes, so keep the install sets and those tests in step.
+- **aws-proxy** — `jupyter-deploy[aws,proxy]` (client proxy resolved from prod PyPI); runs the aws AND proxy installation tests (proxy package present + its console script resolves)
 
 Examples:
 - **aws** (workspace code): `just ci-e2e-cli-build && just test-smoke-cli aws jupyter-deploy-e2e-cli:latest`
 - **bare** (published PyPI): `just test-smoke-cli bare` — auto-builds a pypi image; tests validate that `boto3` is NOT installed
 - **bare** (from Test PyPI): `just ci-e2e-cli-build "" "--build-arg INSTALL_MODE=pypi --build-arg INSTALL_VARIANT=bare --build-arg PKG_VERSION=<version> --build-arg EXTRA_INDEX_URL=https://test.pypi.org/simple/" && just test-smoke-cli bare jupyter-deploy-e2e-cli:latest`
 
-**Pre-publish gate:** `release-cli.yml` runs all three smoke variants from the locally-built wheel (via a `file://` flat uv index, `INDEX_FORMAT=flat`) BEFORE publishing to Test PyPI. This catches packaging-metadata, missing-file, and test-selector regressions without burning a version number. The post-publish gate (`e2e-cli.yml`) re-runs the same three variants against the actual Test PyPI install.
+**Pre-publish gate:** `release-cli.yml` runs all four smoke variants from the locally-built wheel (via a `file://` flat uv index, `INDEX_FORMAT=flat`) BEFORE publishing to Test PyPI. This catches packaging-metadata, missing-file, and test-selector regressions without burning a version number. The post-publish gate (`e2e-cli.yml`) re-runs the same four variants against the actual Test PyPI install.
 
 
 ## Writing E2E tests
@@ -173,7 +243,7 @@ E2E tests are located in `libs/<template-name>/tests/e2e/`
 
 1. Use the pytest plugin for test fixtures and helpers
 2. Use `@skip_if_testvars_not_set([...])` decorator to skip tests when required env vars are missing
-3. Template-specific utilities should be in `test_utils.py` within the template's e2e directory
+3. Template-specific shared values belong in `constants.py` within the template's e2e directory
 4. Template-specific fixtures should be in `conftest.py` within the template's e2e directory
 
 ## E2E Testing Workflow
@@ -241,6 +311,12 @@ The test container saves screenshots of failed tests to `./test-results`, use th
 Run E2E tests: `just test-e2e-eks-oidc <project-dir> TEST-SELECTOR`
 
 **Prerequisite:** Same as base — pass `ci-dir=<ci-project>` for browser-auth tests.
+
+**IMPORTANT:** Deploy first, then test; pytest's 30-min deploy timeout kills a `jd up` run inside the test session.
+Deploy a local sandbox **on the host, NEVER in the E2E container**: `jd init` into the project dir, render
+`libs/jupyter-deploy-tf-aws-eks-oidc/tests/e2e/configurations/base.yaml` with `envsubst` from `.env` into
+`<project-dir>/variables.yaml`, then `cd <project-dir>` and run `jd config` and `jd up -y` (backgrounded).
+`just ci-e2e-eks-deploy` is for CI runners only: do NOT use it locally.
 
 Examples (for project-dir == sandbox-e2e, ci-dir == sandbox-ci):
 - Run all tests: `just test-e2e-eks-oidc sandbox-e2e "" mutate=true,full-deploy=true,ci-dir=sandbox-ci`

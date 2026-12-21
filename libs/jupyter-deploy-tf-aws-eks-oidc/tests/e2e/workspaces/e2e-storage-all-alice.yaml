@@ -1,0 +1,13 @@
+apiVersion: workspace.jupyter.org/v1alpha1
+kind: Workspace
+# Rendered in the EFS namespace a by shared_posix_storage.render_workspace.
+metadata:
+  name: e2e-storage-all-alice
+spec:
+  displayName: "E2E Storage All Types (Alice)"
+  desiredStatus: Running
+  ownershipType: OwnerOnly
+  accessType: OwnerOnly
+  # The card mounting a user and a namespace volume of every file system type.
+  templateRef:
+    name: e2e-all-storage

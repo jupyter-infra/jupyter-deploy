@@ -4,7 +4,7 @@ This module provides the ProgressDisplayManager class that implements
 the DisplayManager protocol for Rich-based terminal display.
 """
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 
@@ -284,7 +284,7 @@ class ProgressDisplayManager:
             self._live.update(self._get_display_panel())
 
     @contextmanager
-    def spinner(self, initial_message: str) -> Iterator[Any]:
+    def spinner(self, initial_message: str) -> Generator[Any]:
         """Simple spinner context (no progress bar).
 
         Args:
@@ -301,6 +301,15 @@ class ProgressDisplayManager:
         finally:
             self._in_spinner = False
             self._current_spinner = None
+
+    def set_status(self, message: str) -> None:
+        """Update the active spinner's message in place; no-op when no spinner is active.
+
+        Args:
+            message: The status message to show on the active spinner
+        """
+        if self._in_spinner and self._current_spinner:
+            self._current_spinner.update(message)
 
     def stop_spinning(self) -> None:
         """Stop the current spinner if one is active.

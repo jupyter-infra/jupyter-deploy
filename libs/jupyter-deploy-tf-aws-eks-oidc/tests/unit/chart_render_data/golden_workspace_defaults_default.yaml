@@ -1,0 +1,198 @@
+---
+# Source: workspace-defaults/templates/network-policy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: workspace-ingress
+  namespace: default
+  labels:
+    app.kubernetes.io/managed-by: jupyter-deploy
+spec:
+  # Selects every workspace pod in the namespace (label set by the operator).
+  podSelector:
+    matchLabels:
+      workspace.jupyter.org/component: workspace
+  policyTypes:
+    - Ingress
+  ingress:
+    # The Traefik pods proxying authenticated workspace traffic; the router namespace's other
+    # components never reach workspace pods.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: jupyter-k8s-router
+          podSelector:
+            matchLabels:
+              app: traefik
+              component: router
+      ports:
+        - port: 8888
+          protocol: TCP
+    # Operator idle-detection probes (transport: network).
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: jupyter-k8s-system
+      ports:
+        - port: 8888
+          protocol: TCP
+---
+# Source: workspace-defaults/templates/admission-policy.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: jupyter-deploy-workspace-cards
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    # resourceRules is an atomic list: a field the server defaults inside it (scope)
+    # makes every kubectl apply replace the list, so the rule spells out each one.
+    resourceRules:
+      - apiGroups: ["workspace.jupyter.org"]
+        apiVersions: ["*"]
+        operations: ["UPDATE"]
+        resources: ["workspaces"]
+        scope: "*"
+  matchConditions:
+    - name: not-being-deleted
+      expression: "!has(object.metadata.deletionTimestamp)"
+  # The card is its name and namespace: the operator resolves a template in the workspace's
+  # namespace or the shared one, and an unset namespace means the workspace's own.
+  variables:
+    - name: oldTemplateNamespace
+      expression: >-
+        has(oldObject.spec.templateRef.namespace) && oldObject.spec.templateRef.namespace != '' ?
+        oldObject.spec.templateRef.namespace : oldObject.metadata.namespace
+    - name: newTemplateNamespace
+      expression: >-
+        has(object.spec.templateRef.namespace) && object.spec.templateRef.namespace != '' ?
+        object.spec.templateRef.namespace : object.metadata.namespace
+  validations:
+    - expression: >-
+        !has(oldObject.spec.templateRef) ||
+        (has(object.spec.templateRef) && object.spec.templateRef.name == oldObject.spec.templateRef.name &&
+          variables.newTemplateNamespace == variables.oldTemplateNamespace) ||
+        "cluster-workspace-admin" in request.userInfo.groups
+      messageExpression: >-
+        'a workspace keeps the card it was created from (' + variables.oldTemplateNamespace + '/' +
+        oldObject.spec.templateRef.name + '): create a new workspace from the other card instead.'
+---
+# Source: workspace-defaults/templates/admission-policy.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: jupyter-deploy-workspace-cards
+spec:
+  policyName: jupyter-deploy-workspace-cards
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        workspace.jupyter.org/workspaces-enabled: "true"
+---
+# Source: workspace-defaults/templates/workspace-template.yaml
+apiVersion: workspace.jupyter.org/v1alpha1
+kind: WorkspaceTemplate
+metadata:
+  name: "jupyterlab"
+  namespace: default
+  labels:
+    workspace.jupyter.org/default-template: "true"
+spec:
+  displayName: "JupyterLab"
+  description: "JupyterLab workspace with persistent EBS storage"
+  defaultImage: docker.io/test/jupyterlab:latest
+  appType: jupyterlab
+  # Every card pins its sharing types and security contexts: a workspace can neither
+  # change who reaches it nor run with a security context of its own (e.g. privileged).
+  defaultAccessType: OwnerOnly
+  defaultOwnershipType: OwnerOnly
+  allowCustomAccessType: false
+  allowCustomOwnershipType: false
+  defaultAccessStrategy:
+    name: oauth-access-strategy
+    namespace: jupyter-k8s-shared
+  defaultResources:
+    limits:
+      cpu: "2"
+      memory: 4Gi
+    requests:
+      cpu: 500m
+      memory: 1Gi
+  resourceBounds:
+    resources:
+      cpu:
+        max: "8"
+        min: 100m
+      memory:
+        max: 32Gi
+        min: 256Mi
+  primaryStorage:
+    defaultSize: "10Gi"
+    minSize: "1Gi"
+    maxSize: "100Gi"
+    defaultStorageClassName: ebs-sc
+    defaultMountPath: "/home/jovyan"
+  # Gate workspace readiness on the app actually accepting connections, so the
+  # operator does not flip status.condition[Available]=True before the server is
+  # up. Complements the access-strategy startupProbe.
+  defaultReadinessProbe:
+    tcpSocket:
+      port: 8888
+    initialDelaySeconds: 2
+    periodSeconds: 3
+    failureThreshold: 30
+  # Private cards run as their owner, with the namespace gid as a supplemental group;
+  # shared (Public) cards run as the namespace. The operator allocates each user's uid
+  # and resolves these templates on every workspace create and update. The identity sits
+  # on the pod, so the init container runs as it too; the VS Code ws-proxy sidecar sets
+  # its own uid and mounts no volume.
+  defaultPodSecurityContext:
+    runAsNonRoot: true
+    supplementalGroupsPolicy: Strict
+    fsGroupChangePolicy: OnRootMismatch
+    runAsUser: "{{ .User.Uid }}"
+    runAsGroup: "{{ .User.Gid }}"
+    fsGroup: "{{ .User.Gid }}"
+    supplementalGroups:
+      - "{{ .Namespace.Gid }}"
+    # Restores the kernel default containerd lifts: no process of the pod binds a port
+    # below 1024, which the Lustre file servers require of a client (FSx volumes).
+    sysctls:
+      - name: net.ipv4.ip_unprivileged_port_start
+        value: "1024"
+  defaultContainerSecurityContext:
+    runAsNonRoot: true
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
+  podSecurityContextOverrides:
+    allow: false
+  containerSecurityContextOverrides:
+    allow: false
+  # Workspaces mount the card's volumes and nothing else, and run no init container of
+  # their own: either could reach a claim outside the card's directories.
+  allowSecondaryStorages: false
+  allowCustomInitContainers: false
+  defaultNodeSelector:
+    jupyter-deploy/role: workspaces
+  defaultTolerations:
+    - effect: NoSchedule
+      key: jupyter-deploy/role
+      operator: Equal
+      value: workspaces
+  defaultIdleShutdown:
+    enabled: true
+    idleTimeoutInMinutes: 60
+    detection:
+      httpGet:
+        path: /api/status
+        port: 8888
+        transport: network
+        lastActivityTimestamp:
+          responseBodyPath: last_activity
+          format: RFC3339
+  idleShutdownOverrides:
+    allow: true
+    minIdleTimeoutInMinutes: 15
+    maxIdleTimeoutInMinutes: 480

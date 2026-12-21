@@ -202,3 +202,35 @@ class TestAwsApiRunner(unittest.TestCase):
                     runner.execute_instruction(instruction_name=invalid_instruction, resolved_arguments=resolved_args)
 
                 self.assertIn(invalid_instruction, str(context.exception))
+
+
+class TestAwsApiRunnerStorageServices(unittest.TestCase):
+    def _dispatch(self, runner_class: str, instruction: str) -> None:
+        with patch(f"jupyter_deploy.provider.aws.aws_runner.{runner_class}") as runner_cls:
+            service_runner = Mock()
+            runner_cls.return_value = service_runner
+            expected = {"result_key": Mock(spec=ResolvedInstructionResult)}
+            service_runner.execute_instruction.return_value = expected
+            resolved_args: dict[str, ResolvedInstructionArgument] = {"arg1": Mock(spec=ResolvedInstructionArgument)}
+
+            result = AwsApiRunner(NullDisplay(), region_name="us-west-2").execute_instruction(
+                instruction_name=instruction, resolved_arguments=resolved_args
+            )
+
+            runner_cls.assert_called_once_with(ANY, region_name="us-west-2")
+            service_runner.execute_instruction.assert_called_once_with(
+                instruction_name=instruction.split(".", 2)[2], resolved_arguments=resolved_args
+            )
+            self.assertEqual(result, expected)
+
+    def test_fsx_instructions_go_to_the_fsx_runner(self) -> None:
+        self._dispatch("AwsFsxRunner", "aws.fsx.create-backup")
+
+    def test_s3_instructions_go_to_the_s3_runner(self) -> None:
+        self._dispatch("AwsS3Runner", "aws.s3.describe-buckets")
+
+    def test_s3files_instructions_go_to_the_s3files_runner(self) -> None:
+        self._dispatch("AwsS3FilesRunner", "aws.s3files.describe-file-systems")
+
+    def test_the_services_are_declared(self) -> None:
+        self.assertEqual({AwsService.FSX, AwsService.S3, AwsService.S3FILES}, {"fsx", "s3", "s3files"})

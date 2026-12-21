@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from jupyter_deploy.enum import StatusCategory
+from jupyter_deploy.exceptions import ImageNotProvisionedError
 from jupyter_deploy.handlers.health_handler import HealthHandler
 from jupyter_deploy.handlers.payloads import (
     ComponentStatus,
@@ -35,6 +36,7 @@ def _make_handler(
     handler._component_handler = mock_component_handler if has_components else None  # type: ignore[assignment]
     handler._image_handler = mock_image_handler if has_images else None  # type: ignore[assignment]
     handler._open_handler = mock_open_handler if has_open else None  # type: ignore[assignment]
+    handler._storage_handler = None
     mock_manifest.has_command.side_effect = lambda cmd: cmd == "cluster.loadbalancer.health" and has_lb
     mock_manifest.health = None
 
@@ -222,6 +224,45 @@ class TestHealthHandlerCheckImages(unittest.TestCase):
         self.assertEqual(results[0].status_category, StatusCategory.DEGRADED)
         self.assertEqual(results[0].status_text, "error")
 
+    def test_image_not_built_behind_a_flag_is_skipped(self) -> None:
+        handler, manifest, _, _, _ = _make_handler()
+        manifest.get_images.return_value = {"vscode": Mock()}
+        img = _image_handler_of(handler)
+        img.get_status.side_effect = ImageNotProvisionedError("vscode", "enable_default_vscode_app")
+
+        results = handler._check_images()
+
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0].skipped)
+        self.assertEqual(results[0].status_category, StatusCategory.HEALTHY)
+        self.assertEqual(results[0].status_text, "not built")
+        self.assertEqual(results[0].detail, "needs enable_default_vscode_app = true")
+        img.get_vulnerabilities.assert_not_called()
+
+    def test_image_behind_a_set_but_unapplied_flag_says_so(self) -> None:
+        handler, manifest, _, _, _ = _make_handler()
+        manifest.get_images.return_value = {"vscode": Mock()}
+        img = _image_handler_of(handler)
+        img.get_status.side_effect = ImageNotProvisionedError("vscode", "enable_default_vscode_app", enabled=True)
+
+        results = handler._check_images()
+
+        self.assertTrue(results[0].skipped)
+        self.assertEqual(results[0].detail, "enable_default_vscode_app is set, run jd up")
+
+    def test_image_not_built_without_a_flag_says_what_builds_it(self) -> None:
+        handler, manifest, _, _, _ = _make_handler()
+        manifest.get_images.return_value = {"vscode": Mock()}
+        img = _image_handler_of(handler)
+        img.get_status.side_effect = ImageNotProvisionedError(
+            "vscode", None, enabled_hint='Add a workspace_templates card with app = "vscode"'
+        )
+
+        results = handler._check_images()
+
+        self.assertTrue(results[0].skipped)
+        self.assertEqual(results[0].detail, 'Add a workspace_templates card with app = "vscode"')
+
     def test_vulnerability_fetch_error_surfaces_in_sub_component(self) -> None:
         handler, manifest, _, _, _ = _make_handler()
         manifest.get_images.return_value = {"jupyterlab": Mock()}
@@ -353,6 +394,34 @@ class TestHealthHandlerCheckConnection(unittest.TestCase):
         self.assertEqual(result.status_category, StatusCategory.HEALTHY)
 
 
+class TestHealthHandlerCheckStorage(unittest.TestCase):
+    def test_storage_skipped_when_no_handler(self) -> None:
+        handler, _, _, _, _ = _make_handler()
+
+        results = handler.check_layer(HealthLayer.STORAGE)
+
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0].skipped)
+
+    def test_delegates_to_the_storage_handler(self) -> None:
+        handler, _, _, _, _ = _make_handler()
+        rows = [
+            HealthLayerResult(
+                layer=HealthLayer.STORAGE,
+                name="AWS FSx",
+                status_category=StatusCategory.HEALTHY,
+                status_text="available",
+                detail="Lustre file system",
+                sub_component="fsx-home",
+            )
+        ]
+        storage_handler: Mock = Mock()
+        storage_handler.health.return_value = rows
+
+        with patch.object(handler, "_storage_handler", storage_handler):
+            self.assertEqual(handler.check_layer(HealthLayer.STORAGE), rows)
+
+
 class TestHealthHandlerCheckLayer(unittest.TestCase):
     def test_check_layer_raises_on_unknown(self) -> None:
         handler, _, _, _, _ = _make_handler()
@@ -382,3 +451,37 @@ class TestHealthHandlerCheckLayer(unittest.TestCase):
 
         self.assertIsInstance(results, list)
         self.assertEqual(len(results), 1)
+
+
+class TestHealthHandlerCheckAll(unittest.TestCase):
+    def test_storage_follows_the_load_balancer(self) -> None:
+        handler, _, _, _, _ = _make_handler()
+
+        def row(layer: HealthLayer) -> HealthLayerResult:
+            return HealthLayerResult(
+                layer=layer, name="", status_category=StatusCategory.HEALTHY, status_text="", detail=""
+            )
+
+        connection: Mock = Mock()
+        with (
+            patch.object(handler, "_check_cluster", Mock(return_value=row(HealthLayer.CLUSTER))),
+            patch.object(handler, "_check_load_balancer", Mock(return_value=row(HealthLayer.LOAD_BALANCER))),
+            patch.object(handler, "_check_storage", Mock(return_value=[row(HealthLayer.STORAGE)])),
+            patch.object(handler, "_check_components", Mock(return_value=[row(HealthLayer.COMPONENTS)])),
+            patch.object(handler, "_check_images", Mock(return_value=[row(HealthLayer.IMAGES)])),
+            patch.object(handler, "_check_connection", Mock(return_value=connection)),
+        ):
+            results, conn = handler.check_all()
+
+        self.assertEqual([r.layer for r in results], list(HealthLayer))
+        self.assertEqual(
+            [r.layer for r in results],
+            [
+                HealthLayer.CLUSTER,
+                HealthLayer.LOAD_BALANCER,
+                HealthLayer.STORAGE,
+                HealthLayer.COMPONENTS,
+                HealthLayer.IMAGES,
+            ],
+        )
+        self.assertIs(conn, connection)

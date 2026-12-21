@@ -1,18 +1,24 @@
 """CLI error handling context manager for jupyter-deploy exceptions."""
 
+import importlib
 from collections.abc import Generator
 from contextlib import contextmanager
+from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
+from jupyter_deploy.constants import RETRYABLE_EXIT_CODE
 from jupyter_deploy.exceptions import (
+    BackupsNotReadyError,
     CommandNotImplementedError,
     ComponentNotFoundError,
     ConfigurationError,
     DownAutoApproveRequiredError,
     HostCommandInstructionError,
     ImageNotFoundError,
+    ImageNotProvisionedError,
     ImageTagNotFoundError,
     IncompatibleHostStateError,
     InstructionNotFoundError,
@@ -28,32 +34,97 @@ from jupyter_deploy.exceptions import (
     InvalidProviderCredentialsError,
     InvalidServiceError,
     InvalidStoreTypeError,
+    InvalidTemplateNameError,
     InvalidVariablesDotYamlError,
+    InvalidVariableTypeError,
     JupyterDeployError,
     LogCleanupError,
     LogNotFoundError,
     ManifestNotFoundError,
+    ManifestValueNotDeclaredError,
+    NoProxyFoundError,
     OpenWebBrowserError,
+    OptionalParameterNotSupportedError,
     OutputNotFoundError,
     ProjectIdNotAvailableError,
     ProjectNotFoundInStoreError,
+    ProjectOutputsNotAvailableError,
     ProjectStoreAccessConfigurationError,
     ProjectStoreNotFoundError,
     ProjectStoreReadError,
     ProviderPermissionError,
+    ProxyAlreadyRunningError,
+    ProxyIdentityUnconfirmedError,
+    ProxyNotInstalledError,
+    ProxyStartError,
     ReadConfigurationError,
     ReadManifestError,
+    ReadPreferencesError,
+    RequiredOutputNotFoundError,
+    RequiredOutputTypeError,
     ResourceNameRequiredError,
     ResourceNotFoundError,
+    ResourcePollTimeoutError,
+    StoreTypeNotSpecifiedError,
     SupervisedExecutionError,
+    TemplateNotFoundError,
     ToolRequiredError,
+    TransientProviderError,
     UnreachableHostError,
     UnsupportedProviderRegionError,
     UrlNotAvailableError,
     UrlNotSecureError,
     VariableNotFoundError,
+    VolumeNotBackupableError,
+    VolumeNotFoundError,
     WriteConfigurationError,
 )
+
+
+def invoked_cli_command() -> str:
+    """Return the command the user typed, without its options, e.g. 'jd pool show'.
+
+    Recent typer versions vendor their own copy of click, so the context stack of the
+    installed click package stays empty while a typer command runs; older ones drive the
+    installed package. Try both, and return an empty string when neither has a context
+    (e.g. when a handler is called outside of a CLI invocation).
+    """
+    for module_name in ("typer._click.globals", "click"):
+        try:
+            globals_module: Any = importlib.import_module(module_name)
+        except ImportError:
+            continue
+        get_current_context = getattr(globals_module, "get_current_context", None)
+        if get_current_context is None:
+            continue
+        context = get_current_context(silent=True)
+        if context is not None:
+            return str(context.command_path)
+    return ""
+
+
+def unsupported_command_message(error: CommandNotImplementedError) -> str:
+    """Describe a capability the template lacks in terms of the command the user typed.
+
+    The exception names a manifest command (e.g. 'pool.status'), which is not what the user
+    typed (e.g. 'jd pool show'). Naming the invoked command reads better, but only when the
+    two refer to the same feature: a command such as `jd config` may also fail on a
+    capability of its own (e.g. 'secret.reveal'), so in that case name both.
+
+    Drops the program name, so the subject reads as the command the user would look up in
+    `jd --help` ('pool show'), not as the shell line they typed ('jd pool show').
+    """
+    cli_command = invoked_cli_command()
+    manifest_group = error.command_name.split(".")[0]
+    # 'jd pool show' -> 'pool show'; a bare 'jd' (no subcommand) leaves nothing to name.
+    cli_words = cli_command.split()[1:]
+
+    if not cli_words:
+        return f"This project's template does not support '{error.command_name}'."
+    subject = " ".join(cli_words)
+    if manifest_group in cli_words:
+        return f"'{subject}' command is not supported by this project's template."
+    return f"'{subject}' command requires '{error.command_name}', which this project's template does not support."
 
 
 @contextmanager
@@ -100,7 +171,7 @@ def handle_cli_errors(console: Console) -> Generator[None, None, None]:
         raise typer.Exit(code=1) from None
 
     except CommandNotImplementedError as e:
-        console.print(f":x: {e}", style="bold red", highlight=False)
+        console.print(f":x: {unsupported_command_message(e)}", style="bold red", highlight=False)
         raise typer.Exit(code=1) from None
 
     except InvalidProviderCredentialsError as e:
@@ -115,6 +186,42 @@ def handle_cli_errors(console: Console) -> Generator[None, None, None]:
         if e.original_message:
             console.line()
             console.print(e.original_message, style="dim")
+        raise typer.Exit(code=1) from None
+
+    except ProxyNotInstalledError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        console.line()
+        # Name the extra, not an install command: the environment may be uv, pip or conda.
+        # escape(): "[proxy]" would otherwise be parsed as Rich markup.
+        console.print(f":bulb: Install the proxy extra: [bold cyan]{escape('jupyter-deploy[proxy]')}[/]")
+        raise typer.Exit(code=1) from None
+
+    except NoProxyFoundError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        console.line()
+        console.print(":bulb: Start one first: [bold cyan]jd proxy start[/]")
+        raise typer.Exit(code=1) from None
+
+    except ProxyAlreadyRunningError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        console.line()
+        console.print(":bulb: Stop it first: [bold cyan]jd proxy stop[/]")
+        console.print(":bulb: Or open a browser tab against it: [bold cyan]jd proxy open[/]")
+        raise typer.Exit(code=1) from None
+
+    except ProxyIdentityUnconfirmedError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        if e.log_dirs:
+            console.line()
+            dirs = ", ".join(f"[bold cyan]{d}[/]" for d in e.log_dirs)
+            console.print(f":bulb: If it's stale, remove its directory manually: {dirs}")
+        raise typer.Exit(code=1) from None
+
+    except ProxyStartError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        if e.log_dir:
+            console.line()
+            console.print(f":bulb: Check the proxy logs at: [bold cyan]{e.log_dir}[/]")
         raise typer.Exit(code=1) from None
 
     except ToolRequiredError as e:
@@ -152,6 +259,15 @@ def handle_cli_errors(console: Console) -> Generator[None, None, None]:
         console.print(f"Available store types: {', '.join(e.valid_store_types)}")
         raise typer.Exit(code=1) from None
 
+    except StoreTypeNotSpecifiedError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        console.line()
+        console.print(f":bulb: Pass [bold cyan]--store-type[/] with one of: {', '.join(e.valid_store_types)}")
+        console.print(
+            ":bulb: Or set a default value with: [bold cyan]jd preferences set --default-store-type STORE-TYPE[/]"
+        )
+        raise typer.Exit(code=1) from None
+
     except (UnreachableHostError, IncompatibleHostStateError) as e:
         console.print(f":x: {e}", style="bold red", highlight=False)
         console.line()
@@ -183,6 +299,36 @@ def handle_cli_errors(console: Console) -> Generator[None, None, None]:
         console.print(":bulb: Review your variables.yaml file for syntax errors", style="dim")
         raise typer.Exit(code=1) from None
 
+    except TemplateNotFoundError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        console.line()
+        if e.installed:
+            console.print(f"Installed templates: {', '.join(e.installed)}", highlight=False)
+        else:
+            console.print("No template is installed.")
+        if e.suggested_package:
+            # Name the package, not an install command: the environment may be uv, pip or conda.
+            console.print(f":bulb: To use it, install the package [bold cyan]{e.suggested_package}[/]")
+        if e.installed:
+            console.print(
+                ":bulb: To default to a template you have, run: "
+                f"[bold cyan]jd preferences set --default-template {e.installed[0]}[/]"
+            )
+        raise typer.Exit(code=1) from None
+
+    except InvalidTemplateNameError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        console.line()
+        console.print("A full template name looks like: [bold cyan]aws:ec2:jupyterlab[/]", highlight=False)
+        raise typer.Exit(code=1) from None
+
+    except ReadPreferencesError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        console.print(f"  Details: {e.error_msg}", style="dim")
+        console.line()
+        console.print(":bulb: To restore built-in settings, run: [bold cyan]jd preferences unset --all[/]")
+        raise typer.Exit(code=1) from None
+
     except LogNotFoundError as e:
         console.print(f":x: {e}", style="bold red", highlight=False)
         console.line()
@@ -209,10 +355,36 @@ def handle_cli_errors(console: Console) -> Generator[None, None, None]:
         console.print(":bulb: Run [bold cyan]jd image list[/] to see all images.")
         raise typer.Exit(code=1) from None
 
+    except VolumeNotFoundError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        console.line()
+        console.print(f"Mounted volumes: {', '.join(e.valid_volumes)}")
+        console.print(":bulb: Run [bold cyan]jd volume list[/] to see all volumes.")
+        raise typer.Exit(code=1) from None
+
     except ImageTagNotFoundError as e:
         console.print(f":x: {e}", style="bold red", highlight=False)
         console.line()
         console.print(f":bulb: Run [bold cyan]jd image tags --name {e.image_name}[/] to see available tags.")
+        raise typer.Exit(code=1) from None
+
+    except ImageNotProvisionedError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        if e.enabled:
+            console.line()
+            console.print(f":bulb: [bold cyan]{e.enabled_by}[/] is set; run [bold cyan]jd up[/] to build the image.")
+        elif e.enabled_by:
+            console.line()
+            console.print(
+                f":bulb: Set [bold cyan]{e.enabled_by}[/] to true, "
+                "then run [bold cyan]jd config[/] and [bold cyan]jd up[/]."
+            )
+        elif e.enabled_hint:
+            console.line()
+            console.print(
+                f":bulb: {e.enabled_hint}, then run [bold cyan]jd config[/] and [bold cyan]jd up[/].",
+                highlight=False,
+            )
         raise typer.Exit(code=1) from None
 
     except InvalidComponentVerbError as e:
@@ -221,10 +393,31 @@ def handle_cli_errors(console: Console) -> Generator[None, None, None]:
         console.print(f"Available actions for '{e.component_name}': {', '.join(e.valid_verbs)}")
         raise typer.Exit(code=1) from None
 
+    except VolumeNotBackupableError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        console.line()
+        if e.hint:
+            console.print(f":bulb: {e.hint}")
+        raise typer.Exit(code=1) from None
+
+    except BackupsNotReadyError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        console.line()
+        if e.hint:
+            console.print(f":bulb: {e.hint}")
+        raise typer.Exit(code=1) from None
+
     except InvalidKubernetesClusterTargetError as e:
         console.print(f":x: {e}", style="bold red", highlight=False)
         console.line()
         console.print(":bulb: Run [bold cyan]jd cluster login[/].")
+        raise typer.Exit(code=1) from None
+
+    except ResourcePollTimeoutError as e:
+        console.print(f":hourglass: {e}", style="bold yellow", highlight=False)
+        if e.hint:
+            console.line()
+            console.print(f":bulb: {e.hint}")
         raise typer.Exit(code=1) from None
 
     except ResourceNotFoundError as e:
@@ -256,6 +449,41 @@ def handle_cli_errors(console: Console) -> Generator[None, None, None]:
         # check if next steps provided, if so print them
         raise typer.Exit(code=1) from None
 
+    except InvalidVariableTypeError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        for detail in e.details:
+            console.print(detail, style="red", highlight=False)
+        console.line()
+        console.print(":bulb: Fix the value in variables.yaml, then run [bold cyan]jd config[/] again.")
+        raise typer.Exit(code=1) from None
+
+    except ProjectOutputsNotAvailableError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        console.line()
+        console.print("A project reports no outputs until it is deployed, and none after it is destroyed.")
+        console.print(":bulb: To deploy it, run: [bold cyan]jd config[/], then [bold cyan]jd up[/]")
+        raise typer.Exit(code=1) from None
+
+    except RequiredOutputNotFoundError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        console.line()
+        console.print("The deployed resources do not match the template that declares this output.")
+        console.print(":bulb: To re-apply the template, run: [bold cyan]jd config[/], then [bold cyan]jd up[/]")
+        raise typer.Exit(code=1) from None
+
+    except RequiredOutputTypeError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        console.line()
+        console.print("The template declares this output with a different type than the command expects.")
+        console.print(":bulb: This is an error in the project template: re-running the command will not help.")
+        raise typer.Exit(code=1) from None
+
+    except ManifestValueNotDeclaredError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        console.line()
+        console.print("This project may have been created from a template revision that predates the command.")
+        raise typer.Exit(code=1) from None
+
     except UrlNotAvailableError as e:
         console.print(f":x: {e}", style="bold red", highlight=False)
         console.line()
@@ -275,6 +503,12 @@ def handle_cli_errors(console: Console) -> Generator[None, None, None]:
         console.line()
         console.print(f"URL: [bold cyan]{e.url}[/]")
         console.print(":bulb: Copy the URL and open it manually in your browser.")
+        raise typer.Exit(code=1) from None
+
+    except OptionalParameterNotSupportedError as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        console.line()
+        console.print(f":bulb: Run the command without [bold cyan]{e.parameter_name}[/]")
         raise typer.Exit(code=1) from None
 
     except (ReadConfigurationError, WriteConfigurationError) as e:
@@ -347,3 +581,74 @@ def handle_cli_errors(console: Console) -> Generator[None, None, None]:
         raise typer.Exit(code=1) from None
 
     # Let all other exceptions bubble up naturally - they will be caught by Typer's default handler
+
+
+# Failures that leave `jd proxy connect-info` permanently unable to emit a bundle: expired or
+# denied credentials, a project that is not deployed, a template that cannot serve the command.
+# Retrying any of these produces the same error, so the client proxy should stop rather than keep
+# re-execing the command.
+#
+# This list is deliberately the ONLY path to a permanent verdict: anything absent from it —
+# an AWS error code we have not classified, a network failure, an exception class added to this
+# codebase later — is reported as retryable, so a transient fault can never terminate a running
+# proxy. Adding a class here means asserting that a retry cannot possibly help.
+PERMANENT_CONNECT_INFO_ERRORS = (
+    CommandNotImplementedError,
+    InstructionNotFoundError,
+    InvalidInstructionArgumentError,
+    InvalidInstructionResultError,
+    InvalidManifestError,
+    InvalidProjectPathError,
+    InvalidProviderCredentialsError,
+    ManifestNotFoundError,
+    ManifestValueNotDeclaredError,
+    OutputNotFoundError,
+    ProjectOutputsNotAvailableError,
+    ProviderPermissionError,
+    ReadManifestError,
+    RequiredOutputNotFoundError,
+    RequiredOutputTypeError,
+    ResourceNotFoundError,
+)
+
+
+@contextmanager
+def handle_connect_info_errors(console: Console) -> Generator[None, None, None]:
+    """Handle errors for ``jd proxy connect-info``, distinguishing transient from permanent.
+
+    The caller of this command is the client proxy, not a human: it re-execs the command every
+    time the credential nears expiry, and reads the exit code to decide whether to keep serving.
+    So a failure here needs a verdict, not only a message:
+
+    - permanent (:data:`PERMANENT_CONNECT_INFO_ERRORS`) -> exit 1, with the same operator-facing
+      message any other command would print, since a human debugging this runs the command
+      directly. The proxy treats it as fatal and shuts down.
+    - anything else -> exit :data:`RETRYABLE_EXIT_CODE`, so the proxy keeps serving on its
+      last-good credential and retries. Defaulting the unknown case here (rather than to 1) is
+      what keeps a network blip or an unclassified AWS error from killing a working proxy.
+
+    Args:
+        console: Rich Console instance for formatted output (stderr for this command).
+
+    Yields:
+        None
+    """
+    try:
+        yield
+    except typer.Exit:
+        # Already carries its own verdict (including the permanent path below) — never reclassify.
+        raise
+    except PERMANENT_CONNECT_INFO_ERRORS:
+        # Re-raise inside the shared handler so the message and hints match every other command.
+        with handle_cli_errors(console):
+            raise
+    except TransientProviderError as e:
+        # The one positively-identified transient case; the generic branch below catches the rest.
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        console.print(e.original_message, style="dim")
+        console.print("The local proxy will retry.", style="dim")
+        raise typer.Exit(code=RETRYABLE_EXIT_CODE) from None
+    except Exception as e:
+        console.print(f":x: {e}", style="bold red", highlight=False)
+        console.print("This may be transient; the local proxy will retry.", style="dim")
+        raise typer.Exit(code=RETRYABLE_EXIT_CODE) from None

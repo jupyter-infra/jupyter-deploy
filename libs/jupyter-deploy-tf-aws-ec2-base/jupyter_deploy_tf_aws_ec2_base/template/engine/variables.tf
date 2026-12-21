@@ -65,6 +65,27 @@ variable "ami_id" {
   type        = string
 }
 
+variable "availability_zone" {
+  description = <<-EOT
+    The availability zone to place the instance and its EBS volumes in.
+
+    Set it when the instance type you want has no capacity in that zone: an instance type is not
+    offered in every zone, and even where offered it can be refused for lack of capacity.
+
+    Changing this on an existing deployment DESTROYS the data on every EBS volume unless you back
+    them up first: a block volume cannot cross zones, so terraform must replace it. Run
+    `jd volume backup --all`, then `jd config --restore-volumes --availability-zone <zone>`, and
+    each volume is recreated from its backup.
+
+    NOTHING STOPS YOU FROM SKIPPING THAT. There is no plan-time check: the only guard is inside
+    `jd config --restore-volumes`, which refuses if the backups predate the last time the app ran.
+    Change this zone without that flag and the apply succeeds, quietly, with empty volumes.
+
+    Recommended: any
+  EOT
+  type        = string
+}
+
 variable "min_root_volume_size_gb" {
   description = <<-EOT
     The minimum size in gigabytes of the root EBS volume for the EC2 instance.
@@ -606,5 +627,149 @@ variable "additional_efs_mounts" {
   validation {
     condition     = length(var.additional_efs_mounts) <= 5
     error_message = "Maximum of 5 EFS mounts allowed."
+  }
+}
+variable "ebs_snapshot_ids" {
+  description = <<-EOT
+    Map of volume name to the EBS snapshot id to create that volume from.
+
+    Keys are volume identities, which are mount paths as seen in the app: "home" for the jupyter data
+    volume, and "home/<mount_point>" for each entry of additional_ebs_mounts. An identity absent from
+    the map yields an empty volume, which is the default for a fresh deployment.
+
+    Written by `jd config --restore-volumes`, which resolves the latest backup of each volume; set it
+    by hand only to restore a specific snapshot.
+
+    This is what makes an availability_zone change non-destructive: EBS volumes cannot cross zones, so
+    a zone change replaces them, and without a snapshot to restore from the replacement is empty.
+    Take the backups first with `jd volume backup --all`.
+
+    DO NOT CLEAR OR EDIT THIS ONCE SET. `snapshot_id` forces replacement on an EBS volume, so removing
+    a key that a live volume was created from plans a replacement of that volume -- recreating it EMPTY
+    and discarding everything on it. The same applies to pointing a key at a different snapshot: the
+    volume is replaced with the contents of the new one. Leaving a stale map in place costs nothing;
+    "tidying" it costs the data. Two consequences worth knowing:
+
+      - after a restore, the map keeps naming snapshots that `jd volume backup` may later supersede and
+        delete. That is harmless while the volumes are not being replaced, but a later replacement fails
+        with a not-found rather than silently emptying the volume -- loud, and recoverable by running
+        `jd config --restore-volumes` again to repoint the map at the current backups;
+      - a `jd down` DELETES the backups this map names: the destroy reaps every snapshot tagged with
+        the deployment id, because a torn-down deployment has nothing left to restore into. A `jd up`
+        in the same project directory afterwards therefore fails with `InvalidSnapshot.NotFound`
+        instead of recreating anything. Clear the map before redeploying -- which is safe precisely
+        because the destroy left no volume that was created from it, the one case the rule above is
+        about.
+
+    Recommended: {}
+  EOT
+  type        = map(string)
+}
+
+variable "claude_code_version" {
+  description = <<-EOT
+    The Claude Code version installed in the jupyter image.
+
+    Changing it rebuilds the image on the next `jd up`.
+
+    Example: 2.1.325
+  EOT
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", var.claude_code_version))
+    error_message = "claude_code_version must be an exact version (e.g. 2.1.325)."
+  }
+}
+
+variable "codex_version" {
+  description = <<-EOT
+    The Codex CLI version installed in the jupyter image.
+
+    Changing it rebuilds the image on the next `jd up`.
+
+    Example: 0.169.0
+  EOT
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", var.codex_version))
+    error_message = "codex_version must be an exact version (e.g. 0.169.0)."
+  }
+}
+
+variable "bedrock_enabled" {
+  description = <<-EOT
+    Whether Claude Code and Codex, shipped in the jupyter image, may call Amazon
+    Bedrock from a JupyterLab terminal.
+
+    When enabled, the deployment creates a bedrock-app IAM role that only a policy
+    limited to Bedrock inference on the models matching bedrock_model_patterns is
+    attached to. A bedrock-sidecar container assumes it from the instance role every
+    15 minutes and writes the credentials to /run/bedrock-creds/credentials.json,
+    which the jupyter container mounts read-only and reads through credential_process.
+    The jupyter container is cut off from the instance role, so boto3 and the AWS CLI
+    inside it default to the bedrock-app role: a notebook that relied on the instance
+    role's permissions no longer has them.
+
+    When disabled, there is no sidecar and no credentials file: claude fails with a
+    credentials error and codex with `unset: bedrock_enabled is false`.
+
+    Every user of the app shares the bedrock-app role: Bedrock usage is not
+    attributable per user.
+
+    Bedrock enables a model on its first invocation in the account, which takes AWS
+    Marketplace permissions the bedrock-app role does not have: invoke each model once as
+    an admin (e.g. in the Bedrock console playground) before using it here. Anthropic
+    models also require the one-time first-time-use form.
+
+    Recommended: true
+  EOT
+  type        = bool
+}
+
+variable "bedrock_inference_scope" {
+  description = <<-EOT
+    Where Bedrock may serve the coding agents' requests from.
+
+    "geo" uses the cross-region inference profiles of the deployment region's
+    geography (e.g. us.anthropic.* in us-west-2): requests stay within that geography.
+    "global" uses the global inference profiles (global.anthropic.*): more capacity,
+    but requests may be served from any commercial region.
+
+    Bedrock offers the OpenAI models through US and global inference profiles only:
+    outside the US, Codex needs "global".
+
+    Recommended: geo
+  EOT
+  type        = string
+
+  validation {
+    condition     = contains(["geo", "global"], var.bedrock_inference_scope)
+    error_message = "bedrock_inference_scope must be \"geo\" or \"global\"."
+  }
+}
+
+variable "bedrock_model_patterns" {
+  description = <<-EOT
+    Bedrock model IDs the bedrock-app role may invoke, as IAM wildcard patterns without
+    the inference profile prefix (e.g. "anthropic.claude-sonnet-*").
+
+    Covers both Claude Code (anthropic.*) and Codex (openai.*) models. Claude Code picks
+    its default model per release, which the patterns must keep allowed; Codex uses the
+    best model its release offers among the allowed ones.
+
+    Example: ["anthropic.claude-*", "openai.gpt-*"]
+  EOT
+  type        = list(string)
+
+  validation {
+    condition     = length(var.bedrock_model_patterns) > 0
+    error_message = "bedrock_model_patterns must list at least one pattern; disable bedrock_enabled to grant none."
+  }
+
+  validation {
+    condition     = alltrue([for p in var.bedrock_model_patterns : can(regex("^[a-z0-9][a-z0-9.*:-]*$", p))])
+    error_message = "bedrock_model_patterns entries must be model IDs or IAM wildcards (lowercase letters, digits, '.', '-', ':', '*'), without an inference profile prefix or ARN."
   }
 }

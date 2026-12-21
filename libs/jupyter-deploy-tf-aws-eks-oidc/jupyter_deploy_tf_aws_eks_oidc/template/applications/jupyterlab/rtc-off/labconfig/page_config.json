@@ -1,0 +1,7 @@
+{
+  "disabledExtensions": {
+    "@jupyter-ai-contrib/server-documents": true,
+    "@jupyter/collaboration-extension": true,
+    "@jupyter/docprovider-extension": true
+  }
+}

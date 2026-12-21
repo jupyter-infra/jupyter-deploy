@@ -30,25 +30,75 @@ if [[ "$OS" == "Amazon Linux" ]]; then
         echo "Docker is already installed"
     fi
 
+    # The IMDS block on jupyter's address is the credential control, so it must outlive reboots. On reboot
+    # dockerd restarts the unless-stopped containers while it initialises, before ExecStartPost runs, so
+    # the raw-table rule goes in from ExecStartPre: in place before any container starts and independent
+    # of the DOCKER-USER chain. DOCKER-USER stays as the second layer and covers the dockerd restart retry
+    # path (docker-startup.sh also adds both for the current boot).
+    mkdir -p /etc/systemd/system/docker.service.d
+    cat > /etc/systemd/system/docker.service.d/imds-block.conf << 'EOF'
+[Service]
+ExecStartPre=/bin/sh -c 'iptables -t raw -C PREROUTING -s 172.30.250.10/32 -d 169.254.169.254 -j DROP 2>/dev/null || iptables -t raw -I PREROUTING 1 -s 172.30.250.10/32 -d 169.254.169.254 -j DROP'
+ExecStartPost=/bin/sh -c 'iptables -C DOCKER-USER -s 172.30.250.10/32 -d 169.254.169.254 -j DROP 2>/dev/null || iptables -I DOCKER-USER 1 -s 172.30.250.10/32 -d 169.254.169.254 -j DROP'
+EOF
+    systemctl daemon-reload
+
     # docker plugins
     ARCH=$(uname -m)
     BUILDX_ARCH=$(echo $${ARCH} | sed 's/x86_64/amd64/g' | sed 's/aarch64/arm64/g')
     mkdir -p /usr/local/lib/docker/cli-plugins
 
+    # Resolve a repo's latest release tag, or fail. A GitHub 5xx or a rate-limit reply carries no
+    # tag_name, and an empty version silently builds a `.../download//<asset>` URL.
+    get_latest_release_tag() {
+        local repo="$1" tag
+        tag=$(curl -fsS --retry 3 --retry-delay 2 --retry-all-errors \
+            "https://api.github.com/repos/$${repo}/releases/latest" \
+            | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
+        if [ -z "$${tag}" ]; then
+            echo "ERROR: could not resolve the latest release tag of $${repo} from the GitHub API" >&2
+            return 1
+        fi
+        printf '%s\n' "$${tag}"
+    }
+
+    # Install a docker CLI plugin. Two failures this shape avoids, both seen live:
+    # - without -f, curl writes the HTTP error body to its -o target, so a GitHub 5xx installs a
+    #   157 KB "Server Error" HTML page as the plugin and chmod +x's it;
+    # - writing straight over the destination fails with ETXTBSY on a re-run, because a running
+    #   service holds the plugin open -- hence the temp path and the unlink before install(1).
+    install_docker_plugin() {
+        local url="$1" dest="$2" tmp
+        tmp=$(mktemp)
+        if ! curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors "$${url}" -o "$${tmp}"; then
+            echo "ERROR: could not download the docker plugin from $${url}" >&2
+            rm -f "$${tmp}"
+            return 1
+        fi
+        if [ ! -s "$${tmp}" ]; then
+            echo "ERROR: the docker plugin downloaded from $${url} is empty" >&2
+            rm -f "$${tmp}"
+            return 1
+        fi
+        rm -f "$${dest}"
+        install -m 755 "$${tmp}" "$${dest}"
+        rm -f "$${tmp}"
+    }
+
     # compose (uses x86_64, aarch64)
-    COMPOSE_VERSION=$(curl -s https://api.github.com/repos/docker/compose/releases/latest | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
+    COMPOSE_VERSION=$(get_latest_release_tag docker/compose)
     echo "Installing compose $${COMPOSE_VERSION}..."
-    curl -SL "https://github.com/docker/compose/releases/download/$${COMPOSE_VERSION}/docker-compose-linux-$${ARCH}" \
-        -o /usr/local/lib/docker/cli-plugins/docker-compose
-    chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+    install_docker_plugin \
+        "https://github.com/docker/compose/releases/download/$${COMPOSE_VERSION}/docker-compose-linux-$${ARCH}" \
+        /usr/local/lib/docker/cli-plugins/docker-compose
     docker compose version
 
     # buildx (uses amd64, arm64)
-    BUILDX_VERSION=$(curl -s https://api.github.com/repos/docker/buildx/releases/latest | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
+    BUILDX_VERSION=$(get_latest_release_tag docker/buildx)
     echo "Installing buildx $${BUILDX_VERSION}..."
-    curl -SL "https://github.com/docker/buildx/releases/download/$${BUILDX_VERSION}/buildx-$${BUILDX_VERSION}.linux-$${BUILDX_ARCH}" \
-        -o /usr/local/lib/docker/cli-plugins/docker-buildx
-    chmod +x /usr/local/lib/docker/cli-plugins/docker-buildx
+    install_docker_plugin \
+        "https://github.com/docker/buildx/releases/download/$${BUILDX_VERSION}/buildx-$${BUILDX_VERSION}.linux-$${BUILDX_ARCH}" \
+        /usr/local/lib/docker/cli-plugins/docker-buildx
     docker buildx version
 
     echo "Docker plugins installation complete"
@@ -158,15 +208,32 @@ mkdir -p /var/log/services
 # Create the AUTHED_ENTITIES file only on first boot.
 # Runtime changes (jd users/organization/teams commands) modify this file
 # directly via update-auth.sh and must survive host restarts.
+#
+# The allowlist is FETCHED from SSM Parameter Store rather than interpolated into this script, even
+# though terraform knows the values here. Interpolating them makes them part of this script's text,
+# which is part of the startup document, which is hashed into the association's replace trigger --
+# so editing an allowlist variable and running `jd up` would replace the association and re-run the
+# whole boot path, including `docker compose up --force-recreate`. That kills every kernel and drops
+# every session to change a list of names. Reading the value out of band keeps this script byte-identical
+# across allowlist edits, so `jd up` reconciles the running allowlist through the auth container alone
+# (see null_resource.reconcile_auth_allowlist in engine/services.tf).
+#
+# Still first-boot-guarded: on a restart the on-instance file is authoritative, because a
+# `jd users add` between two applies has updated the file and the terraform variable but not yet this
+# parameter. Seeding from the parameter on every boot would silently revert that change.
 if [ ! -f /etc/AUTHED_ENTITIES ]; then
-    echo "[org]" > /etc/AUTHED_ENTITIES
-    echo "${allowed_github_org}" >> /etc/AUTHED_ENTITIES
-    echo "" >> /etc/AUTHED_ENTITIES
-    echo "[teams]" >> /etc/AUTHED_ENTITIES
-    echo "${allowed_github_teams}" >> /etc/AUTHED_ENTITIES
-    echo "" >> /etc/AUTHED_ENTITIES
-    echo "[users]" >> /etc/AUTHED_ENTITIES
-    echo "${allowed_github_usernames}" >> /etc/AUTHED_ENTITIES
+    # Fail the boot rather than come up with an empty allowlist: docker-startup.sh refuses to start the
+    # stack without at least one allowlisted entity, so an unreadable parameter must surface as itself
+    # rather than as a confusing downstream "No authentication restrictions found".
+    if ! ALLOWLIST=$(aws ssm get-parameter \
+        --region ${aws_region} \
+        --name ${auth_allowlist_parameter_name} \
+        --query Parameter.Value \
+        --output text); then
+        echo "ERROR: could not read the access allowlist from SSM parameter ${auth_allowlist_parameter_name}"
+        exit 1
+    fi
+    printf '%s\n' "$ALLOWLIST" > /etc/AUTHED_ENTITIES
     chmod 600 /etc/AUTHED_ENTITIES
     chown service-user:service-user /etc/AUTHED_ENTITIES
 fi

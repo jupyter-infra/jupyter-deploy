@@ -1,54 +1,112 @@
-# -- Namespace where the WorkspaceTemplate are created.
+# -- Shared namespace holding the WorkspaceAccessStrategy every template references.
 sharedNamespace: jupyter-k8s-shared
 
-# -- Name of the WorkspaceAccessStrategy to reference in the WorkspaceTemplate.
-# Must match the strategy created by the aws-oidc chart (accessStrategy.createOAuth).
+# -- Name of the WorkspaceAccessStrategy a template references when its entry sets
+# none. Must match the strategy created by the aws-oidc chart (accessStrategy.createOAuth).
 accessStrategy:
   name: oauth-access-strategy
 
-# -- Default WorkspaceTemplate definition. Configures the workspace image, storage,
-# access controls, and idle shutdown behavior for new workspaces.
-workspaceTemplate:
-  # -- Kubernetes resource name for the WorkspaceTemplate.
-  name: jupyterlab
-  # -- Whether this is the default template for new workspaces.
-  isDefault: "true"
-  # -- Human-readable name shown in the workspace UI.
-  displayName: JupyterLab
-  # -- Human-readable description shown in the workspace UI.
-  description: "JupyterLab workspace with persistent EBS storage"
-  # -- Container image URI for workspace pods.
-  imageUri: ""
-  # -- Application type identifier (e.g. jupyterlab, code-server).
-  appType: jupyterlab
-  # -- Who can access the workspace: OwnerOnly or TeamShared.
-  accessType: OwnerOnly
-  # -- Who owns the workspace: OwnerOnly or TeamShared.
-  ownershipType: OwnerOnly
-  # -- StorageClass for the workspace persistent volume.
-  storageClassName: ebs-sc
-  # -- TCP readiness probe applied to workspace pods. The operator waits for this
-  # probe to pass before marking the workspace Available, so the app is reachable
-  # by the time users are redirected to it.
-  readinessProbe:
-    # -- Container port the probe connects to (the workspace app port).
-    port: 8888
-    # -- Seconds to wait after container start before the first probe.
-    initialDelaySeconds: 2
-    # -- Seconds between probe attempts.
-    periodSeconds: 3
-    # -- Consecutive failures tolerated before the probe is considered failed
-    # (with the values above, ~90s of startup grace).
-    failureThreshold: 30
-  idleShutdown:
-    # -- Whether to automatically stop idle workspaces.
-    enabled: true
-    # -- Default idle timeout in minutes before a workspace is stopped.
-    timeoutMinutes: 60
-    # -- Minimum idle timeout users can configure, in minutes.
-    minTimeoutMinutes: 15
-    # -- Maximum idle timeout users can configure, in minutes.
-    maxTimeoutMinutes: 480
+# -- WorkspaceTemplate definitions, one card in the workspace UI per entry.
+# A values-file list replaces this default wholesale (helm list semantics), so
+# terraform always injects the full list; the entry here serves standalone
+# renders and unit tests. Per-entry fields:
+#   namespace                                                - workspace namespace the
+#     template lands in; workspaces use the templates of their own namespace
+#   name/isDefault/displayName/description/imageUri/appType - identity + card copy
+#   accessStrategy                                           - optional strategy name
+#     replacing accessStrategy.name (e.g. the WebSocket strategy of VS Code workspaces)
+#   accessType/ownershipType                                 - sharing types the card
+#     pins on its workspaces (OwnerOnly for private cards, Public for shared ones);
+#     a Public card runs its workspaces as the namespace gid, any other as their owner
+#   volumes                                                  - optional volumes the
+#     card mounts on every workspace (name/persistentVolumeClaimName/mountPath),
+#     locked: a workspace can neither drop nor change them
+#   storageClassName                                         - workspace default
+#   defaultResources/resourceBounds                          - per-resource-key
+#     requests/limits and min/max (extended keys like nvidia.com/gpu included)
+#   nodeSelector/tolerations                                 - placement; must match
+#     the role of the Karpenter pool the template targets
+#   readinessProbe                                           - timings plus either
+#     port, a TCP connect from the node, or command, run inside the container (the
+#     only way to probe a server bound to the pod's loopback interface)
+#   idleShutdown                                             - optional idle policy;
+#     detection names the app's HTTP endpoint and the JSON field holding its last
+#     activity; an entry without idleShutdown renders no idle policy
+#   baseEnv                                                  - optional env vars
+#     (name/value list) added to every workspace from the template
+#   envRequirements                                          - optional rules
+#     (name/required/regex) the operator checks every workspace's env against, on create
+#     and update: with a baseEnv entry of the same name, they lock its value
+#   userVolumes                                              - optional claims among
+#     volumes whose sharing is "user" (each volume entry carries subPath "{{ .User.Uid }}"):
+#     the card's init container mounts their roots under userVolumesRoot and creates the
+#     owner's directory in each (files/user-directories.sh)
+workspaceTemplates:
+  - name: jupyterlab
+    namespace: default
+    isDefault: "true"
+    displayName: JupyterLab
+    description: "JupyterLab workspace with persistent EBS storage"
+    imageUri: ""
+    appType: jupyterlab
+    accessType: OwnerOnly
+    ownershipType: OwnerOnly
+    storageClassName: ebs-sc
+    defaultResources:
+      requests:
+        cpu: "500m"
+        memory: "1Gi"
+      limits:
+        cpu: "2"
+        memory: "4Gi"
+    resourceBounds:
+      cpu:
+        min: "100m"
+        max: "8"
+      memory:
+        min: "256Mi"
+        max: "32Gi"
+    nodeSelector:
+      jupyter-deploy/role: workspaces
+    tolerations:
+      - key: jupyter-deploy/role
+        operator: Equal
+        value: workspaces
+        effect: NoSchedule
+    readinessProbe:
+      port: 8888
+      initialDelaySeconds: 2
+      periodSeconds: 3
+      failureThreshold: 30
+    idleShutdown:
+      enabled: true
+      timeoutMinutes: 60
+      minTimeoutMinutes: 15
+      maxTimeoutMinutes: 480
+      detection:
+        path: /api/status
+        port: 8888
+        responseBodyPath: last_activity
+        format: RFC3339
+
+# -- Where the user-directories init container mounts the root of each user volume
+# (<root>/<claim>).
+userVolumesRoot: /mnt/user-volumes
+
+# -- The ValidatingAdmissionPolicy keeping every workspace on the card it was created from
+# (templates/admission-policy.yaml).
+admissionPolicy:
+  create: true
+  # -- Kubernetes group of the cluster admins, who may move a workspace to another card.
+  adminGroup: cluster-workspace-admin
+
+# -- Static EFS claims of the EFS volumes: one per {namespace x volume} the namespace's
+# cards mount, each bound to the volume's access point. None by default.
+sharedStorage:
+  # -- One entry per claim: namespace, claim (the name cards mount), sharing (namespace
+  # or user), csi (the PersistentVolume source: driver, volumeHandle and
+  # volumeAttributes) and mountOptions.
+  claims: []
 
 # -- Namespace-scoped NetworkPolicy governing ingress to workspace pods. One
 # policy is created per workspace namespace, replacing the per-workspace policy
@@ -61,7 +119,17 @@ networkPolicy:
     - default
   # -- Namespace of the Traefik router that proxies workspace traffic.
   routerNamespace: jupyter-k8s-router
+  # -- Labels of the Traefik pods, the only pods of the router namespace the policy admits,
+  # set by the caller from the aws-oidc chart it pins. No default: Helm merges map values,
+  # so a default here could only be extended, never replaced.
+  routerPodLabels: {}
   # -- Namespace of the operator that probes workspaces for idle detection.
   operatorNamespace: jupyter-k8s-system
-  # -- Workspace application port allowed for ingress.
-  port: 8888
+  # -- Workspace pod ports the router may reach: the application port, plus the port
+  # of the remote access sidecar when a template carries one.
+  routerPorts:
+    - 8888
+  # -- Workspace pod ports the operator may reach: the application port its idle
+  # detection probes.
+  operatorPorts:
+    - 8888

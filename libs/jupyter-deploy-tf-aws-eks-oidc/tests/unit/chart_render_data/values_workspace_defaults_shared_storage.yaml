@@ -1,0 +1,189 @@
+# The render with two EFS volumes: the cards of values_workspace_defaults_shared.yaml
+# with the volumes workspace_storage.tf gives them for volumes = "efs-home,efs-team" on
+# the private card and "efs-team" on the shared one (home: sharing = "user", mount point
+# "private"; team: sharing = "namespace", mount point "shared"), and the claims of two
+# namespaces, plus an S3 Files, an FSx and an owned S3 claim in team-a, and the private
+# card mounting the S3 one read-only at ~/models. Keep in sync with workspace_storage*.tf.
+workspaceTemplates:
+- name: jupyterlab
+  namespace: default
+  isDefault: 'true'
+  displayName: JupyterLab
+  description: JupyterLab workspace with persistent EBS storage
+  imageUri: docker.io/test/jupyterlab:latest
+  appType: jupyterlab
+  accessStrategy: oauth-access-strategy
+  accessType: OwnerOnly
+  ownershipType: OwnerOnly
+  storageClassName: ebs-sc
+  defaultResources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: '2'
+      memory: 4Gi
+  resourceBounds:
+    cpu:
+      min: 100m
+      max: '8'
+    memory:
+      min: 256Mi
+      max: 32Gi
+  nodeSelector:
+    jupyter-deploy/role: workspaces
+  tolerations:
+  - key: jupyter-deploy/role
+    operator: Equal
+    value: workspaces
+    effect: NoSchedule
+  readinessProbe:
+    port: 8888
+    initialDelaySeconds: 2
+    periodSeconds: 3
+    failureThreshold: 30
+  idleShutdown:
+    enabled: true
+    timeoutMinutes: 60
+    minTimeoutMinutes: 15
+    maxTimeoutMinutes: 480
+    detection:
+      path: /api/status
+      port: 8888
+      responseBodyPath: last_activity
+      format: RFC3339
+  volumes:
+  - name: efs-home
+    persistentVolumeClaimName: efs-home
+    mountPath: /home/jovyan/private
+    subPath: '{{ .User.Uid }}'
+  - &id001
+    name: efs-team
+    persistentVolumeClaimName: efs-team
+    mountPath: /home/jovyan/shared
+  - name: s3own-models
+    persistentVolumeClaimName: s3own-models
+    mountPath: /home/jovyan/models
+    readOnly: true
+  userVolumes:
+  - efs-home
+- name: jupyterlab-shared
+  namespace: default
+  isDefault: 'false'
+  displayName: JupyterLab (shared)
+  description: Shared JupyterLab workspace that every member of the namespace can open, with persistent EBS storage
+  imageUri: docker.io/test/jupyterlab:latest
+  appType: jupyterlab
+  accessStrategy: oauth-access-strategy
+  accessType: Public
+  ownershipType: Public
+  storageClassName: ebs-sc
+  defaultResources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: '2'
+      memory: 4Gi
+  resourceBounds:
+    cpu:
+      min: 100m
+      max: '8'
+    memory:
+      min: 256Mi
+      max: 32Gi
+  nodeSelector:
+    jupyter-deploy/role: workspaces
+  tolerations:
+  - key: jupyter-deploy/role
+    operator: Equal
+    value: workspaces
+    effect: NoSchedule
+  readinessProbe:
+    port: 8888
+    initialDelaySeconds: 2
+    periodSeconds: 3
+    failureThreshold: 30
+  idleShutdown:
+    enabled: true
+    timeoutMinutes: 60
+    minTimeoutMinutes: 15
+    maxTimeoutMinutes: 480
+    detection:
+      path: /api/status
+      port: 8888
+      responseBodyPath: last_activity
+      format: RFC3339
+  volumes:
+  - *id001
+  userVolumes: []
+networkPolicy:
+  routerPodLabels:
+    app: traefik
+    component: router
+sharedStorage:
+  claims:
+  - namespace: default
+    claim: efs-home
+    sharing: user
+    csi:
+      driver: efs.csi.aws.com
+      volumeHandle: fs-0123456789abcdef0::fsap-0000000000000000u
+    mountOptions: [iam]
+  - namespace: default
+    claim: efs-team
+    sharing: namespace
+    csi:
+      driver: efs.csi.aws.com
+      volumeHandle: fs-0123456789abcdef0::fsap-0000000000000000d
+    mountOptions: [iam]
+  - namespace: team-a
+    claim: efs-home
+    sharing: user
+    csi:
+      driver: efs.csi.aws.com
+      volumeHandle: fs-0123456789abcdef0::fsap-0000000000000000u
+    mountOptions: [iam]
+  - namespace: team-a
+    claim: efs-team
+    sharing: namespace
+    csi:
+      driver: efs.csi.aws.com
+      volumeHandle: fs-0123456789abcdef0::fsap-0000000000000000a
+    mountOptions: [iam]
+  - namespace: team-a
+    claim: s3files-results
+    sharing: namespace
+    csi:
+      driver: efs.csi.aws.com
+      volumeHandle: s3files:fs-0abcdef0123456789::fsap-0000000000000000s
+    mountOptions: []
+  - namespace: team-a
+    claim: fsx-scratch
+    sharing: namespace
+    csi:
+      driver: fsx.csi.aws.com
+      volumeHandle: fs-0fedcba9876543210::namespaces.scratch/1500000000
+      volumeAttributes:
+        dnsname: fs-0fedcba9876543210.fsx.us-west-2.amazonaws.com
+        mountname: abcdefgh/namespaces.scratch/1500000000
+    mountOptions: [flock]
+  - namespace: team-a
+    claim: s3own-models
+    sharing: bucket
+    csi:
+      driver: s3.csi.aws.com
+      volumeHandle: s3-0123456789abcdef.s3own-models.team-a
+      readOnly: true
+      volumeAttributes:
+        bucketName: jd-1234abcd-s3own-0001
+        authenticationSource: driver
+    mountOptions:
+    - read-only
+    - region us-west-2
+    - allow-other
+    - uid=1343225856
+    - gid=1500000000
+    - file-mode=0440
+    - dir-mode=0550
+    - prefix models/

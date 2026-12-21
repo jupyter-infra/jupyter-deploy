@@ -22,6 +22,32 @@ data "local_file" "jupyter_server_config_uv" {
   filename = "${path.module}/../services/jupyter/jupyter_server_config.py"
 }
 
+# Coding agent config, shared by both flavors through the flat deployment-docker bundle
+data "local_file" "claude_managed_settings" {
+  filename = "${path.module}/../services/jupyter/claude-managed-settings.json"
+}
+
+data "local_file" "codex_config" {
+  filename = "${path.module}/../services/jupyter/codex-config.toml"
+}
+
+data "local_file" "pick_codex_model" {
+  filename = "${path.module}/../services/jupyter/pick-codex-model.py"
+}
+
+# Bedrock credential sidecar (assumes the app role, publishes credentials for the jupyter container)
+data "local_file" "bedrock_sidecar_dockerfile" {
+  filename = "${path.module}/../services/bedrock-sidecar/Dockerfile"
+}
+
+data "local_file" "bedrock_sidecar_refresh" {
+  filename = "${path.module}/../services/bedrock-sidecar/refresh.sh"
+}
+
+data "local_file" "aws_config" {
+  filename = "${path.module}/../services/jupyter/aws-config"
+}
+
 # Files for the Pixi environment
 data "local_file" "dockerfile_jupyter_pixi" {
   filename = "${path.module}/../services/jupyter-pixi/dockerfile.jupyter.pixi"
@@ -106,6 +132,11 @@ locals {
   kernel_pyproject_content      = var.jupyter_package_manager == "pixi" ? local.kernel_pixi_content : local.kernel_uv_content
   jupyter_toml_filename         = var.jupyter_package_manager == "pixi" ? "pixi.jupyter.toml" : "pyproject.jupyter.toml"
 
+  # Codex's model is the best one its release offers for the profile prefix among the
+  # allowed models; empty patterns mean Codex has no model to use. Gated on the flag so
+  # a disabled deployment never consults Codex's catalog at image build.
+  codex_model_patterns = var.bedrock_enabled && local.bedrock_codex_allowed ? join(",", var.bedrock_model_patterns) : ""
+
   # Compute hash of all files that affect docker compose image builds (jupyter, log-rotator)
   # This hash is used to determine if a rebuild is necessary
   build_affecting_files = [
@@ -115,6 +146,17 @@ locals {
     local.jupyter_reset_content,
     local.jupyter_server_config_content,
     local.kernel_pyproject_content,
+    data.local_file.claude_managed_settings.content,
+    data.local_file.codex_config.content,
+    data.local_file.pick_codex_model.content,
+    # Build args the compose file passes to the jupyter image.
+    var.claude_code_version,
+    var.codex_version,
+    local.bedrock_profile_prefix,
+    local.codex_model_patterns,
+    data.local_file.aws_config.content,
+    data.local_file.bedrock_sidecar_dockerfile.content,
+    data.local_file.bedrock_sidecar_refresh.content,
     data.local_file.dockerfile_logrotator.content,
     local.logrotator_start_file,
   ]
@@ -123,13 +165,30 @@ locals {
   allowed_github_usernames = var.oauth_allowed_usernames != null ? join(",", [for username in var.oauth_allowed_usernames : "${username}"]) : ""
   allowed_github_org       = var.oauth_allowed_org != null ? var.oauth_allowed_org : ""
   allowed_github_teams     = var.oauth_allowed_teams != null ? join(",", [for team in var.oauth_allowed_teams : "${team}"]) : ""
+  # The file layout update-auth.sh and docker-startup.sh both parse: three [section] headers, one
+  # comma-separated value line each. Built here so the SSM parameter that seeds the instance and the
+  # on-instance file that the runtime commands edit have exactly one definition of the format.
+  auth_allowlist_content = join("\n", [
+    "[org]",
+    local.allowed_github_org,
+    "",
+    "[teams]",
+    local.allowed_github_teams,
+    "",
+    "[users]",
+    local.allowed_github_usernames,
+  ])
+
+  # Deliberately does NOT interpolate the allowlist: see the long note in cloudinit.sh.tftpl. Keeping
+  # this script's text independent of the allowlist values is the whole mechanism by which an
+  # allowlist-only `jd up` stops re-running the boot path.
   cloud_init_file = templatefile("${path.module}/../services/cloudinit.sh.tftpl", {
-    allowed_github_usernames = local.allowed_github_usernames
-    allowed_github_org       = local.allowed_github_org
-    allowed_github_teams     = local.allowed_github_teams
+    aws_region                    = data.aws_region.current.id
+    auth_allowlist_parameter_name = aws_ssm_parameter.auth_allowlist.name
   })
   docker_startup_file = templatefile("${path.module}/../services/docker-startup.sh.tftpl", {
     oauth_secret_arn = module.secret.secret_arn,
+    bedrock_enabled  = var.bedrock_enabled,
   })
   sync_acme_file = templatefile("${path.module}/../services/sync-acme.sh.tftpl", {
     certs_secret_arn = module.certs_secret.secret_arn,
@@ -139,17 +198,25 @@ locals {
     certs_secret_arn = module.certs_secret.secret_arn,
   })
   docker_compose_file = templatefile("${path.module}/../services/docker-compose.yml.tftpl", {
-    oauth_provider           = var.oauth_provider
-    full_domain              = module.network.full_domain
-    github_client_id         = var.oauth_app_client_id
-    aws_region               = data.aws_region.current.id
-    allowed_github_usernames = local.allowed_github_usernames
-    allowed_github_org       = local.allowed_github_org
-    allowed_github_teams     = local.allowed_github_teams
-    ebs_mounts               = module.volumes.resolved_ebs_mounts
-    efs_mounts               = module.volumes.resolved_efs_mounts
-    has_gpu                  = module.ami_al2023.has_gpu
-    has_neuron               = module.ami_al2023.has_neuron
+    oauth_provider   = var.oauth_provider
+    full_domain      = module.network.full_domain
+    github_client_id = var.oauth_app_client_id
+    aws_region       = data.aws_region.current.id
+    # No allowlist values here on purpose: the compose file reads them from /opt/docker/.env as
+    # $${AUTHED_*_CONTENT}, which docker-startup.sh writes from /etc/AUTHED_ENTITIES at boot. Passing
+    # them in would put the allowlist back into a hashed file for no benefit.
+    ebs_mounts = module.volumes.resolved_ebs_mounts
+    efs_mounts = module.volumes.resolved_efs_mounts
+    has_gpu    = module.ami_al2023.has_gpu
+    has_neuron = module.ami_al2023.has_neuron
+
+    claude_code_version    = var.claude_code_version
+    codex_version          = var.codex_version
+    bedrock_profile_prefix = local.bedrock_profile_prefix
+    codex_model_patterns   = local.codex_model_patterns
+
+    bedrock_enabled      = var.bedrock_enabled
+    bedrock_app_role_arn = var.bedrock_enabled ? aws_iam_role.bedrock_app[0].arn : ""
   })
   traefik_config_file = templatefile("${path.module}/../services/traefik/traefik.yml.tftpl", {
     letsencrypt_notification_email = var.letsencrypt_email
@@ -167,7 +234,9 @@ locals {
 locals {
   # Lists of filenames for SSM document downloads
   deployment_scripts_filenames = ["update-auth.sh", "refresh-oauth-cookie.sh", "check-status-internal.sh", "get-status.sh", "get-auth.sh", "update-server.sh", "upload-acme.sh", "sync-acme.sh"]
-  deployment_docker_filenames  = ["docker-compose.yml", "traefik.yml", "dockerfile.jupyter", "jupyter-start.sh", "jupyter-reset.sh", "pyproject.kernel.toml", "jupyter_server_config.py", "dockerfile.logrotator", "logrotator-start.sh", "fluent-bit.conf", "parsers.conf", ".build-manifest"]
+  deployment_docker_filenames  = ["docker-compose.yml", "traefik.yml", "dockerfile.jupyter", "jupyter-start.sh", "jupyter-reset.sh", "pyproject.kernel.toml", "jupyter_server_config.py", "claude-managed-settings.json", "codex-config.toml", "pick-codex-model.py", "dockerfile.logrotator", "logrotator-start.sh", "fluent-bit.conf", "parsers.conf", ".build-manifest", "aws-config"]
+  # bedrock-sidecar sources live under a subdir so the compose build context is ./bedrock-sidecar
+  deployment_bedrock_sidecar_filenames = ["Dockerfile", "refresh.sh"]
 
   all_script_files = {
     # Startup scripts (docker-startup only, cloudinit stays in SSM)
@@ -238,6 +307,18 @@ locals {
       content      = local.jupyter_server_config_content
       content_type = "text/x-python"
     }
+    "deployment-docker/claude-managed-settings.json" = {
+      content      = data.local_file.claude_managed_settings.content
+      content_type = "application/json"
+    }
+    "deployment-docker/codex-config.toml" = {
+      content      = data.local_file.codex_config.content
+      content_type = "text/plain"
+    }
+    "deployment-docker/pick-codex-model.py" = {
+      content      = data.local_file.pick_codex_model.content
+      content_type = "text/x-python"
+    }
     "deployment-docker/traefik.yml" = {
       content      = local.traefik_config_file
       content_type = "text/yaml"
@@ -268,6 +349,19 @@ locals {
     }
     "deployment-docker/.build-manifest" = {
       content      = local.images_build_hash
+      content_type = "text/plain"
+    }
+    "deployment-docker/aws-config" = {
+      content      = data.local_file.aws_config.content
+      content_type = "text/plain"
+    }
+    # Bedrock sidecar build context (compose builds ./bedrock-sidecar)
+    "deployment-docker/bedrock-sidecar/Dockerfile" = {
+      content      = data.local_file.bedrock_sidecar_dockerfile.content
+      content_type = "text/plain"
+    }
+    "deployment-docker/bedrock-sidecar/refresh.sh" = {
+      content      = data.local_file.bedrock_sidecar_refresh.content
       content_type = "text/plain"
     }
   }
@@ -363,13 +457,17 @@ mainSteps:
       runCommand:
         - |
           BUCKET="${module.s3_bucket.bucket_name}"
-          mkdir -p /opt/docker/static
+          mkdir -p /opt/docker/static /opt/docker/bedrock-sidecar
 
           aws s3 cp s3://$BUCKET/deployment-docker/static/oauth_error_500.html /opt/docker/static/oauth_error_500.html
           aws s3 cp s3://$BUCKET/deployment-docker/static/service_unavailable.html /opt/docker/static/service_unavailable.html
 
           for file in ${join(" ", local.deployment_docker_filenames)}; do
             aws s3 cp s3://$BUCKET/deployment-docker/$file /opt/docker/$file
+          done
+
+          for file in ${join(" ", local.deployment_bedrock_sidecar_filenames)}; do
+            aws s3 cp s3://$BUCKET/deployment-docker/bedrock-sidecar/$file /opt/docker/bedrock-sidecar/$file
           done
 
           aws s3 cp s3://$BUCKET/deployment-scripts/docker-startup.sh /opt/docker/docker-startup.sh
@@ -401,6 +499,12 @@ DOC
     fileexists("${path.module}/../services/jupyter/jupyter_server_config.py"),
     fileexists("${path.module}/../services/jupyter/pyproject.jupyter.toml"),
     fileexists("${path.module}/../services/jupyter/pyproject.kernel.toml"),
+    fileexists("${path.module}/../services/jupyter/claude-managed-settings.json"),
+    fileexists("${path.module}/../services/jupyter/codex-config.toml"),
+    fileexists("${path.module}/../services/jupyter/pick-codex-model.py"),
+    fileexists("${path.module}/../services/jupyter/aws-config"),
+    fileexists("${path.module}/../services/bedrock-sidecar/Dockerfile"),
+    fileexists("${path.module}/../services/bedrock-sidecar/refresh.sh"),
     fileexists("${path.module}/../services/jupyter-pixi/dockerfile.jupyter.pixi"),
     fileexists("${path.module}/../services/jupyter-pixi/jupyter-start-pixi.sh"),
     fileexists("${path.module}/../services/jupyter-pixi/jupyter-reset-pixi.sh"),
@@ -427,6 +531,12 @@ DOC
     length(data.local_file.jupyter_server_config_uv) > 0,
     length(data.local_file.pyproject_jupyter) > 0,
     length(data.local_file.pyproject_kernel_uv) > 0,
+    length(data.local_file.claude_managed_settings.content) > 0,
+    length(data.local_file.codex_config.content) > 0,
+    length(data.local_file.pick_codex_model.content) > 0,
+    length(data.local_file.aws_config.content) > 0,
+    length(data.local_file.bedrock_sidecar_dockerfile.content) > 0,
+    length(data.local_file.bedrock_sidecar_refresh.content) > 0,
     length(data.local_file.dockerfile_jupyter_pixi) > 0,
     length(data.local_file.jupyter_start_pixi) > 0,
     length(data.local_file.jupyter_reset_pixi) > 0,
@@ -494,6 +604,121 @@ resource "aws_ssm_document" "instance_startup" {
   }
 }
 
+# The access allowlist, held out of band so that changing it does not change the startup document.
+#
+# A plain String, not a SecureString: these are GitHub org / team / user names, which are public
+# identifiers and are already visible in variables.yaml, the terraform state and `jd users list`.
+# Encrypting them would add a KMS grant to the instance role for no confidentiality gain.
+#
+# This is a SEED, not the source of truth. The instance reads it once, on first boot; after that
+# /etc/AUTHED_ENTITIES on the instance is authoritative and null_resource.reconcile_auth_allowlist
+# below is what propagates later variable edits into it.
+resource "aws_ssm_parameter" "auth_allowlist" {
+  name  = "/jupyter-deploy/${local.doc_postfix}/authed-entities"
+  type  = "String"
+  value = local.auth_allowlist_content
+  tags  = local.combined_tags
+
+  # No precondition here that the allowlist is non-empty: `local.github_auth_valid` on
+  # aws_ssm_document.instance_startup below already refuses such a plan, and asserting the same rule
+  # twice just means two error messages to keep in step.
+}
+
+# Reconcile the running allowlist with the variables, recreating ONLY the auth container.
+#
+# This is the resource that makes an allowlist edit cheap. The values live in `triggers`, so terraform
+# re-runs the provisioner exactly when one of them changes -- and because they appear nowhere in the
+# startup document any more, nothing else about the instance is touched: no association replacement, no
+# `docker compose up --force-recreate`, no kernel deaths.
+#
+# `set` rather than `add`, for all three sections, so the variables are authoritative: removing a name
+# from a variable revokes it, which `add` would not do. That also makes a no-change `jd up` a no-op --
+# update-auth.sh only recreates the auth container when the file actually changed.
+resource "null_resource" "reconcile_auth_allowlist" {
+  triggers = {
+    org      = local.allowed_github_org
+    teams    = local.allowed_github_teams
+    users    = local.allowed_github_usernames
+    instance = module.ec2_instance.id
+  }
+
+  provisioner "local-exec" {
+    interpreter = ["/bin/bash", "-c"]
+    command     = <<-DOC
+      set -euo pipefail
+
+      run_auth_update() {
+        # Sends one update-auth.sh invocation over SSM and waits for it, so a failure fails the apply
+        # rather than leaving the allowlist half-applied and the run green.
+        local description="$1"
+        shift
+        local command_id
+        command_id=$(aws ssm send-command \
+          --region "${data.aws_region.current.id}" \
+          --instance-ids "${module.ec2_instance.id}" \
+          --document-name "AWS-RunShellScript" \
+          --comment "jupyter-deploy: reconcile access allowlist" \
+          --parameters "commands=[\"$*\"]" \
+          --query 'Command.CommandId' \
+          --output text)
+
+        if ! aws ssm wait command-executed \
+          --region "${data.aws_region.current.id}" \
+          --command-id "$command_id" \
+          --instance-id "${module.ec2_instance.id}" 2>/dev/null; then
+          echo "ERROR: failed to $description on the instance." >&2
+          aws ssm get-command-invocation \
+            --region "${data.aws_region.current.id}" \
+            --command-id "$command_id" \
+            --instance-id "${module.ec2_instance.id}" \
+            --query '[Status,StandardErrorContent]' --output text >&2 || true
+          exit 1
+        fi
+        echo "Reconciled $description."
+      }
+
+      # GRANTS BEFORE REVOKES, which is why the section order differs by branch rather than being
+      # shared. update-auth.sh refuses any single operation that would leave the file with no users
+      # AND no org (oauth2-proxy reads empty allowlists as "no restriction"), and it judges that on
+      # the file as it stands, not on the end state terraform is driving towards. So whichever
+      # section is being emptied has to go LAST, after the one that is being filled:
+      #
+      #   org set   -> org, teams, users   (a trailing empty `users set` is fine: the org is in place)
+      #   org clear -> users, teams, org   (`users` is non-empty here, guaranteed by
+      #                                     local.github_auth_valid, so clearing the org is safe)
+      #
+      # Ordering them the same way in both branches fails one direction or the other: org-first
+      # breaks org-only -> users-only, users-first breaks users-only -> org-only.
+      #
+      # `org` takes a bare name rather than an action: `org <name>` to set, `org remove` to clear.
+      #
+      # `set` with an empty list is how a cleared variable is expressed: the caller knows the list the
+      # section should end up with, never the names currently in it, so it cannot phrase this as a
+      # `remove`. update-auth.sh accepts that form for exactly this path.
+      #
+      # Either order leaves the allowlist briefly holding the UNION of the old and new values, since
+      # the sections are three separate writes. Not avoidable without an atomic multi-section update,
+      # and it only widens access for the seconds between two SSM round-trips.
+      %{if local.allowed_github_org != ""~}
+      run_auth_update "the allowlisted organization" "sh /usr/local/bin/update-auth.sh org ${local.allowed_github_org}"
+      run_auth_update "the allowlisted teams" "sh /usr/local/bin/update-auth.sh teams set ${local.allowed_github_teams}"
+      run_auth_update "the allowlisted users" "sh /usr/local/bin/update-auth.sh users set ${local.allowed_github_usernames}"
+      %{else~}
+      run_auth_update "the allowlisted users" "sh /usr/local/bin/update-auth.sh users set ${local.allowed_github_usernames}"
+      run_auth_update "the allowlisted teams" "sh /usr/local/bin/update-auth.sh teams set ${local.allowed_github_teams}"
+      run_auth_update "the allowlisted organization (cleared)" "sh /usr/local/bin/update-auth.sh org remove"
+      %{endif~}
+    DOC
+  }
+
+  # After the readiness wait, not just after the association: update-auth.sh and get-auth.sh only exist
+  # on the instance once the startup document has copied them to /usr/local/bin, and the auth container
+  # it recreates must already be running.
+  depends_on = [
+    null_resource.wait_for_instance_ready,
+  ]
+}
+
 # Trigger for forcing SSM association re-execution when scripts change or instance type changes
 resource "terraform_data" "scripts_files_trigger" {
   input = {
@@ -512,7 +737,12 @@ resource "aws_ssm_association" "instance_startup_with_secret" {
   automation_target_parameter_name = "InstanceIds"
   max_concurrency                  = "1"
   max_errors                       = "0"
-  wait_for_success_timeout_seconds = 300
+  # 15min, not 5: this document fetches the S3 bundle and then BUILDS the jupyter image on the
+  # instance, which does not reliably fit in 300s. Measured on the jupyterlab template, whose startup
+  # document has the same shape: CloudInit ~2m + StartDockerServices ~3m, on a deployment that was
+  # in fact healthy -- the association reached Success 61s after terraform gave up.
+  # The window only bounds how much slowness is tolerated; it costs nothing when the build is fast.
+  wait_for_success_timeout_seconds = 900
   tags                             = local.combined_tags
 
   lifecycle {
@@ -524,6 +754,20 @@ resource "aws_ssm_association" "instance_startup_with_secret" {
   depends_on = [
     module.secret,
     module.ec2_instance,
-    module.volumes
+    module.volumes,
+    # The startup document runs `aws s3 cp s3://<bucket>/deployment-{scripts,docker}/...` on the
+    # instance. Terraform only infers a dependency on the bucket NAME, not on each aws_s3_object
+    # finishing its upload, so without this the association can fire before the bundle is complete
+    # and the instance's `aws s3 cp` 404s. No cycle: module.s3_bucket depends on volumes and
+    # ec2_instance, both of which this association already awaits.
+    module.s3_bucket,
+    # Same class of race on the instance role's permissions rather than on the payload: the startup
+    # document reads the allowlist parameter, downloads the S3 bundle and reads the certs secret, all as
+    # the instance profile. These attachments are top-level resources rather than part of a module, so
+    # nothing in the graph otherwise orders them before the association fires -- the boot just happens to
+    # win today because document delivery is slow.
+    aws_iam_role_policy_attachment.auth_allowlist_ssm_access,
+    aws_iam_role_policy_attachment.deployment_bucket_s3_access,
+    aws_iam_role_policy_attachment.certs_secret_access,
   ]
 }

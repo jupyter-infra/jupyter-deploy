@@ -24,16 +24,16 @@ COMMAND_GROUPS = {
             "Project commands manage the full lifecycle of a deployment project:"
             " initialization, configuration, provisioning, teardown, and inspection."
         ),
-        "commands": ["init", "config", "up", "down", "open", "show", "health", "history"],
+        "commands": ["init", "config", "up", "down", "open", "proxy", "show", "health", "history"],
     },
     "resource": {
         "title": "Resource Commands",
         "description": (
             "Resource commands interact with the infrastructure resources backing your"
             " deployment: application servers, compute hosts, Kubernetes clusters,"
-            " platform components, and container images."
+            " platform components, storage volumes, and container images."
         ),
-        "commands": ["server", "host", "cluster", "pool", "component", "image"],
+        "commands": ["server", "host", "cluster", "pool", "component", "volume", "image"],
     },
     "access": {
         "title": "Access Control Commands",
@@ -50,6 +50,14 @@ COMMAND_GROUPS = {
             " List, inspect, or restore projects that have been saved."
         ),
         "commands": ["projects"],
+    },
+    "setup": {
+        "title": "Setup Commands",
+        "description": (
+            "Setup commands configure the CLI rather than any one project."
+            " Preferences set the defaults that other commands fall back to."
+        ),
+        "commands": ["preferences"],
     },
     "general": {
         "title": "General",

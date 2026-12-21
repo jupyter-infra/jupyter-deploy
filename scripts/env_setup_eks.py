@@ -40,19 +40,18 @@ ENV_EXAMPLE = Path("libs/jupyter-deploy-tf-aws-eks-oidc/tests/e2e/configurations
 PROJECT_VAR_MAP = {
     "domain": "JD_E2E_VAR_DOMAIN",
     "subdomain": "JD_E2E_VAR_SUBDOMAIN",
-    "letsencrypt_email": "JD_E2E_VAR_EMAIL",
 }
 
 OPTION_MAP = {
     "domain": "JD_E2E_VAR_DOMAIN",
     "subdomain": "JD_E2E_VAR_SUBDOMAIN",
-    "email": "JD_E2E_VAR_EMAIL",
     "allowed-teams": "JD_E2E_VAR_OAUTH_ALLOWED_TEAMS",
     "admin-roles": "JD_E2E_VAR_ADMIN_ROLE_NAMES",
     "user": "JD_E2E_USER",
     "org": "JD_E2E_ORG",
     "team": "JD_E2E_TEAM",
     "rbac-team": "JD_E2E_RBAC_TEAM",
+    "enable-default-gpu-pool": "JD_E2E_VAR_ENABLE_DEFAULT_GPU_POOL",
 }
 
 
@@ -122,18 +121,9 @@ def infer_deployment_vars(ci_dir: str, oauth_app_num: str) -> dict[str, str]:
     subdomain = parts[0]
     domain = parts[1]
 
-    result = subprocess.run(
-        ["uv", "run", "jd", "show", "-v", "github_bot_account_email", "--text", "-p", ci_dir],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    bot_email = result.stdout.strip()
-
     return {
         "JD_E2E_VAR_DOMAIN": domain,
         "JD_E2E_VAR_SUBDOMAIN": subdomain,
-        "JD_E2E_VAR_EMAIL": bot_email,
     }
 
 
@@ -250,6 +240,21 @@ def main() -> None:
         if not env_has_admin_roles:
             print("Error: JD_E2E_VAR_ADMIN_ROLE_NAMES not set and no admin-roles option provided")
             sys.exit(1)
+
+    # 1e. Default the GPU pool flag to false when absent: envsubst renders an
+    # unset var as empty, which YAML-parses to null and fails bool validation.
+    if "JD_E2E_VAR_ENABLE_DEFAULT_GPU_POOL" not in option_env_vars and not os.environ.get(
+        "JD_E2E_VAR_ENABLE_DEFAULT_GPU_POOL"
+    ):
+        env_has_gpu_flag = False
+        if ENV_FILE.exists():
+            for line in ENV_FILE.read_text().splitlines():
+                if line.startswith("JD_E2E_VAR_ENABLE_DEFAULT_GPU_POOL=") and line.split("=", 1)[1].strip():
+                    env_has_gpu_flag = True
+                    break
+        if not env_has_gpu_flag:
+            set_env_var("JD_E2E_VAR_ENABLE_DEFAULT_GPU_POOL", "false")
+            print("  JD_E2E_VAR_ENABLE_DEFAULT_GPU_POOL=false (default)")
 
     # 2. Fetch OAuth credentials from CI infrastructure
     print(f"\nFetching OAuth app #{oauth_app_num} credentials from CI ({ci_dir})...")

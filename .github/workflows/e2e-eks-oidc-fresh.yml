@@ -33,7 +33,7 @@ on:
         type: string
         default: "release"
       pkg-version:
-        description: "Package version (required when install-mode=pypi, variant=release)"
+        description: "Package version to pin (release: from the extra index; canary: from prod PyPI, empty = latest)"
         required: false
         type: string
         default: ""
@@ -45,7 +45,7 @@ on:
   workflow_dispatch:
     inputs:
       oauth-app-num:
-        description: "OAuth app number (4-6). Fresh deploys consume a LE cert (limit: 5/subdomain/week)"
+        description: "OAuth app number (4-6) — determines subdomain"
         required: false
         type: choice
         options: ["4", "5", "6"]
@@ -65,6 +65,23 @@ on:
         required: false
         type: boolean
         default: false
+      install-mode:
+        description: "Install mode: workspace (default) or pypi (from package index)"
+        required: false
+        type: choice
+        options: ["workspace", "pypi"]
+        default: "workspace"
+      install-variant:
+        description: "Install variant when install-mode=pypi: release (default) or canary"
+        required: false
+        type: choice
+        options: ["release", "canary"]
+        default: "release"
+      pkg-version:
+        description: "Package version to pin (release: from the extra index; canary: from prod PyPI, empty = latest)"
+        required: false
+        type: string
+        default: ""
       ref:
         description: "Git ref to checkout (e.g. refs/pull/185/merge for a fork PR)"
         required: false
@@ -80,10 +97,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # --- Input gate: must precede cleanup, which tears down the existing deployment ---
+
+  validate:
+    name: "Validate inputs"
+    uses: ./.github/workflows/e2e-validate-inputs.yml
+    with:
+      install-mode: ${{ inputs.install-mode || 'workspace' }}
+      install-variant: ${{ inputs.install-variant || 'release' }}
+      pkg-version: ${{ inputs.pkg-version }}
+      ref: ${{ inputs.ref }}
+
   # --- Build E2E image (runs in parallel with cleanup) ---
 
   build-image:
     name: "Build E2E image"
+    needs: [validate]
     uses: ./.github/workflows/e2e-build-image.yml
     secrets: inherit
     with:
@@ -98,6 +127,7 @@ jobs:
 
   cleanup-existing:
     name: "Cleanup existing deployment"
+    needs: [validate]
     if: ${{ !inputs.skip-deployment }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -224,10 +254,13 @@ jobs:
 
   # --- Gate: allows test chain to start when deploy succeeded or was skipped ---
 
+  # `validate` is in `needs` for its result alone: under a bare `always()` a rejected dispatch skips
+  # `deploy`, this job reads that `skipped` as a failure, and the run shows a red "Deploy gate" for a
+  # deploy that never ran -- which buries the `Bad dispatch input` annotation naming the field to fix.
   deploy-gate:
     name: "Deploy gate"
-    needs: [build-image, cleanup-existing, deploy]
-    if: always() && !cancelled()
+    needs: [validate, build-image, cleanup-existing, deploy]
+    if: always() && !cancelled() && needs.validate.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
@@ -256,10 +289,12 @@ jobs:
       ecr-tag: ${{ needs.build-image.outputs.ecr-tag }}
       timeout-minutes: 120
 
-  # All mutating EKS tests, selected by the `mutating` marker so new ones (GPU,
-  # autoscaling, …) are picked up without editing this workflow. The fresh deploy
-  # uses tests/e2e/configurations/base.yaml, which satisfies their config needs
-  # (e.g. idle shutdown's workspaces_idle_shutdown_timeout_min=1).
+  # Mutating EKS tests except GPU, selected by marker so new ones are picked up
+  # without editing this workflow. The fresh deploy uses
+  # tests/e2e/configurations/base.yaml, which satisfies their config needs
+  # (e.g. idle shutdown's workspaces_idle_shutdown_timeout_min=1). The KEDA load
+  # test waits out the HPA scale-down stabilization window (bounded ~25 min),
+  # hence the 90-minute timeout.
   test-mutating:
     name: "Mutating tests"
     needs: [build-image, test-non-mutating]
@@ -270,15 +305,51 @@ jobs:
       test-filter: ${{ inputs.test-filter }}
       ref: ${{ inputs.ref }}
       ecr-tag: ${{ needs.build-image.outputs.ecr-tag }}
-      marker: mutating
+      marker: mutating and not gpu and not shared_storage
       mutate: true
-      timeout-minutes: 60
+      timeout-minutes: 120
+
+  # The shared storage window, outside the main mutating job: it creates and deletes EFS,
+  # FSx and S3 Files file systems (one jd up each way) and runs their cases at once (about
+  # 70 minutes). Before GPU, so the costly GPU hour runs last.
+  test-shared-storage:
+    name: "Mutating tests: shared storage"
+    needs: [build-image, test-mutating]
+    uses: ./.github/workflows/e2e-eks-oidc-job.yml
+    secrets: inherit
+    with:
+      oauth-app-num: ${{ inputs.oauth-app-num }}
+      test-filter: ${{ inputs.test-filter }}
+      ref: ${{ inputs.ref }}
+      ecr-tag: ${{ needs.build-image.outputs.ecr-tag }}
+      marker: shared_storage
+      mutate: true
+      timeout-minutes: 120
+
+  # GPU tests in their own job so a flake elsewhere never forces re-running the
+  # GPU hour and vice versa. test_workspace_gpu enables the GPU pool itself (two
+  # jd config + jd up cycles) and runs the torch/CUDA notebook on both the
+  # kubectl- and UI-created workspaces; test_workspace_remote_gpu then turns the
+  # GPU pool and VS Code on together (two more cycles) for a VS Code GPU workspace.
+  test-gpu:
+    name: "Mutating tests: GPU"
+    needs: [build-image, test-shared-storage]
+    uses: ./.github/workflows/e2e-eks-oidc-job.yml
+    secrets: inherit
+    with:
+      oauth-app-num: ${{ inputs.oauth-app-num }}
+      test-filter: ${{ inputs.test-filter }}
+      ref: ${{ inputs.ref }}
+      ecr-tag: ${{ needs.build-image.outputs.ecr-tag }}
+      marker: gpu
+      mutate: true
+      timeout-minutes: 120
 
   # --- Cleanup: destroy cluster (only if all tests passed) ---
 
   cleanup:
     name: "Cleanup: destroy cluster"
-    needs: [test-non-mutating, test-mutating]
+    needs: [test-non-mutating, test-mutating, test-shared-storage, test-gpu]
     if: success() && inputs.destroy-after
     runs-on: ubuntu-latest
     timeout-minutes: 30

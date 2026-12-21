@@ -4,14 +4,16 @@
 Usage:
     python scripts/update_version.py <target> <bump-or-version>
 
-    <target>           cli | plugin | base-template | eks-oidc-template
+    <target>           cli | plugin | proxy | base-template | eks-oidc-template | jupyterlab-template
     <bump-or-version>  patch | minor | major | an explicit version (e.g. 0.1.4, 0.1.0rc1)
 
 Dispatch:
-    - cli               bumps BOTH the root and CLI pyproject.toml (they move in lockstep)
-    - plugin            bumps the plugin pyproject.toml
-    - base-template     delegates to scripts/upgrade_base_template_version.py
-    - eks-oidc-template delegates to scripts/upgrade_eks_oidc_template_version.py
+    - cli                 bumps BOTH the root and CLI pyproject.toml (they move in lockstep)
+    - plugin              bumps the plugin pyproject.toml
+    - proxy               bumps the client-proxy pyproject.toml
+    - base-template       delegates to scripts/upgrade_base_template_version.py
+    - eks-oidc-template   delegates to scripts/upgrade_eks_oidc_template_version.py
+    - jupyterlab-template delegates to scripts/upgrade_jupyterlab_template_version.py
 
 For a `patch|minor|major` bump the new version is computed from the target's current
 `pyproject.toml` version, using only its X.Y.Z core (any pre-release suffix is dropped).
@@ -27,20 +29,25 @@ import sys
 import tomllib
 from pathlib import Path
 
+from version_edit import set_toml_version
+
 REPO_ROOT = Path(__file__).parent.parent
 
 # canonical pyproject.toml whose version is the source of truth for each target
 TARGET_PYPROJECT: dict[str, Path] = {
     "cli": REPO_ROOT / "libs" / "jupyter-deploy" / "pyproject.toml",
     "plugin": REPO_ROOT / "libs" / "pytest-jupyter-deploy" / "pyproject.toml",
+    "proxy": REPO_ROOT / "libs" / "jupyter-deploy-client-proxy" / "pyproject.toml",
     "base-template": REPO_ROOT / "libs" / "jupyter-deploy-tf-aws-ec2-base" / "pyproject.toml",
     "eks-oidc-template": REPO_ROOT / "libs" / "jupyter-deploy-tf-aws-eks-oidc" / "pyproject.toml",
+    "jupyterlab-template": REPO_ROOT / "libs" / "jupyter-deploy-tf-aws-ec2-jupyterlab" / "pyproject.toml",
 }
 
 # template targets delegate their multi-file bump to a dedicated script
 TEMPLATE_SCRIPTS: dict[str, Path] = {
     "base-template": REPO_ROOT / "scripts" / "upgrade_base_template_version.py",
     "eks-oidc-template": REPO_ROOT / "scripts" / "upgrade_eks_oidc_template_version.py",
+    "jupyterlab-template": REPO_ROOT / "scripts" / "upgrade_jupyterlab_template_version.py",
 }
 
 BUMP_KEYWORDS = ("patch", "minor", "major")
@@ -69,23 +76,6 @@ def compute_bumped_version(current: str, bump: str) -> str:
     return f"{major}.{minor}.{patch}"
 
 
-def set_pyproject_version(file_path: Path, new_version: str) -> None:
-    """Update only the project version line, preserving formatting."""
-    content = file_path.read_text()
-    updated = re.sub(
-        r'^(version\s*=\s*)["\'][^"\']+["\']',
-        rf'\g<1>"{new_version}"',
-        content,
-        count=1,
-        flags=re.MULTILINE,
-    )
-    if content == updated:
-        print(f"! Warning: no version line updated in {file_path}")
-    else:
-        file_path.write_text(updated)
-        print(f"✓ Updated version in {file_path.relative_to(REPO_ROOT)}")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Bump the version of a release target.")
     parser.add_argument("target", choices=sorted(TARGET_PYPROJECT))
@@ -112,10 +102,10 @@ def main() -> None:
         )
     elif args.target == "cli":
         # root and CLI versions move in lockstep
-        set_pyproject_version(REPO_ROOT / "pyproject.toml", new_version)
-        set_pyproject_version(TARGET_PYPROJECT["cli"], new_version)
-    else:  # plugin
-        set_pyproject_version(TARGET_PYPROJECT["plugin"], new_version)
+        set_toml_version(REPO_ROOT / "pyproject.toml", new_version)
+        set_toml_version(TARGET_PYPROJECT["cli"], new_version)
+    else:  # plugin | proxy — single-file bump
+        set_toml_version(TARGET_PYPROJECT[args.target], new_version)
 
     print("\nRun `uv lock` to update the lockfile (the just recipe does this).")
 

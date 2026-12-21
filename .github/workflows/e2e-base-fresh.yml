@@ -28,7 +28,7 @@ on:
         type: string
         default: "release"
       pkg-version:
-        description: "Package version (required when install-mode=pypi, variant=release)"
+        description: "Package version to pin (release: from the extra index; canary: from prod PyPI, empty = latest)"
         required: false
         type: string
         default: ""
@@ -55,6 +55,23 @@ on:
         required: false
         type: boolean
         default: false
+      install-mode:
+        description: "Install mode: workspace (default) or pypi (from package index)"
+        required: false
+        type: choice
+        options: ["workspace", "pypi"]
+        default: "workspace"
+      install-variant:
+        description: "Install variant when install-mode=pypi: release (default) or canary"
+        required: false
+        type: choice
+        options: ["release", "canary"]
+        default: "release"
+      pkg-version:
+        description: "Package version to pin (release: from the extra index; canary: from prod PyPI, empty = latest)"
+        required: false
+        type: string
+        default: ""
       ref:
         description: "Git ref to checkout (e.g. refs/pull/185/merge for a fork PR)"
         required: false
@@ -70,10 +87,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # --- Input gate: must precede cleanup, which tears down the existing deployment ---
+
+  validate:
+    name: "Validate inputs"
+    uses: ./.github/workflows/e2e-validate-inputs.yml
+    with:
+      install-mode: ${{ inputs.install-mode || 'workspace' }}
+      install-variant: ${{ inputs.install-variant || 'release' }}
+      pkg-version: ${{ inputs.pkg-version }}
+      ref: ${{ inputs.ref }}
+
   # --- Build E2E image (runs in parallel with cleanup) ---
 
   build-image:
     name: "Build E2E image"
+    needs: [validate]
     uses: ./.github/workflows/e2e-build-image.yml
     secrets: inherit
     with:
@@ -87,6 +116,7 @@ jobs:
 
   cleanup-existing:
     name: "Cleanup existing deployment"
+    needs: [validate]
     if: ${{ !inputs.skip-deployment }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -169,7 +199,7 @@ jobs:
       - name: Generate .env (fresh deploy mode)
         run: >-
           just env-setup-base "" sandbox-ci ${{ inputs.oauth-app-num }}
-          "safe-user=ellisonbg,org=jupyter-infra,safe-org=jupyter-server,team=jupyter-deploy-e2e-app-access,safe-team=jupyter-deploy-e2e-app-no-access,larger-instance=t3.xlarge,larger-log-retention-days=270,cpu-instance=t3.medium,gpu-instance=g6.xlarge"
+          "safe-user=ellisonbg,org=jupyter-infra,safe-org=jupyter-server,team=jupyter-deploy-e2e-app-access,safe-team=jupyter-deploy-e2e-app-no-access,larger-instance=t3.xlarge,larger-log-retention-days=270,gpu-instance=g5.xlarge,availability-zone=us-west-2a,alt-availability-zone=us-west-2b"
 
       - name: Import auth state
         run: just auth-import sandbox-ci
@@ -199,10 +229,13 @@ jobs:
 
   # --- Gate: allows test chain to start when deploy succeeded or was skipped ---
 
+  # `validate` is in `needs` for its result alone: under a bare `always()` a rejected dispatch skips
+  # `deploy`, this job reads that `skipped` as a failure, and the run shows a red "Deploy gate" for a
+  # deploy that never ran -- which buries the `Bad dispatch input` annotation naming the field to fix.
   deploy-gate:
     name: "Deploy gate"
-    needs: [build-image, cleanup-existing, deploy]
-    if: always() && !cancelled()
+    needs: [validate, build-image, cleanup-existing, deploy]
+    if: always() && !cancelled() && needs.validate.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
@@ -231,8 +264,13 @@ jobs:
       ecr-tag: ${{ needs.build-image.outputs.ecr-tag }}
       timeout-minutes: 120
 
-  test-external-volumes:
-    name: "Mutating: external volumes"
+  # Mutating tests, selected by MARKER rather than by file: `mutating and not gpu` picks up any new
+  # mutating test automatically, where a per-file filter silently omits it. The GPU pass runs first
+  # and on its own -- it is the expensive one, and the later applies depend on the state it leaves
+  # (see libs/jupyter-deploy-tf-aws-ec2-base/tests/e2e/constants.py for the ordering contract).
+
+  test-gpu:
+    name: "Mutating tests (GPU swap)"
     needs: [build-image, test-non-mutating]
     uses: ./.github/workflows/e2e-base-job.yml
     secrets: inherit
@@ -241,40 +279,13 @@ jobs:
       test-filter: ${{ inputs.test-filter }}
       ref: ${{ inputs.ref }}
       ecr-tag: ${{ needs.build-image.outputs.ecr-tag }}
-      test-file-filter: test_external_volumes
+      marker: "gpu"
+      artifact-name: mutating-gpu
       mutate: true
-      timeout-minutes: 30
+      timeout-minutes: 90
 
-  test-config-apply:
-    name: "Mutating: config apply"
-    needs: [build-image, test-external-volumes]
-    uses: ./.github/workflows/e2e-base-job.yml
-    secrets: inherit
-    with:
-      oauth-app-num: ${{ inputs.oauth-app-num }}
-      test-filter: ${{ inputs.test-filter }}
-      ref: ${{ inputs.ref }}
-      ecr-tag: ${{ needs.build-image.outputs.ecr-tag }}
-      test-file-filter: test_config_apply
-      mutate: true
-      timeout-minutes: 30
-
-  test-gpu:
-    name: "Mutating: GPU"
-    needs: [build-image, test-config-apply]
-    uses: ./.github/workflows/e2e-base-job.yml
-    secrets: inherit
-    with:
-      oauth-app-num: ${{ inputs.oauth-app-num }}
-      test-filter: ${{ inputs.test-filter }}
-      ref: ${{ inputs.ref }}
-      ecr-tag: ${{ needs.build-image.outputs.ecr-tag }}
-      test-file-filter: test_gpu
-      mutate: true
-      timeout-minutes: 60
-
-  test-pixi:
-    name: "Mutating: pixi"
+  test-mutating:
+    name: "Mutating tests (CPU swap, allowlist, volumes)"
     needs: [build-image, test-gpu]
     uses: ./.github/workflows/e2e-base-job.yml
     secrets: inherit
@@ -283,36 +294,25 @@ jobs:
       test-filter: ${{ inputs.test-filter }}
       ref: ${{ inputs.ref }}
       ecr-tag: ${{ needs.build-image.outputs.ecr-tag }}
-      test-file-filter: test_pixi
+      marker: "mutating and not gpu"
+      artifact-name: mutating
       mutate: true
-      timeout-minutes: 60
-
-  test-uv:
-    name: "Mutating: uv"
-    needs: [build-image, test-pixi]
-    uses: ./.github/workflows/e2e-base-job.yml
-    secrets: inherit
-    with:
-      oauth-app-num: ${{ inputs.oauth-app-num }}
-      test-filter: ${{ inputs.test-filter }}
-      ref: ${{ inputs.ref }}
-      ecr-tag: ${{ needs.build-image.outputs.ecr-tag }}
-      test-file-filter: test_uv
-      mutate: true
-      timeout-minutes: 60
+      timeout-minutes: 120
 
   # --- Cleanup: stop host (deployment stays in S3 for auditability) ---
 
+  # `always()` so the host is stopped whatever the tests did -- but not when `validate` rejected the
+  # inputs. Without the validate guard a bad dispatch still restores the project from S3 and stops
+  # the host, i.e. a typo in a form field touches infrastructure. `needs` lists validate for the
+  # sole purpose of making its result readable here.
   cleanup:
     name: "Cleanup: stop host"
     needs:
+      - validate
       - test-non-mutating
-      - test-external-volumes
-      - test-config-apply
       - test-gpu
-      - test-pixi
-      - test-uv
-    if: always()
+      - test-mutating
+    if: always() && needs.validate.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: e2e

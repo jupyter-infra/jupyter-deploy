@@ -1,6 +1,6 @@
 [project]
 name = "pytest-jupyter-deploy"
-version = "0.2.9"
+version = "0.3.5"
 description = "Pytest plugin for E2E testing of jupyter-deploy templates"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -8,7 +8,8 @@ license = { file = "LICENSE" }
 authors = [
     { name = "Jonathan Guinegagne", email = "jggg@amazon.com" },
     { name = "Michael Chin", email = "chnmch@amazon.com" },
-    { name = "Brian Granger", email = "brgrange@amazon.com" }
+    { name = "Brian Granger", email = "ellisonbg@gmail.com" },
+    { name = "Andrii Ieroshenko", email = "aieroshe@amazon.com" }
 ]
 classifiers = [
     "Framework :: Pytest",
@@ -27,11 +28,21 @@ dependencies = [
     "pyyaml>=6.0.2",
     "pexpect>=4.9.0",
     "requests>=2.32.0",
+    # Kernel-websocket assertions (proxy relays the v1.kernel.websocket.jupyter.org
+    # subprotocol). Present transitively via `kubernetes` today — declare it explicitly so a
+    # template suite that does not install the k8s extra still gets it.
+    "websocket-client>=1.8.0",
 ]
 
 [project.optional-dependencies]
 ui = [
     "pytest-playwright>=0.7.2",
+]
+# `auth_sidecars/aws_auth_sidecar.py` imports boto3 at module scope. The pytest entry point never
+# imports that module, so an install without this extra still works -- but the dependency is real
+# and has to be declared, or a per-package mypy run cannot resolve it.
+aws = [
+    "jupyter-deploy[aws]",
 ]
 
 [project.entry-points.pytest11]

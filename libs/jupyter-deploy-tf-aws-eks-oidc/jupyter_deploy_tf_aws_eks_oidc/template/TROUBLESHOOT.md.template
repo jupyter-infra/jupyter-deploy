@@ -19,8 +19,9 @@ this template:
 
 - **EC2 vCPUs** — node group scaling fails with `VcpuLimitExceeded`. New accounts
   start with a low On-Demand vCPU limit per region, and `0` for accelerated
-  families (GPU/Neuron), which blocks `workspaces` node groups that use GPU
-  instance types. Quotas are measured in vCPUs, not instance counts.
+  families (GPU/Neuron), which blocks the workspace pools' GPU nodes
+  (Karpenter provisions one per GPU workspace). Quotas are measured in vCPUs,
+  not instance counts.
 - **Elastic IPs** — `AllocateAddress` fails with `AddressLimitExceeded`. The VPC
   provisions one NAT gateway (and therefore one EIP) per availability zone — two by
   default. The per-region limit defaults to 5.
@@ -40,9 +41,9 @@ Relevant quota codes:
 
 To resolve:
 
-- Pick smaller `instance_type` values in `node_groups`, reduce `desired_size`, or
-  free resources by destroying stale deployments (`jd down --path <project-dir>`),
-  then re-run `jd config` and `jd up`.
+- Pick smaller instance families or lower `max_cpu`/`max_gpus` in
+  `workspace_nodepools`, or free resources by destroying stale deployments
+  (`jd down --path <project-dir>`), then re-run `jd config` and `jd up`.
 - Or request a higher limit.
 
 {{ request-quota-increase-instructions }}
@@ -114,12 +115,22 @@ leftover NLB tagged with the cluster name and delete it with
 
 ## Orphaned AWS resources after an incomplete destroy
 
-Some AWS resources are created by in-cluster controllers (AWS Load Balancer Controller,
-external-dns), not by Terraform, so they are **not** in the Terraform state.
-They also may not carry the `DeploymentId` tag, so a tag search alone can miss them.
+In-cluster controllers create some AWS resources — Kubernetes' in-tree service controller
+provisions the NLB behind the Traefik Service, and external-dns writes the Route 53 records —
+so Terraform never holds them in its state.
+The NLB and its target groups carry the `DeploymentId` tag only if a recent template version
+created them, and Route 53 records carry no tags, so a tag search alone can miss them.
 Check for and remove the following resources:
 - Network Load Balancers still referencing the (now-deleted) cluster VPC
 - Target groups outlive the NLB. They are tagged kubernetes.io/cluster/<cluster-name>=owned
+- EBS volumes the CSI driver provisioned for PVCs, left `available`. `jd down` deletes those
+  carrying the `DeploymentId` tag; volumes created by an older template version lack it, and
+  only carry the driver's `CSIVolumeName` tag
+
+CloudWatch log groups of the components and workspaces (`/jupyter-deploy/<deployment-id>/components/*`
+and `.../workspaces/*`) are left in place on purpose, for post-teardown diagnosis. Their events
+expire after `component_log_retention_days`; the emptied groups cost nothing, delete them once
+you no longer need them.
 
 **Important:** verify each resource's owning cluster/VPC before deleting. Target groups
 and external-dns Route53 records are tagged with the *owning cluster name* — a same-account
@@ -128,23 +139,73 @@ those must be left alone.
 
 ## `kubectl` / `jd cluster login` returns Forbidden
 
-The cluster is created with `bootstrap_cluster_creator_admin_permissions = false`, so
-only IAM roles listed in `admin_role_names` receive cluster admin access. A `check`
-block validates at plan time that the caller's role is included.
+The cluster is created with `bootstrap_cluster_creator_admin_permissions = false`, so only
+the IAM principals the template grants an access entry receive cluster admin access. The
+template merges whoever runs the apply into that set automatically (see `local.caller_role_name`
+in `engine/main.tf`), so the caller that deployed the cluster always keeps access — you do not
+have to list it.
 
-If you assume a different IAM role than the one used to deploy, add its name to
-`admin_role_names`, then re-run `jd config` and `jd up` (pass each role name as a
-separate flag):
+That auto-merge only covers the caller of the run that created the access entries. Assume a
+different IAM role later and `kubectl` returns `Forbidden`, because nothing granted that role an
+entry. Add its name to `admin_role_names`, then re-run `jd config` and `jd up` (pass each role
+name as a separate flag):
 
 ```bash
 jd config --admin-role-names Admin --admin-role-names MyOtherRole
 jd up
 ```
 
-Workspace-level access is granted by the `github-rbac` chart to the GitHub teams in
-`oauth_allowed_teams`, scoped to the namespaces in `workspace_rbac_namespaces`. If a
-user gets `Forbidden` creating a workspace, confirm their team is in `oauth_allowed_teams`
-(in `org:team` format) and that the target namespace is in `workspace_rbac_namespaces`.
+Workspace-level access is granted by the `github-rbac` chart: to every team in
+`oauth_allowed_teams` in `default` when `workspace_namespaces` is empty, otherwise to each
+entry's `teams` in that entry's namespace only. If a user gets `Forbidden` creating a
+workspace, confirm their team is in `oauth_allowed_teams` (in `org:team` format) and, when
+`workspace_namespaces` is set, that the target namespace's entry lists their team.
+
+## Karpenter fails to provision nodes after a version bump
+
+If you raise `karpenter_version` on an **existing** deployment and `jd up` then fails to
+scale (surplus pods stay `Pending`, no new nodes appear), the cause is usually a stale
+Karpenter CRD. Helm installs a chart's bundled `crds/` on first install but **never
+upgrades them on subsequent `helm upgrade`s** — so an in-place bump upgrades the
+Karpenter controller while leaving the older `NodePool` / `NodeClaim` / `EC2NodeClass`
+CRDs in place. The newer controller then emits fields the old schema rejects.
+
+The signature is in the Karpenter controller logs (after `jd cluster login`):
+
+```bash
+kubectl logs -n karpenter -l app.kubernetes.io/name=karpenter --tail=100
+```
+
+Look for repeated `Reconciler error ... is invalid: spec.requirements[N].operator:
+Unsupported value` (an operator the new CRD dropped, e.g. `Gte`) or
+`unknown field "status.nodes"` — both mean controller-newer-than-CRD.
+
+A **fresh deploy is not affected** (it installs matching CRDs from scratch). To fix an
+existing cluster, apply the CRDs that match the installed controller version, then
+restart the controller so it reloads the schema.
+
+
+## `jd config` fails with "Failed to determine resource GroupVersion"
+
+The plan reads the live workspaces to guard changes that would remove what they use. If the
+`workspaces.workspace.jupyter.org` CRD was deleted outside of `jd` (for instance by
+uninstalling the operator by hand), every plan fails on that read, and an unchanged operator
+release does not reinstall it. Mark the operator release and the marker that gates the reads
+for replacement, then reconfigure and apply:
+
+```bash
+cd engine
+terraform taint helm_release.jupyter_k8s
+terraform taint terraform_data.operator_installed
+cd ..
+jd config
+jd up
+```
+
+The reads then wait for the reinstalled operator, and resolve at plan again from the next run.
+Make no other change in that run: with the reads deferred, the plan cannot refuse a change that
+removes a volume or the VS Code infra still in use.
+
 
 ## A workspace does not start
 
@@ -159,8 +220,190 @@ jd server show --name <workspace-name> --scope <namespace>
 jd server logs --name <workspace-name> --scope <namespace>
 ```
 
-A workspace stuck in `Starting` is often waiting on a node. GPU workspaces require a
-`workspaces` node group with GPU capacity and sufficient vCPU quota (see above). If the
-node group `desired_size` is `0`, scale it up in `node_groups` and run `jd up`.
+A workspace stuck in `Starting` is often waiting on a node. GPU workspaces require
+a `workspace_templates` card that sets `gpus`, an accelerator pool entry in
+`workspace_nodepools` listing it in its `templates` key (`enable_default_gpu_pool: true`
+deploys the `workspace-gpu` pool, alias `gpu`, with the NVIDIA device plugin, and lists
+the built-in GPU cards on it), and sufficient G/VT vCPU quota (see above). Inspect the
+device plugin with `kubectl get daemonset nvidia-device-plugin -n kube-system`;
+it reports desired count 0 while the GPU pool is scaled to zero, which is idle,
+not failing.
+
+Workspaces created before version 0.5 keep `fsGroup: 1000` and fail to start under the POSIX identity: recreate them.
+
+## A workspace does not start after its card's volumes changed
+
+A workspace keeps the volumes it was created with, and the operator refuses to start one whose
+`spec.volumes` no longer matches its card. The plan that changed the card lists them; refill each
+so the operator copies the card's volumes again:
+
+```bash
+kubectl patch workspace <name> -n <namespace> --type json -p '[{"op":"remove","path":"/spec/volumes"}]'
+```
+
+`jd config` refuses to remove a volume, or every card that brings it to a namespace, while a
+workspace's `spec.volumes` still names its `<type>-<name>` claim. Removing a volume keeps its files
+on the file system.
+
+
+## A workspace with a user volume stays in Init
+
+Its `user-directories` init container refuses a `/users.<name>/<uid>` entry that is not the
+owner's own directory, as another uid could read what the owner saves there. Read why:
+`kubectl get pod -n <namespace> -l workspace.jupyter.org/workspace-name=<name> -o jsonpath='{.items[0].status.initContainerStatuses[0].lastState.terminated.message}'`.
+Check the entry as an admin (see below), remove it if it is not the user's, and the kubelet
+retries the init container.
+
+## Fix files on a shared file system
+
+Root is squashed for workspaces. To delete a leaked secret, `chown -R` after a uid conflict or clear
+a full directory, mount the file system as root from a short-lived instance in the cluster's VPC,
+with the cluster security group, reached through Session Manager (its instance profile needs
+`AmazonSSMManagedInstanceCore`):
+
+```bash
+CLUSTER=$(jd show -o cluster_name --text)
+SG=$(aws eks describe-cluster --name "$CLUSTER" --query cluster.resourcesVpcConfig.clusterSecurityGroupId --output text)
+SUBNET=$(aws ec2 describe-subnets --filters Name=tag:karpenter.sh/discovery,Values="$CLUSTER" --query 'Subnets[0].SubnetId' --output text)
+aws ec2 run-instances --instance-type t3.medium --subnet-id "$SUBNET" --security-group-ids "$SG" \
+  --image-id resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 \
+  --iam-instance-profile Name=<ssm-instance-profile> --query 'Instances[0].InstanceId' --output text
+aws ssm start-session --target <instance-id>
+```
+
+On the instance, mount EFS with the credentials of an `admin_role_names` role or `admin_user_names`
+user (the only principals with root access), configured as `<admin-profile>`:
+
+```bash
+sudo dnf install -y amazon-efs-utils
+sudo mount -t efs -o tls,iam,awsprofile=<admin-profile> <workspace_efs_file_system_id>:/ /mnt/efs
+```
+
+Namespace volumes live under `/ns.<name>.<namespace>`, user volumes under
+`/users.<name>/<uid>`. Find a user's uid with `kubectl get posixidentities`: each is named
+`uid-<uid>`, immutable, and never to be deleted while files carry its uid.
+
+On S3 Files, delete files through the S3 API instead: each file is an object of
+`jd show -o workspace_s3files_bucket_name` under the same path (`ns.<name>.<namespace>/`,
+`users.<name>/<uid>/`), and deletions reach every mount within about a minute. Clear a directory
+with `aws s3 rm s3://<bucket>/<path>/ --recursive`; the bucket is versioned, so for a leaked secret
+also delete the object's versions (`aws s3api list-object-versions`, then `delete-object
+--version-id`).
+
+On FSx, root is squashed for every client: install `lustre-client`, add the instance's IP (`<ip>@tcp`) to the file system's `NoSquashNids`
+(`aws fsx update-file-system --lustre-configuration RootSquashConfiguration=...`), mount
+`<dns name>@tcp:/<mount name>`, and remove it afterwards. Namespace directories are
+`/namespaces.<name>/<gid>`, owned by uid 1343225856, the deployment's own. Terminate the instance
+when done.
+
+## A shared volume is degraded in `jd health`
+
+`jd health --storage` reports each file system and bucket workspaces mount; `jd volume show
+--name <name>` shows its state. EFS and S3 Files report `available` once their mount targets are
+up; an S3 Files file system in `misconfigured` or `error` lost access to its bucket. A bucket
+reports `missing` when the deployment can no longer reach it.
+
+## An FSx volume does not mount, or jd up fails creating its directories
+
+`jd up` creates the FSx roots with a Job in the shared namespace, as the Helm releases
+`jd-fsx-scaffold-root` then `jd-fsx-scaffold-teams`, each uninstalled once its Job is done; the
+first exempts one platform node from root squash for its duration. If it fails, `jd history show up`
+shows its logs. If `jd up` was interrupted while the node was exempted, rerun `jd config` then
+`jd up`: the scaffold reruns, removing the exemption and any leftover release first. Check that the
+FSx CSI node plugin runs on the workspace's node:
+`kubectl get daemonset fsx-csi-node -n kube-system`.
+
+## An S3 volume does not mount, or shows no files
+
+Mountpoint for S3 serves each S3 volume from a pod in the `mount-s3` namespace, on the workspace's
+node, annotated with the volume (`<claim>.<namespace>`); its logs name the denied request:
+`kubectl get pods -n mount-s3 -o custom-columns='NAME:.metadata.name,VOLUME:.metadata.annotations.s3\.csi\.aws\.com/volume-name'`,
+then `kubectl logs -n mount-s3 <pod>`. The driver's role
+reads only each volume's bucket under its `keys_prefix`; an external bucket encrypted with a
+customer managed key also needs `kms_key_arn` on its entry, and a key policy that lets IAM grant it.
+
+## `jd config` fails on an external bucket
+
+`jd config` and `jd up` check every `workspace_volumes_s3_external` bucket as the identity running
+them, and fail on a bucket not found or "is not owned by the account ..., or the identity running
+this plan cannot read it". Either the bucket was deleted or its name now belongs to another account,
+the owner revoked access, or your identity lacks `s3:ListBucket` on it (a grant to the workspaces'
+role alone is not enough). Fix the access, or remove the entry and every card's `s3ext-<name>`
+reference, then rerun `jd config`. `jd down` skips these checks.
+
+
+## Claude Code or Codex cannot reach Bedrock
+
+```bash
+# ask each agent from the workspace, headless (no first-run dialogs)
+jd server exec --name <workspace-name> --scope <namespace> -- "claude -p 'Reply with OK'"
+jd server exec --name <workspace-name> --scope <namespace> -- "codex exec --skip-git-repo-check 'Reply with OK'"
+
+# the service account the workspace runs as (expect "workspace")
+kubectl get workspace <workspace-name> -n <namespace> -o jsonpath='{.spec.serviceAccountName}'
+```
+
+- **Could not load AWS credentials**: the namespace opts out (`bedrock: "false"` on its
+  `workspace_namespaces` entry, or `workspace_bedrock_enabled: false`). Turn it back on, run
+  `jd config` and `jd up`, then restart the workspace.
+- **AccessDeniedException naming a model or inference profile**: the model is outside
+  `workspace_bedrock_model_patterns`, or its inference profile is outside
+  `workspace_bedrock_inference_scope` (Codex outside the US needs `global`).
+- **Codex's model reads `unset: ...`**: the deployment gives Codex no model to use; the
+  placeholder names the variable to change.
+- **AccessDeniedException on a model the patterns allow**: the model was never enabled in the
+  account; see below.
+
+## Workspaces are rejected with "multiple service accounts found with default label"
+
+The operator assigns each new workspace the service account labeled
+`workspace.jupyter.org/default-service-account=true` in its namespace, and refuses to choose
+when two carry the label. The template labels its own `workspace` service account; `jd config`
+refuses when another one already has the label, but a label added afterwards shows up only
+here. Remove the label from the other service account:
+
+```bash
+kubectl get serviceaccounts -n <namespace> -l workspace.jupyter.org/default-service-account=true
+kubectl label serviceaccount <name> -n <namespace> workspace.jupyter.org/default-service-account-
+```
+
+## Enable the Bedrock models in a new account
+
+Bedrock enables a third-party model (Anthropic Claude, OpenAI GPT) on its first invocation in an
+account, by subscribing the account through AWS Marketplace. The workspace roles hold no AWS
+Marketplace permissions, so a workspace cannot be that first caller: its call fails with
+`AccessDeniedException` until an admin enables the model. This is once per account (per AWS
+Organization for the Anthropic form), not per deployment.
+
+Invoking a third-party model, or creating its agreement, accepts the provider's EULA. Review the
+terms first.
+
+Run these with a principal that has `aws-marketplace:Subscribe`, `aws-marketplace:ViewSubscriptions`
+and `aws-marketplace:Unsubscribe`, in the deployment's region, on an account with a payment method:
+
+1. **Anthropic only: submit the first-time-use form.** Open any Anthropic model in the Bedrock
+   console model catalog and submit the use case details, or call
+   `aws bedrock put-use-case-for-model-access`.
+2. **Enable each model the workspaces use.** Open the model in the Bedrock console playground
+   and send one prompt. Each CLI picks its default model per release: Codex's is the
+   `model` line of `/etc/codex/config.toml` in a workspace, and `/model` in `claude` lists Claude
+   Code's.
+   Without the console, create the agreement directly:
+
+   ```bash
+   aws bedrock list-foundation-model-agreement-offers --model-id <model-id> --region <region>
+   aws bedrock create-foundation-model-agreement --model-id <model-id> --offer-token <offer-token> --region <region>
+   ```
+
+3. **Wait for the agreement**, which can take up to 15 minutes; calls fail meanwhile:
+
+   ```bash
+   # expect agreementAvailability.status AVAILABLE (PENDING while it is set up)
+   aws bedrock get-foundation-model-availability --model-id <model-id> --region <region>
+   ```
+
+These `aws bedrock` agreement commands need AWS CLI 2.27.42 or later. An `AccessDeniedException`
+that persists once the status is `AVAILABLE` points to an account-level restriction (SCP, or a model
+that needs additional access from AWS Sales).
 
 {{ generated-by-footer }}

@@ -1,0 +1,11 @@
+apiVersion: workspace.jupyter.org/v1alpha1
+kind: Workspace
+metadata:
+  name: e2e-gpu-workspace
+  namespace: default
+spec:
+  displayName: "E2E GPU Workspace"
+  desiredStatus: Running
+  # Resolves in the workspace's own namespace, which holds its own template copy.
+  templateRef:
+    name: jupyterlab-gpu

@@ -11,12 +11,25 @@ jupyter-k8s operator for workspace lifecycle management, and controls access wit
 The template deploys:
 - A VPC with public and private subnets across 2 AZs
 - An EKS cluster in the VPC with Identity provider configured for GitHub
-- Two EKS managed node groups: `components` (operators/platform pods) and `workspaces` (workspace pods),
-  each labelled `jupyter-deploy/role=<components|workspaces>` and autoscaled by the cluster-autoscaler
+- One EKS managed node group, `platform`, labelled `jupyter-deploy/role=platform` and untainted. It
+  runs the operators and platform pods, and the cluster-autoscaler scales it within
+  `platform_min_size`/`platform_max_size`.
+- Karpenter NodePools for everything else, each labelled AND tainted `jupyter-deploy/role=<role>`
+  so only pods carrying the matching toleration land there: `routing` for the ingress/auth tier,
+  plus one pool per entry in `workspace_nodepools` (default `workspace-cpu`, role `workspaces`) and
+  an optional GPU pool. Use `jd pool list` to see them.
 - EKS add-ons: vpc-cni, kube-proxy, coredns, pod-identity-agent, ebs-csi-driver, cert-manager, external-dns
+- A public ACM certificate for `<subdomain>.<domain>`, DNS-validated against the hosted zone
+  (`engine/acm.tf`, output `acm_certificate_arn`). Public TLS terminates at the NLB with this
+  certificate and is re-encrypted to Traefik, which serves a certificate from a private CA that
+  cert-manager mints in the cluster: there is no Let's Encrypt and no ACME challenge, so nothing
+  here needs an email address. Note the NLB does NOT verify what Traefik presents, so a stalled
+  in-cluster certificate is invisible at the edge — check `kubectl get certificate -n <router-namespace>`.
 - Helm releases: traefik-crds, jupyter-k8s operator, jupyter-k8s-aws-oidc (OIDC routing + web UI),
-  workspace-defaults and github-rbac (local charts), cluster-autoscaler, and optionally aws-for-fluent-bit
-  for send pod logs to CloudWatch.
+  karpenter, keda and prometheus (which KEDA scales the routing tier from), cluster-autoscaler,
+  karpenter-nodepools / workspace-defaults / github-rbac (local charts), optionally
+  nvidia-device-plugin when a GPU pool is enabled, and optionally aws-for-fluent-bit to send pod
+  logs to CloudWatch.
 - Dex as an OIDC identity provider on the cluster for kubectl authentication
 
 Unlike the single-host EC2 template, this is a multi-app deployment: each user gets their own
@@ -44,19 +57,91 @@ variables (this template does not use the `jd users`/`jd teams` commands).
 
 - `oauth_allowed_teams` — list of GitHub teams allowed to sign in, each in `org:team` format
   (e.g. `my-org:data-science`). Members of these teams can authenticate via the browser.
-- `workspace_rbac_namespaces` — Kubernetes namespaces where those teams are granted
-  permissions to create and manage workspaces. Each namespace gets a Role and RoleBinding.
+- `workspace_namespaces` — the Kubernetes namespaces where workspaces run, and the teams granted
+  each. Empty (the default): every team in `oauth_allowed_teams` may create workspaces in
+  `default`. Non-empty: each entry `{name, teams, templates}` creates a namespace (or adopts
+  `default`) whose Role and RoleBinding cover only its listed teams; no namespace grants every
+  team, so list `default` explicitly to keep using it. The first entry is the default namespace
+  of the web app and of `jd server`; `jd component`/`jd health` read the `jupyterlab` template
+  from `default` when listed, else from the first entry. `templates` adds `workspace_templates`
+  cards to the default card (alias `jupyterlab`) in that namespace; with no
+  namespace declared, `default` offers every card. `bedrock: "false"` withholds Bedrock credentials.
+- `workspace_templates` — the cards:
+  1. A card renders only where a `workspace_nodepools` entry's `templates` key lists it, or a
+     flag adds it by `alias`; otherwise it is dormant.
+  2. Card aliases: `jupyterlab` (the default card, always required, must be named `jupyterlab`),
+     `jupyterlab-shared` (`enable_shared_workspaces`), `vscode` (`enable_default_vscode_app`),
+     `jupyterlab-gpu` (`enable_default_gpu_pool`), `jupyterlab-gpu-shared` and `vscode-gpu` (the
+     GPU flag with the other one).
+  3. Pool aliases: `cpu` (always required; takes the CPU flags' cards) and `gpu` (deployed only
+     with `enable_default_gpu_pool`; takes its cards).
+  4. Each alias fixes its entry's kind, may be set once, and must be set while its flags need it,
+     or the plan fails.
+  5. Overriding either list replaces the preset's, so restate the entries you keep.
+
+Every card pins who uses its workspaces, and the operator refuses a workspace that asks otherwise:
+`access: private` cards (the default) pin `OwnerOnly`: only the owner opens and manages a
+workspace. `access: shared` cards pin `Public`: every member of the namespace does. Cards also lock
+the security contexts, volumes and init containers. A private card's workspace runs as its owner's
+uid (one `PosixIdentity` per user, cluster-scoped), a shared card's as the namespace gid (the
+`workspace.jupyter.org/posix-gid` namespace label; set with `gid` on the `workspace_namespaces`
+entry, immutable). Never as root. The `jupyter-deploy-workspace-cards` ValidatingAdmissionPolicy
+refuses a `spec.templateRef` change unless the caller is a cluster admin.
+
+`workspace_volumes_efs`, `workspace_volumes_s3files` and `workspace_volumes_fsx` each declare
+volumes on one file system of that type (EFS, S3 Files on a bucket the template creates, FSx for
+Lustre), at most one per `sharing` mode; a card mounts one with `<type>-<name>[:<mount point>]` in
+its `volumes` key, at `~/<mount point>`. `sharing: namespace` (default) is one directory per
+namespace (mode 2770, namespace group: `/ns.<name>.<namespace>`, or `/namespaces.<name>/<gid>` on
+FSx), and `sharing: user` the user's own `/users.<name>/<uid>` in every namespace, which shared
+cards cannot mount; the card's `user-directories` init container creates it, and the workspace
+mounts it alone. No workspace process is a file-system client itself: the `workspace-egress`
+NetworkPolicy drops Lustre (988, 1018-1023) and NFS (2049) once it applies to a new pod, EFS and
+S3 Files admit the CSI node role only, and Lustre requires a source port below 1024, which the cards'
+sysctl keeps workspace processes from binding (the `jupyter-deploy-workspace-pod-ports` admission
+policy refuses a workspace pod without it once FSx is declared, and only warns before;
+FSx waits for no such pod to be left). Root is squashed for workspaces, `sharing` is immutable,
+and removing the last volume of a type or `jd down` deletes its file system; with
+`workspace_shared_storage_termination_protection: enabled` (the default), `jd config` refuses the
+former. AWS Backup keeps EFS daily backups for 35 days, FSx a final backup.
+
+`workspace_volumes_s3_owned` (buckets the template creates) and `workspace_volumes_s3_external`
+(existing buckets, never modified) declare S3 buckets cards mount read-only with Mountpoint for S3,
+as `s3own-<name>` or `s3ext-<name>`, optionally under a `keys_prefix`. Workspaces only read: data
+reaches a bucket out of band (`jd show -o workspace_s3_owned_bucket_names` lists the owned ones),
+and every file shows as uid 1343225856, the namespace's group, mode 0440.
+
+To refill a workspace's volumes or fix files as an admin, refer to `TROUBLESHOOT.md`.
+
+A team must be in both: `jd config` refuses a namespace team missing from `oauth_allowed_teams`,
+and warns about an allowed team no namespace lists (its members sign in but cannot create workspaces).
 
 ```bash
 # allow two GitHub teams (pass each entry as a separate flag)
 jd config --oauth-allowed-teams my-org:data-science --oauth-allowed-teams my-org:ml-platform
-
-# grant those teams workspace permissions in specific namespaces
-jd config --workspace-rbac-namespaces default --workspace-rbac-namespaces research
-
-# apply the change
 jd up
 ```
+
+To isolate teams, edit `overrides:` in `variables.yaml`, then run `jd config` and `jd up`:
+
+```yaml
+overrides:
+  workspace_namespaces:
+    - name: default
+      teams: my-org:data-science,my-org:ml-platform
+    - name: ml-platform
+      teams: my-org:ml-platform
+      templates: jupyterlab-shared
+```
+
+When `jd up` changes the allowlist, it rolls Dex so it serves the new one; users then sign in
+again, since a token they hold keeps its old teams until it expires.
+
+IMPORTANT: removing or renaming a namespace entry deletes that namespace and every workspace and
+volume in it. `jd config` refuses to remove a namespace that still holds a workspace, more than 5
+namespaces in one change, or a template a live workspace still uses. Removing a team from a
+namespace with workspaces only warns: the workspaces stay, but their owners in that team lose access.
+Never work around these guards by deleting workspaces on the user's behalf.
 
 The OAuth app itself must be registered with the GitHub organization that owns these teams.
 When creating the OAuth app, log in as a member of the organization and set the
@@ -83,6 +168,68 @@ owners may need to approve the OAuth app for it to access team membership; see G
 {{ image-management-instructions }}
 
 {{ aws-inspector-scanning }}
+
+### Coding agents (Claude Code, Codex) on Amazon Bedrock
+
+The JupyterLab image ships `claude` and `codex`. With `workspace_bedrock_enabled: true` (the
+default), workspaces get AWS credentials through EKS Pod Identity and both CLIs call Amazon
+Bedrock with no setup. The variables:
+- `workspace_bedrock_enabled` turns the credentials on for every workspace namespace; an entry of
+  `workspace_namespaces` opts its namespace out with `bedrock: "false"`
+- `workspace_bedrock_model_patterns` lists the models workspaces may invoke (IAM wildcards)
+- `workspace_bedrock_inference_scope` is `geo` (requests stay in the region's geography) or `global`;
+  Codex has no geographic profile outside the US, so it needs `global` there
+- `workspace_app_claude_code_version` and `workspace_app_codex_version` pin the CLIs in the image;
+  each CLI's default model follows its version (Codex's is the one its release recommends for the
+  inference profile prefix, set at image build time)
+
+Verify from a workspace, headless (no first-run dialogs):
+
+```bash
+jd server exec --name <workspace-name> --scope <namespace> -- "claude -p 'Reply with OK'"
+jd server exec --name <workspace-name> --scope <namespace> -- "codex exec --skip-git-repo-check 'Reply with OK'"
+```
+
+IMPORTANT: in an account that never used a model, the first invocation enables it, through an AWS
+Marketplace subscription that the workspace roles cannot start, and accepts the model provider's
+EULA. Anthropic models also need a one-time first-time-use form with the deployer's company details.
+These are the deployer's decisions: point the user to TROUBLESHOOT.md, and never invoke a model,
+accept an agreement or submit the form on their behalf.
+
+Changes reach a workspace on its next start.
+
+### Workspace volume snapshots
+
+With `workspace_volume_snapshots_enabled: true` (the default), an Amazon Data Lifecycle Manager
+(DLM) policy snapshots each workspace home volume every `workspace_volume_snapshot_interval_hours`
+and keeps the latest `workspace_volume_snapshot_retain_count` snapshots, so the user can restore a
+deleted workspace or namespace from them. List them with
+`aws ec2 describe-snapshots --owner-ids self --filters Name=tag:DeploymentId,Values=$(jd show -o deployment_id --text)`.
+IMPORTANT: `jd down` deletes every snapshot the deployment's DLM policy took; warn the user before a
+teardown if they may still need one. To keep a snapshot, copy it: the copy carries no
+tags, so neither `jd down` nor the DLM retention rule deletes it.
+
+```bash
+aws ec2 copy-snapshot --source-region <region> --source-snapshot-id <snapshot-id> --description "<why>"
+```
+
+Removing the `DeploymentId` tag (`aws ec2 delete-tags --resources <snapshot-id> --tags Key=DeploymentId`)
+also spares it from `jd down`, but DLM's retention rule still deletes it until the policy is gone, so
+only do it right before the teardown.
+
+### Shared storage volumes
+
+`jd volume list` lists the `workspace_volumes_*` volumes, named as cards mount them (`fsx-home`,
+`s3own-models`). `jd volume show --name <name>` and `jd volume status --name <name>` read the live
+state of the file system or bucket holding one, and `jd health --storage` checks each of those once,
+listing its volumes.
+
+`jd volume backup --name fsx-<name>` backs up the whole FSx file system, and so every FSx volume, while
+workspaces use it, waits until the backup is available, then deletes the one it supersedes. Each
+volume keeps its own backup, so backing up two FSx volumes keeps two full backups of the file system. Nothing
+restores from it yet: restore with `aws fsx create-file-system-from-backup`. IMPORTANT: `jd down`
+deletes these backups; FSx keeps its own final backup of the file system it deletes. EFS keeps AWS
+Backup's daily backups for 35 days.
 
 ### View the full terraform logs
 
@@ -125,16 +272,50 @@ Each workspace application is wired via the `application` module in `application
 
 Applications are gated by a `_use` boolean variable (e.g. `workspace_app_jupyterlab_use`).
 
+Editing a file under `./applications/` changes the module's source hash, which triggers a CodeBuild
+rebuild on the next `jd up`. To make that rebuild actually reach workspaces, also increment the build
+tag variable (e.g. `workspace_app_jupyterlab_image_build`): the rebuild otherwise re-pushes the same
+tag, which nodes with a cached layer do not re-pull. A new tag reaches NEW workspaces only —
+`Workspace.spec.image` is pinned at creation time, so existing workspaces keep the image they were
+created with until that field is patched or the workspace is recreated.
+
+The JupyterLab image installs the coding agent CLIs at the versions passed as Docker build args
+(`workspace_app_claude_code_version`, `workspace_app_codex_version`), with their system configs in
+`jupyterlab/claude-managed-settings.json` and `jupyterlab/codex-config.toml` (copied under `/etc`,
+since `/home/jovyan` is the data volume). Codex's model is rendered into its config at build time
+from the installed release's own catalog (`codex debug models`, see `pick-codex-model.py`).
+
+### Remote access: VS Code, Cursor or Kiro over SSH
+
+While a pool lists a card with `app: vscode` (`enable_default_vscode_app: true` adds the preset's
+`vscode` card), the template builds a second workspace image from `applications/vscode/`: the
+JupyterLab image's base and coding agents, with the SSH server as the main process. With a
+`workspace_namespaces` mapping, list `vscode` in the `templates` of the namespaces that offer it.
+Turning it on restarts the operator and Authmiddleware once. The aws-oidc chart's WebSocket access strategy adds a `ws-proxy`
+sidecar to each VS Code workspace pod; the operator signs a five-minute token per connection and
+Authmiddleware verifies it. The sidecar image is copied from its published digest into the
+deployment's ECR beside the VS Code image, and `jd image` lists both as `vscode` and `ws-proxy`.
+Users connect with the kubectl-workspace plugin
+(https://github.com/jupyter-infra/kubectl-workspace): `kubectl workspace ssh-config --write` once
+per cluster, then `kubectl workspace open <workspace> --editor <vscode|cursor|kiro>`.
+
+VS Code workspaces have no idle shutdown yet, since nothing in the pod reports editor activity, so
+`workspace_templates` configs with `app: vscode` refuse `idle_minutes`. The Web UI's Open button
+leads to the browser URL, which nothing answers in a VS Code workspace. Unlisting every
+`app: vscode` card (the flag off, for the preset's) removes the VS Code image and the WebSocket
+access strategy. Delete the VS Code workspaces first: `jd config` refuses to remove a card a live
+workspace still uses.
+
 ### Charts directory
 
 `./charts/` contains local Helm charts:
-- `workspace-defaults/` — deploys the default WorkspaceTemplate (and its workspace-ingress
-  NetworkPolicies) into the shared namespace, so workspace users can create workspaces later
-- `github-rbac/` — Roles/RoleBindings granting the `oauth_allowed_teams` GitHub teams workspace
-  permissions in each `workspace_rbac_namespaces` namespace, as well as read permission into
-  the shared namespace (`jupyter-k8s-shared`).
+- `workspace-defaults/` — deploys the WorkspaceTemplates and the workspace-ingress
+  NetworkPolicy into each workspace namespace, so workspace users can create workspaces later
+- `github-rbac/` — Roles/RoleBindings granting each workspace namespace's GitHub teams workspace
+  permissions in it, as well as read permission into the shared namespace (`jupyter-k8s-shared`)
+  to every `oauth_allowed_teams` team.
 Both are deployed via `helm_release` with a local path (see `workspaces.tf`), where values are passed
-through `set = [...]` blocks. Editing a chart's templates/values takes effect on the next `jd up`.
+through `values`/`set` arguments. Editing a chart's templates/values takes effect on the next `jd up`.
 
 ### Web UI
 
@@ -158,7 +339,8 @@ and triggers on domain, cluster name, or router chart version/revision changes.
 ### Core platform daemonset and operators
 
 - core daemonset: `vpc-cni` and `kube-proxy` EKS add-ons (`eks_addons.tf`).
-- autoscaling: cluster-autoscaler scales both node groups on pending pods (`platform_cluster_autoscaler.tf`).
+- autoscaling: cluster-autoscaler scales the `platform` node group on pending pods
+  (`platform_cluster_autoscaler.tf`); Karpenter provisions every other pool.
 - logging: optional Fluent Bit DaemonSet ships pod logs to CloudWatch (`platform_logging.tf`, `var.enable_component_logging`).
 
 ### Destroy-time workspace cleanup

@@ -16,9 +16,10 @@ FROM ${BASE_IMAGE}
 # "pypi" installs the CLI from Test PyPI using a template pyproject.
 ARG INSTALL_MODE=workspace
 # Install variant (only applies when INSTALL_MODE=pypi):
-#   "bare"    — CLI only, no AWS deps, no template
-#   "aws"     — CLI with [aws] extra + base template from workspace
-#   "aws-k8s" — CLI with [aws,k8s] extras + base template from workspace
+#   "bare"      — CLI only, no AWS deps, no template
+#   "aws"       — CLI with [aws] extra + base template from workspace
+#   "aws-k8s"   — CLI with [aws,k8s] extras + base template from workspace
+#   "aws-proxy" — CLI with [aws,proxy] extras (client proxy resolved from prod PyPI)
 ARG INSTALL_VARIANT=aws
 ARG PKG_VERSION=""
 ARG EXTRA_INDEX_URL=https://test.pypi.org/simple/
@@ -33,11 +34,13 @@ ARG INDEX_FORMAT=""
 USER root
 COPY --chown=testuser:testuser pyproject.toml /workspace/
 COPY --chown=testuser:testuser libs/jupyter-deploy/pyproject.toml /workspace/libs/jupyter-deploy/
+COPY --chown=testuser:testuser libs/jupyter-deploy-client-proxy/pyproject.toml /workspace/libs/jupyter-deploy-client-proxy/
 COPY --chown=testuser:testuser libs/jupyter-deploy-tf-aws-ec2-base/pyproject.toml /workspace/libs/jupyter-deploy-tf-aws-ec2-base/
+COPY --chown=testuser:testuser libs/jupyter-deploy-tf-aws-ec2-jupyterlab/pyproject.toml /workspace/libs/jupyter-deploy-tf-aws-ec2-jupyterlab/
 COPY --chown=testuser:testuser libs/jupyter-deploy-tf-aws-eks-oidc/pyproject.toml /workspace/libs/jupyter-deploy-tf-aws-eks-oidc/
 COPY --chown=testuser:testuser libs/jupyter-infra-tf-aws-iam-ci/pyproject.toml /workspace/libs/jupyter-infra-tf-aws-iam-ci/
 COPY --chown=testuser:testuser libs/pytest-jupyter-deploy/pyproject.toml /workspace/libs/pytest-jupyter-deploy/
-RUN for lib in jupyter-deploy jupyter-deploy-tf-aws-ec2-base jupyter-deploy-tf-aws-eks-oidc jupyter-infra-tf-aws-iam-ci pytest-jupyter-deploy; do \
+RUN for lib in jupyter-deploy jupyter-deploy-client-proxy jupyter-deploy-tf-aws-ec2-base jupyter-deploy-tf-aws-ec2-jupyterlab jupyter-deploy-tf-aws-eks-oidc jupyter-infra-tf-aws-iam-ci pytest-jupyter-deploy; do \
         touch /workspace/libs/$lib/LICENSE /workspace/libs/$lib/README.md; \
     done && chown -R testuser /workspace/libs
 USER testuser
@@ -45,7 +48,8 @@ USER testuser
 RUN cd /workspace && uv sync --all-packages
 
 # --- Playwright layer (cached when playwright version unchanged) ---
-RUN cd /workspace && uv run playwright install firefox && \
+# Each `playwright install` retries 3 times: the browser download is a network fetch.
+RUN cd /workspace && { for i in 1 2 3; do uv run playwright install firefox && break; [ "$i" = 3 ] && exit 1; sleep 15; done; } && \
     mkdir -p ~/.local/bin && \
     ln -sf ~/.cache/ms-playwright/firefox-*/firefox/firefox ~/.local/bin/firefox
 
@@ -58,13 +62,15 @@ USER testuser
 COPY --chown=testuser:testuser .github/e2e-cli/pyproject.bare.toml /workspace/.github/e2e-cli/pyproject.bare.toml
 COPY --chown=testuser:testuser .github/e2e-cli/pyproject.aws.toml /workspace/.github/e2e-cli/pyproject.aws.toml
 COPY --chown=testuser:testuser .github/e2e-cli/pyproject.aws-k8s.toml /workspace/.github/e2e-cli/pyproject.aws-k8s.toml
+COPY --chown=testuser:testuser .github/e2e-cli/pyproject.aws-proxy.toml /workspace/.github/e2e-cli/pyproject.aws-proxy.toml
 
 # Workspace mode: re-run uv sync to register editable packages.
 # Release mode: render template, uv sync (resolves the CLI from the configured index),
 # then install Playwright.
-#   bare variant:    CLI from Test PyPI, plugin from workspace, no AWS deps
-#   aws variant:     CLI[aws] from Test PyPI, base template + plugin from workspace
-#   aws-k8s variant: CLI[aws,k8s] from Test PyPI, base + EKS OIDC templates + plugin from workspace
+#   bare variant:      CLI from Test PyPI, plugin from workspace, no AWS deps
+#   aws variant:       CLI[aws] from Test PyPI, base template + plugin from workspace
+#   aws-k8s variant:   CLI[aws,k8s] from Test PyPI, base + EKS OIDC templates + plugin from workspace
+#   aws-proxy variant: CLI[aws,proxy] from Test PyPI, plugin from workspace, proxy from prod PyPI
 RUN if [ "$INSTALL_MODE" = "pypi" ]; then \
         cd /workspace && \
         rm -rf .venv && \
@@ -74,17 +80,18 @@ RUN if [ "$INSTALL_MODE" = "pypi" ]; then \
             -e "s|{{EXTRA_INDEX_URL}}|${EXTRA_INDEX_URL}|g" \
             -e "s|{{INDEX_FORMAT_LINE}}|${INDEX_FORMAT_LINE}|g" \
             .github/e2e-cli/pyproject.${INSTALL_VARIANT}.toml > pyproject.toml && \
-        rm -f .github/e2e-cli/pyproject.bare.toml .github/e2e-cli/pyproject.aws.toml .github/e2e-cli/pyproject.aws-k8s.toml && \
+        rm -f .github/e2e-cli/pyproject.bare.toml .github/e2e-cli/pyproject.aws.toml .github/e2e-cli/pyproject.aws-k8s.toml .github/e2e-cli/pyproject.aws-proxy.toml && \
         # Strip workspace sources — uv errors on them outside workspace context
         sed -i '/\[tool\.uv\.sources\.jupyter-deploy\]/,+1d' libs/pytest-jupyter-deploy/pyproject.toml && \
         sed -i '/\[tool\.uv\.sources\.\(jupyter-deploy\|pytest-jupyter-deploy\)\]/,+1d' libs/jupyter-deploy-tf-aws-ec2-base/pyproject.toml && \
+        sed -i '/\[tool\.uv\.sources\.\(jupyter-deploy\|pytest-jupyter-deploy\)\]/,+1d' libs/jupyter-deploy-tf-aws-ec2-jupyterlab/pyproject.toml && \
         sed -i '/\[tool\.uv\.sources\.\(jupyter-deploy\|pytest-jupyter-deploy\)\]/,+1d' libs/jupyter-deploy-tf-aws-eks-oidc/pyproject.toml && \
         uv sync && \
-        .venv/bin/playwright install firefox && \
+        { for i in 1 2 3; do .venv/bin/playwright install firefox && break; [ "$i" = 3 ] && exit 1; sleep 15; done; } && \
         ln -sf ~/.cache/ms-playwright/firefox-*/firefox/firefox ~/.local/bin/firefox; \
     else \
         cd /workspace && \
-        rm -f .github/e2e-cli/pyproject.bare.toml .github/e2e-cli/pyproject.aws.toml .github/e2e-cli/pyproject.aws-k8s.toml && \
+        rm -f .github/e2e-cli/pyproject.bare.toml .github/e2e-cli/pyproject.aws.toml .github/e2e-cli/pyproject.aws-k8s.toml .github/e2e-cli/pyproject.aws-proxy.toml && \
         uv sync --all-packages; \
     fi
 

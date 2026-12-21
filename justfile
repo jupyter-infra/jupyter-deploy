@@ -2,6 +2,10 @@
 default:
     @just --list
 
+# Scan the full git history for committed secrets (same check as CI)
+secret-scan:
+    gitleaks git . --log-opts="--all" --redact --verbose
+
 # Run all linting and formatting tools
 lint:
     uv run ruff format
@@ -10,7 +14,7 @@ lint:
     terraform fmt -recursive -write=true
     uv run yamllint .
 
-# Bump a release target's version (target: cli|plugin|base-template|eks-oidc-template; bump: patch|minor|major or an explicit version)
+# Bump a release target's version (target: cli|plugin|proxy|base-template|eks-oidc-template|jupyterlab-template; bump: patch|minor|major or an explicit version)
 update-version target bump="patch":
     uv run python scripts/update_version.py {{target}} {{bump}}
     uv lock
@@ -45,6 +49,7 @@ docs-diagrams:
     declare -A TEMPLATE_OUTPUT=(
         ["aws-base-template"]="docs/source/templates/aws-base-template/diagrams"
         ["aws-eks-oidc-template"]="docs/source/templates/aws-eks-oidc-template/diagrams"
+        ["aws-ec2-jupyterlab-template"]="docs/source/templates/aws-ec2-jupyterlab-template/diagrams"
     )
     for template_dir in diagrams/*/; do
         [ -d "$template_dir" ] || continue
@@ -64,9 +69,15 @@ docs-diagrams:
     done
     echo "Done."
 
-# Run unit tests
+# Run unit tests (all packages; excludes e2e + functional)
 unit-test:
     uv run pytest
+
+# Run the client-proxy functional tests (no cloud resources).
+# prepend import-mode puts tests/functional on sys.path so sibling `from harness import ...`
+# resolves without a package or a sys.path shim.
+functional-test:
+    uv run pytest -c pyproject.toml --import-mode=prepend libs/jupyter-deploy-client-proxy/tests/functional
 
 # Detect container tool (finch or docker)
 container-tool := `command -v finch >/dev/null 2>&1 && echo "finch" || echo "docker"`
@@ -121,6 +132,7 @@ e2e-up no_cache="false":
     fi
 
     mkdir -p ~/.kube  # must exist before compose up; Docker creates missing bind-mount sources as root
+    mkdir -p ~/.terraform.d/plugin-cache  # same: bind-mounted at the identical path in the container
     {{container-tool}} compose --project-directory {{justfile_directory()}} -f {{e2e-compose-file}} up -d e2e
     echo "E2E container started. Syncing latest code..."
     just e2e-sync
@@ -304,6 +316,7 @@ test-e2e project_dir="sandbox-e2e" test_filter="" options="" template=default-te
     # Stop and restart container with new mounts (ensures clean mount state)
     echo "Restarting E2E container with project mount..."
     mkdir -p ~/.kube  # must exist before compose up; Docker creates missing bind-mount sources as root
+    mkdir -p ~/.terraform.d/plugin-cache  # same: bind-mounted at the identical path in the container
     {{container-tool}} compose --project-directory {{justfile_directory()}} -f {{e2e-compose-file}} down
     {{container-tool}} compose --project-directory {{justfile_directory()}} -f {{e2e-compose-file}} -f "$OVERRIDE_FILE" up -d --no-build
 
@@ -353,16 +366,19 @@ test-e2e project_dir="sandbox-e2e" test_filter="" options="" template=default-te
     fi
 
     if [ "$IS_DEPLOYMENT_FROM_SCRATCH" = "true" ]; then
-        # Deploy from scratch - don't pass --e2e-existing-project (uses default config "base")
-        PYTEST_ARGS="$E2E_TESTS_DIR -m $MARKER --e2e-tests-dir=$E2E_TESTS_DIR"
+        # Deploy from scratch - don't pass --e2e-existing-project (uses default config "base").
+        # --e2e-project-dir must be passed too: without it the fixture deploys into the fixed
+        # `sandbox-e2e` default regardless of the directory mounted above, so asking for another
+        # sandbox-* dir would be silently ignored.
+        PYTEST_ARGS="$E2E_TESTS_DIR -m \"$MARKER\" --e2e-tests-dir=$E2E_TESTS_DIR --e2e-project-dir={{project_dir}}"
     else
         # Use existing project
-        PYTEST_ARGS="$E2E_TESTS_DIR -m $MARKER --e2e-tests-dir=$E2E_TESTS_DIR --e2e-existing-project={{project_dir}}"
+        PYTEST_ARGS="$E2E_TESTS_DIR -m \"$MARKER\" --e2e-tests-dir=$E2E_TESTS_DIR --e2e-existing-project={{project_dir}}"
     fi
 
     # Add test filter if provided
     if [ -n "{{test_filter}}" ]; then
-        PYTEST_ARGS="$PYTEST_ARGS -k {{test_filter}}"
+        PYTEST_ARGS="$PYTEST_ARGS -k \"{{test_filter}}\""
     fi
 
     # Default log level
@@ -479,6 +495,15 @@ e2e-all project_dir test_filter="" options="" no_cache="false" template=default-
 test-e2e-base project_dir="sandbox-e2e" test_filter="" options="":
     @just test-e2e {{project_dir}} "{{test_filter}}" "{{options}}" tf-aws-ec2-base
 
+# Run E2E tests for the JupyterLab template (tf-aws-ec2-jupyterlab)
+# Needs AWS credentials but NO test env vars and NO ci-dir (the local client proxy injects
+# the identity token itself — there is no browser sign-in).
+# Example: just test-e2e-jupyterlab sandbox-lab test_project_is_configurable   # config only
+# Example: just test-e2e-jupyterlab sandbox-lab test_configuration              # all config tests
+# Example: just test-e2e-jupyterlab sandbox-lab test_application                 # proxy + notebook in browser
+test-e2e-jupyterlab project_dir="sandbox-e2e" test_filter="" options="":
+    @just test-e2e {{project_dir}} "{{test_filter}}" "{{options}}" tf-aws-ec2-jupyterlab
+
 # Run E2E tests for the EKS OIDC template (tf-aws-eks-oidc)
 # Example: just test-e2e-eks-oidc sandbox-eks test_configuration                              # config only (no ci-dir needed)
 # Example: just test-e2e-eks-oidc sandbox-eks "" ci-dir=sandbox-ci                            # all non-full-deploy, non-mutating tests
@@ -540,7 +565,7 @@ ci-deploy-base oauth_app_num ci_dir="sandbox-ci" project_dir="sandbox-base":
         exit 1
     fi
     mkdir -p {{project_dir}}
-    uv run jd init {{project_dir}}
+    uv run jd init {{project_dir}} --engine terraform --provider aws --infrastructure ec2 --template base
     uv run python scripts/config_base_from_ci.py {{project_dir}} {{ci_dir}} {{oauth_app_num}}
     uv run jd up -y -p {{project_dir}}
 
@@ -557,6 +582,39 @@ ci-restore-base oauth_app_num ci_dir="sandbox-ci" project_dir="sandbox-base":
 # Usage: just ci-restore-eks <oauth-app-num> [ci-dir] [project-dir]
 ci-restore-eks oauth_app_num ci_dir="sandbox-ci" project_dir="sandbox-e2e":
     uv run python scripts/ci_restore_eks.py {{ci_dir}} {{oauth_app_num}} {{project_dir}}
+
+# Restore a jupyterlab template project from the S3 store (for tests/teardown/inspection).
+# jupyterlab has no OAuth app / subdomain to look up (base/eks restore by subdomain), so
+# pass a deployment_id to pick a specific project when several coexist (parallel runs);
+# with none, restore the sole project. No --restore-secrets: the template has no masked
+# secrets (AWS-identity auth).
+# Usage: just ci-restore-jupyterlab [project-dir] [deployment-id]
+ci-restore-jupyterlab project_dir="sandbox-e2e" deployment_id="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ARGS="{{project_dir}}"
+    if [ -n "{{deployment_id}}" ]; then ARGS="$ARGS --deployment-id {{deployment_id}}"; fi
+    uv run python {{justfile_directory()}}/scripts/ci_restore_jupyterlab.py $ARGS
+
+# Tear down + delete jupyterlab e2e project(s) from the store. With a deployment_id, reap
+# only that one (the standard e2e flow's own-deployment teardown). Without one, reap ALL —
+# the nuclear option for a standalone cleanup of orphans from interrupted runs.
+# Usage: just find-takedown-jupyterlab [project-dir] [deployment-id]
+find-takedown-jupyterlab project_dir="sandbox-e2e" deployment_id="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ARGS="{{project_dir}}"
+    if [ -n "{{deployment_id}}" ]; then ARGS="$ARGS --deployment-id {{deployment_id}}"; fi
+    uv run python {{justfile_directory()}}/scripts/find_takedown_jupyterlab.py $ARGS
+
+# Destroy jupyterlab E2E deployments older than N hours (the safety net for keep-on-failure).
+# Scoped by the caller's credentials + the Template tag + age, so it cannot touch a dev deployment
+# in another account, a base/eks deployment, or a run still in flight (E2E caps at 2h).
+# Usage: just reap-stale-jupyterlab [older-than-hours] [project-dir] [extra-args]
+# Example: just reap-stale-jupyterlab 12 sandbox-e2e --dry-run
+reap-stale-jupyterlab older_than_hours="12" project_dir="sandbox-e2e" *extra_args="":
+    uv run python scripts/reap_stale_jupyterlab.py \
+        --older-than-hours {{older_than_hours}} --project-dir {{project_dir}} {{extra_args}}
 
 # Find a base template project by subdomain, take it down (jd down), and delete from S3 store
 # Exits successfully if no matching project is found (nothing to take down)
@@ -607,8 +665,10 @@ ci-test-results-bucket ci_dir="sandbox-ci":
     @uv run jd show -o test_results_bucket_name --text -p {{ci_dir}}
 
 # Upload test results to S3
-# Usage: just ci-upload-test-results <oauth-app-num> [ci-dir] [results-dir]
-ci-upload-test-results oauth_app_num ci_dir="sandbox-ci" results_dir="test-results":
+# The first argument is only a path segment under the timestamp prefix: the OAuth app number for
+# the templates that have one, the ECR slot for the jupyterlab template, which does not.
+# Usage: just ci-upload-test-results <path-segment> [ci-dir] [results-dir]
+ci-upload-test-results path_segment ci_dir="sandbox-ci" results_dir="test-results":
     #!/usr/bin/env bash
     set -euo pipefail
 
@@ -619,7 +679,7 @@ ci-upload-test-results oauth_app_num ci_dir="sandbox-ci" results_dir="test-resul
 
     TIMESTAMP=$(date -u +"%Y-%m-%d-%H-%M")
     BUCKET=$(just ci-test-results-bucket {{ci_dir}})
-    S3_PATH="s3://${BUCKET}/${TIMESTAMP}/{{oauth_app_num}}/"
+    S3_PATH="s3://${BUCKET}/${TIMESTAMP}/{{path_segment}}/"
 
     echo "Uploading test results to ${S3_PATH}..."
     aws s3 cp "{{results_dir}}/" "$S3_PATH" --recursive
@@ -680,11 +740,23 @@ ci-e2e-base-push oauth_app_num extra_tag="" ci_dir="sandbox-ci":
 
     echo "Pushing to $ECR_URL..."
     {{container-tool}} tag jupyter-deploy-e2e-base:latest "$ECR_URL:latest"
-    {{container-tool}} push "$ECR_URL:latest"
+    # Retried: one transient ECR network error otherwise fails the whole E2E run (#511, #505).
+    for i in 1 2 3; do
+        {{container-tool}} push "$ECR_URL:latest" && break
+        [ "$i" = 3 ] && exit 1
+        echo "Push failed (attempt $i/3), retrying in 30s..."
+        sleep 30
+    done
 
     if [ -n "{{extra_tag}}" ]; then
         {{container-tool}} tag jupyter-deploy-e2e-base:latest "$ECR_URL:{{extra_tag}}"
-        {{container-tool}} push "$ECR_URL:{{extra_tag}}"
+        # Retried: one transient ECR network error otherwise fails the whole E2E run (#511, #505).
+        for i in 1 2 3; do
+            {{container-tool}} push "$ECR_URL:{{extra_tag}}" && break
+            [ "$i" = 3 ] && exit 1
+            echo "Push failed (attempt $i/3), retrying in 30s..."
+            sleep 30
+        done
         echo "✓ Pushed $ECR_URL:latest and $ECR_URL:{{extra_tag}}"
     else
         echo "✓ Pushed $ECR_URL:latest"
@@ -705,7 +777,13 @@ ci-e2e-base-pull oauth_app_num tag="latest" ci_dir="sandbox-ci":
         | {{container-tool}} login --username AWS --password-stdin "$ECR_REGISTRY"
 
     echo "Pulling $ECR_URL:{{tag}}..."
-    {{container-tool}} pull "$ECR_URL:{{tag}}"
+    # Retried: one transient ECR network error otherwise fails the whole E2E run (#511, #505).
+    for i in 1 2 3; do
+        {{container-tool}} pull "$ECR_URL:{{tag}}" && break
+        [ "$i" = 3 ] && exit 1
+        echo "Pull failed (attempt $i/3), retrying in 30s..."
+        sleep 30
+    done
     {{container-tool}} tag "$ECR_URL:{{tag}}" jupyter-deploy-e2e-base:latest
     echo "✓ Pulled and tagged as jupyter-deploy-e2e-base:latest"
 
@@ -724,7 +802,13 @@ ci-e2e-eks-pull oauth_app_num tag="latest" ci_dir="sandbox-ci":
         | {{container-tool}} login --username AWS --password-stdin "$ECR_REGISTRY"
 
     echo "Pulling $ECR_URL:{{tag}}..."
-    {{container-tool}} pull "$ECR_URL:{{tag}}"
+    # Retried: one transient ECR network error otherwise fails the whole E2E run (#511, #505).
+    for i in 1 2 3; do
+        {{container-tool}} pull "$ECR_URL:{{tag}}" && break
+        [ "$i" = 3 ] && exit 1
+        echo "Pull failed (attempt $i/3), retrying in 30s..."
+        sleep 30
+    done
     {{container-tool}} tag "$ECR_URL:{{tag}}" jupyter-deploy-e2e-base:latest
     echo "✓ Pulled and tagged as jupyter-deploy-e2e-base:latest"
 
@@ -777,6 +861,7 @@ ci-e2e-eks-deploy project_dir="sandbox-e2e" ci_dir="sandbox-ci":
 
     echo "Starting E2E container (pre-built image)..."
     mkdir -p ~/.kube  # must exist before compose up; Docker creates missing bind-mount sources as root
+    mkdir -p ~/.terraform.d/plugin-cache  # same: bind-mounted at the identical path in the container
     {{container-tool}} compose --project-directory {{justfile_directory()}} -f {{e2e-compose-file}} down
     {{container-tool}} compose --project-directory {{justfile_directory()}} -f {{e2e-compose-file}} -f "$OVERRIDE_FILE" up -d --no-build
 
@@ -800,6 +885,65 @@ ci-e2e-eks-deploy project_dir="sandbox-e2e" ci_dir="sandbox-ci":
     echo "=== jd up ==="
     $EXEC ". .venv/bin/activate && cd /workspace/{{project_dir}} && jupyter-deploy up -y -v"
     echo "✓ EKS deployment complete"
+
+# Deploy an aws-ec2-jupyterlab project from scratch INSIDE the pre-built E2E container.
+# Mirrors ci-e2e-eks-deploy but far simpler: the jupyterlab template has NO required
+# variables and NO browser sign-in (access is gated by the caller's AWS identity), so
+# there is no .env / variables.yaml to render — an empty configuration is complete.
+# Deploying in-container means a pypi-mode image deploys the PUBLISHED package, not the
+# runner's workspace code. Tests run separately afterwards via `just test-e2e-jupyterlab`.
+#
+# `options` are appended to the deploy's test-e2e options, e.g. image=jupyter-deploy-e2e-cli to
+# deploy with the CLI release image instead of the template E2E image.
+#
+# Usage: just ci-e2e-jupyterlab-deploy <project-dir> [options]
+# Example: just ci-e2e-jupyterlab-deploy sandbox-e2e image=jupyter-deploy-e2e-cli
+ci-e2e-jupyterlab-deploy project_dir="sandbox-e2e" options="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    # AWS_REGION must be set: the compose file interpolates ${AWS_REGION} from the
+    # shell env to inject it into the container, and the SDK treats "" as broken.
+    # In CI it is exported by configure-aws-credentials; fall back to local AWS
+    # config for dev runs. (AWS creds flow the same way via compose interpolation.)
+    : "${AWS_REGION:=$(aws configure get region 2>/dev/null || true)}"
+    if [ -z "${AWS_REGION:-}" ]; then
+        echo "Error: AWS_REGION is not set and no default region in AWS config"
+        exit 1
+    fi
+    export AWS_REGION
+
+    # `test-e2e` below writes the compose override (same path, same image, plus the test-results
+    # mount) and restarts the container itself, so this recipe only has to guarantee the project
+    # dir exists for it to mount.
+    mkdir -p "{{justfile_directory()}}/{{project_dir}}"
+
+    # Deploy THROUGH pytest, in fresh-deploy mode: the project dir is empty, so `test-e2e`
+    # omits --e2e-existing-project and the session-scoped e2e_deployment fixture runs
+    # `jd init` / `config` / `up -y` INSIDE the pytest session. That is what makes
+    # test_immediately_available_after_deployment mean anything — the assertion runs in the
+    # same process, seconds after the apply returns, with no `jd config` and no container
+    # restart in between (which is what a separate verify step used to insert, masking exactly
+    # the propagation delay a user would feel). It also removes the need to force-pass
+    # --with-full-deployment, which was the smell that flagged the old arrangement.
+    #
+    # Capture the rc but do NOT abort: the deployment_id must still be emitted below so a
+    # mid-apply failure can be torn down scoped to its own deployment (`jd up` backs the
+    # partial state up to the store even on failure).
+    echo "=== deploy + verify (pytest fresh-deploy) ==="
+    DEPLOY_RC=0
+    DEPLOY_OPTS="skip-sync=true"
+    if [ -n "{{options}}" ]; then DEPLOY_OPTS="$DEPLOY_OPTS,{{options}}"; fi
+    just test-e2e-jupyterlab {{project_dir}} "test_deployment" "$DEPLOY_OPTS" || DEPLOY_RC=$?
+
+    # Emit the deployment_id so the caller can scope teardown to THIS deployment (parallel
+    # runs each reap only their own). Written to $GITHUB_OUTPUT in CI.
+    EXEC="{{container-tool}} compose --project-directory {{justfile_directory()}} -f {{e2e-compose-file}} exec -e PYTHONUNBUFFERED=1 e2e bash -c"
+    echo "=== deployment id ==="
+    DEPLOYMENT_ID=$($EXEC ". .venv/bin/activate && cd /workspace/{{project_dir}} && jupyter-deploy show -o deployment_id --text" 2>/dev/null | tr -d '[:space:]' || true)
+    echo "deployment_id=$DEPLOYMENT_ID"
+    if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "deployment_id=$DEPLOYMENT_ID" >> "$GITHUB_OUTPUT"; fi
+    exit "$DEPLOY_RC"
 
 # --- CLI release E2E commands ---
 
@@ -860,7 +1004,13 @@ ci-e2e-cli-push variant ci_dir="sandbox-ci":
 
     echo "Pushing to $ECR_URL:$TAG..."
     {{container-tool}} tag jupyter-deploy-e2e-cli:latest "$ECR_URL:$TAG"
-    {{container-tool}} push "$ECR_URL:$TAG"
+    # Retried: one transient ECR network error otherwise fails the whole E2E run (#511, #505).
+    for i in 1 2 3; do
+        {{container-tool}} push "$ECR_URL:$TAG" && break
+        [ "$i" = 3 ] && exit 1
+        echo "Push failed (attempt $i/3), retrying in 30s..."
+        sleep 30
+    done
     echo "✓ Pushed $ECR_URL:$TAG"
 
 # Pull a CLI E2E image from ECR and tag as jupyter-deploy-e2e-cli:latest
@@ -881,7 +1031,13 @@ ci-e2e-cli-pull variant ci_dir="sandbox-ci":
         | {{container-tool}} login --username AWS --password-stdin "$ECR_REGISTRY"
 
     echo "Pulling $ECR_URL:$TAG..."
-    {{container-tool}} pull "$ECR_URL:$TAG"
+    # Retried: one transient ECR network error otherwise fails the whole E2E run (#511, #505).
+    for i in 1 2 3; do
+        {{container-tool}} pull "$ECR_URL:$TAG" && break
+        [ "$i" = 3 ] && exit 1
+        echo "Pull failed (attempt $i/3), retrying in 30s..."
+        sleep 30
+    done
     {{container-tool}} tag "$ECR_URL:$TAG" jupyter-deploy-e2e-cli:latest
     echo "✓ Pulled and tagged as jupyter-deploy-e2e-cli:latest"
 
@@ -889,23 +1045,28 @@ ci-e2e-cli-pull variant ci_dir="sandbox-ci":
 # For the bare track, the default workspace image has all deps (including boto3),
 # so the bare installation tests would fail. When no custom image is provided,
 # this recipe auto-builds a pypi bare image from the published PyPI version.
-# Variants: bare (CLI only), aws (CLI[aws]), aws-k8s (CLI[aws,k8s] + k8s tests).
+# Variants: bare (CLI only), aws (CLI[aws]), aws-k8s (CLI[aws,k8s] + k8s tests),
+# aws-proxy (CLI[aws,proxy] — proxy from prod PyPI + proxy install tests).
 # Usage: just test-smoke-cli bare                              # auto-builds pypi bare image
 # Usage: just test-smoke-cli aws                               # uses default workspace image
 # Usage: just test-smoke-cli aws-k8s                           # aws + k8s installation tests
+# Usage: just test-smoke-cli aws-proxy                         # aws + proxy installation tests
 # Usage: just test-smoke-cli bare my-image:tag                 # custom image (skip build)
 test-smoke-cli variant image="" log_level="INFO":
     #!/usr/bin/env bash
     set -euo pipefail
 
     if [ "{{variant}}" = "bare" ]; then
-        FILTER='-k "not aws_installation and not k8s_installation"'
+        FILTER='-k "not aws_installation and not k8s_installation and not proxy_installation"'
     elif [ "{{variant}}" = "aws" ]; then
-        FILTER='-k "not bare_installation and not k8s_installation"'
+        FILTER='-k "not bare_installation and not k8s_installation and not proxy_installation"'
     elif [ "{{variant}}" = "aws-k8s" ]; then
-        FILTER='-k "not bare_installation"'
+        FILTER='-k "not bare_installation and not proxy_installation"'
+    elif [ "{{variant}}" = "aws-proxy" ]; then
+        # aws + proxy install tests (boto3 present via [aws]; proxy console script via [proxy]).
+        FILTER='-k "not bare_installation and not k8s_installation"'
     else
-        echo "Error: variant must be 'bare', 'aws' or 'aws-k8s', got '{{variant}}'"
+        echo "Error: variant must be 'bare', 'aws', 'aws-k8s' or 'aws-proxy', got '{{variant}}'"
         exit 1
     fi
 
@@ -944,6 +1105,21 @@ test-e2e-cli project_dir test_filter="" options="":
     fi
     just test-e2e "{{project_dir}}" "{{test_filter}}" "$CLI_OPTS" tf-aws-ec2-base
 
+# Run jupyterlab CLI functional tests (proxy marker) against an existing deployment.
+# Mirrors test-e2e-cli, but selects `proxy` instead of `cli`: the generic CLI paths are already
+# gated by the base/eks cli sets, so this template contributes only the code it alone reaches
+# (`jd proxy`, `jd open` in proxy mode, the connect-info AWS calls).
+# Usage: just test-e2e-cli-jupyterlab <project-dir> [test-filter] [options]
+test-e2e-cli-jupyterlab project_dir test_filter="" options="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # marker= goes LAST: test-e2e reads it with `marker=[^,]+`, so a trailing comma would truncate it
+    CLI_OPTS="skip-sync=true,image=jupyter-deploy-e2e-cli"
+    if [ -n "{{options}}" ]; then
+        CLI_OPTS="$CLI_OPTS,{{options}}"
+    fi
+    just test-e2e "{{project_dir}}" "{{test_filter}}" "$CLI_OPTS,marker=proxy or cli" tf-aws-ec2-jupyterlab
+
 # Run EKS OIDC CLI functional tests (cli marker) against an existing deployment
 # Mirrors test-e2e-cli but targets the tf-aws-eks-oidc template.
 test-e2e-cli-eks project_dir test_filter="" options="":
@@ -965,6 +1141,9 @@ test-e2e-cli-eks project_dir test_filter="" options="":
 # Quote options containing [] values (zsh treats brackets as glob patterns)
 # Example: just env-setup-base sandbox-e2e sandbox-ci 4 user=botuser,safe-user=realuser
 # Example: just env-setup-base "" sandbox-ci 4 'user=botuser,safe-user=realuser'
+# Note: availability-zone is read from the project; alt-availability-zone must be supplied, and must
+# be a zone the default VPC has a subnet in (the template selects its subnet by zone).
+# Example: just env-setup-base sandbox-e2e sandbox-ci 1 alt-availability-zone=us-west-2b
 env-setup-base project_dir ci_dir="sandbox-ci" oauth_app_num="1" options="":
     uv run python scripts/env_setup_base.py "{{project_dir}}" {{ci_dir}} {{oauth_app_num}} "{{options}}"
 
@@ -978,6 +1157,45 @@ env-setup-base project_dir ci_dir="sandbox-ci" oauth_app_num="1" options="":
 # Example: just env-setup-eks "" sandbox-ci 4 'org=jupyter-infra,team=my-team,rbac-team=my-team'
 env-setup-eks project_dir ci_dir="sandbox-ci" oauth_app_num="4" options="":
     uv run python scripts/env_setup_eks.py "{{project_dir}}" {{ci_dir}} {{oauth_app_num}} "{{options}}"
+
+# Generate a .env for jupyterlab template E2E tests.
+# The jupyterlab template needs NO identity test vars (no OAuth/domain/user/team/org) and NO
+# CI-project lookup — access is authorized by the caller's own AWS identity, and the auth tests
+# revoke/restore that same principal, so there is nothing to fetch from sandbox-ci. Seeds the
+# container build vars (which `test-e2e` then auto-populates: HOST_UID/GID/E2E_DOCKERFILE/
+# AWS_REGION) plus the mutating-pass instance types.
+#
+# Options: comma-separated key=value pairs, to override the env.example defaults.
+#   alt-availability-zone=<zone>        zone the volume-preserving swap moves the deployment into
+#   cpu-instance=<type>                 instance type apply #2 switches back to
+#   gpu-instance=<type>                 instance type apply #1 switches to
+#   larger-log-retention-days=<days>    retention value applied alongside the instance swap
+#
+# Usage: just env-setup-jupyterlab [options]
+# Example: just env-setup-jupyterlab gpu-instance=g5.xlarge
+env-setup-jupyterlab options="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    cp libs/jupyter-deploy-tf-aws-ec2-jupyterlab/tests/e2e/configurations/env.example .env
+
+    # Replace a KEY=value line in .env if the matching option was given.
+    override() {
+        local opt_key="$1" env_key="$2"
+        if echo "{{options}}" | grep -qE "(^|,)${opt_key}="; then
+            local value
+            value=$(echo "{{options}}" | grep -oE "(^|,)${opt_key}=[^,]+" | cut -d'=' -f2)
+            sed -i "s|^${env_key}=.*|${env_key}=${value}|" .env
+            echo "  - ${env_key}=${value}"
+        fi
+    }
+
+    override availability-zone JD_E2E_AVAILABILITY_ZONE
+    override alt-availability-zone JD_E2E_ALT_AVAILABILITY_ZONE
+    override cpu-instance JD_E2E_CPU_INSTANCE
+    override gpu-instance JD_E2E_GPU_INSTANCE
+    override larger-log-retention-days JD_E2E_LARGER_LOG_RETENTION_DAYS
+    echo "✓ Seeded .env for the jupyterlab template"
 
 # --- roborev review image (tf-aws-iam-review template) ---
 

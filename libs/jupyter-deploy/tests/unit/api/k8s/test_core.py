@@ -34,10 +34,20 @@ def _mock_node_list(nodes: list[Mock], continue_token: str | None = None) -> Moc
     return Mock(items=nodes, metadata=metadata)
 
 
-def _mock_pod(name: str, phase: str = "Running") -> Mock:
+def _mock_container(name: str) -> Mock:
+    container: Mock = Mock()
+    container.name = name
+    return container
+
+
+def _mock_pod(
+    name: str, phase: str = "Running", containers: tuple[str, ...] = ("app",), deleting: bool = False
+) -> Mock:
     pod: Mock = Mock()
     pod.metadata.name = name
+    pod.metadata.deletion_timestamp = "2026-11-17T00:00:00Z" if deleting else None
     pod.status.phase = phase
+    pod.spec.containers = [_mock_container(container) for container in containers]
     return pod
 
 
@@ -58,7 +68,7 @@ class TestListNodes(unittest.TestCase):
         self.assertEqual(nodes[0].name, "node-1")
         self.assertEqual(nodes[0].status, NodeConditionStatus.READY)
         self.assertIsNone(next_token)
-        mock_api.list_node.assert_called_once_with()
+        mock_api.list_node.assert_called_once_with(label_selector=None, limit=None, _continue=None)
 
     def test_returns_not_ready_status(self) -> None:
         mock_api: Mock = Mock(spec=CoreV1Api)
@@ -74,7 +84,7 @@ class TestListNodes(unittest.TestCase):
 
         list_nodes(mock_api, label_selector="role=worker")
 
-        mock_api.list_node.assert_called_once_with(label_selector="role=worker")
+        mock_api.list_node.assert_called_once_with(label_selector="role=worker", limit=None, _continue=None)
 
     def test_passes_limit_and_continue(self) -> None:
         mock_api: Mock = Mock(spec=CoreV1Api)
@@ -83,7 +93,7 @@ class TestListNodes(unittest.TestCase):
         _, next_token = list_nodes(mock_api, limit=1, _continue="start-abc")
 
         self.assertEqual(next_token, "next-abc")
-        mock_api.list_node.assert_called_once_with(limit=1, _continue="start-abc")
+        mock_api.list_node.assert_called_once_with(label_selector=None, limit=1, _continue="start-abc")
 
     def test_returns_unknown_when_no_conditions(self) -> None:
         mock_api: Mock = Mock(spec=CoreV1Api)
@@ -137,7 +147,27 @@ class TestListPods(unittest.TestCase):
         self.assertEqual(pods[0].name, "pod-1")
         self.assertEqual(pods[0].phase, PodPhase.RUNNING)
         self.assertIsNone(next_token)
-        mock_api.list_namespaced_pod.assert_called_once_with(namespace="default")
+        mock_api.list_namespaced_pod.assert_called_once_with(
+            namespace="default", label_selector=None, limit=None, _continue=None
+        )
+
+    def test_returns_container_names_in_spec_order(self) -> None:
+        mock_api: Mock = Mock(spec=CoreV1Api)
+        mock_api.list_namespaced_pod.return_value = _mock_pod_list(
+            [_mock_pod("pod-1", containers=("workspace", "ws-proxy"))]
+        )
+
+        pods, _ = list_pods(mock_api, namespace="default")
+
+        self.assertEqual(pods[0].containers, ("workspace", "ws-proxy"))
+
+    def test_marks_the_pod_being_deleted(self) -> None:
+        mock_api: Mock = Mock(spec=CoreV1Api)
+        mock_api.list_namespaced_pod.return_value = _mock_pod_list([_mock_pod("old", deleting=True), _mock_pod("new")])
+
+        pods, _ = list_pods(mock_api, namespace="default")
+
+        self.assertEqual([(pod.name, pod.deleting) for pod in pods], [("old", True), ("new", False)])
 
     def test_passes_label_selector(self) -> None:
         mock_api: Mock = Mock(spec=CoreV1Api)
@@ -145,7 +175,9 @@ class TestListPods(unittest.TestCase):
 
         list_pods(mock_api, namespace="default", label_selector="app=web")
 
-        mock_api.list_namespaced_pod.assert_called_once_with(namespace="default", label_selector="app=web")
+        mock_api.list_namespaced_pod.assert_called_once_with(
+            namespace="default", label_selector="app=web", limit=None, _continue=None
+        )
 
     def test_passes_limit_and_continue(self) -> None:
         mock_api: Mock = Mock(spec=CoreV1Api)
@@ -154,7 +186,9 @@ class TestListPods(unittest.TestCase):
         _, next_token = list_pods(mock_api, namespace="default", limit=1, _continue="start-xyz")
 
         self.assertEqual(next_token, "next-xyz")
-        mock_api.list_namespaced_pod.assert_called_once_with(namespace="default", limit=1, _continue="start-xyz")
+        mock_api.list_namespaced_pod.assert_called_once_with(
+            namespace="default", label_selector=None, limit=1, _continue="start-xyz"
+        )
 
     def test_returns_unknown_phase_for_unrecognized_value(self) -> None:
         mock_api: Mock = Mock(spec=CoreV1Api)
@@ -181,6 +215,7 @@ class TestGetPod(unittest.TestCase):
 
         self.assertEqual(result.name, "pod-1")
         self.assertEqual(result.phase, PodPhase.PENDING)
+        self.assertEqual(result.containers, ("app",))
         mock_api.read_namespaced_pod.assert_called_once_with(name="pod-1", namespace="default")
 
     def test_raises_on_api_error(self) -> None:

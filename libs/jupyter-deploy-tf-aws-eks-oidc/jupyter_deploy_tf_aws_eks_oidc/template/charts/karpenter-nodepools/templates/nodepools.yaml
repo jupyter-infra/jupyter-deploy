@@ -2,6 +2,9 @@
 # Routing pool: always-on, conservative consolidation, small instances.
 # Workspace pools: scale-to-zero, aggressive consolidation, diverse instances.
 # Both carry taints so only pods with matching tolerations can land here.
+# A workspace pool may set a per-pool role (label + taint value) so that only
+# workspace templates tolerating that role reach it — this is what keeps CPU
+# workspaces off GPU nodes and GPU workspaces on nodes that advertise a device.
 #
 # Disruption budget: nodes: "1" (absolute, not percentage).
 # Karpenter applies the MINIMUM of all active budgets. A percentage budget
@@ -63,7 +66,15 @@ spec:
   template:
     metadata:
       labels:
-        jupyter-deploy/role: workspaces
+        # Default preserves the exact pre-GPU bytes: Karpenter hashes
+        # spec.template, so any change here drift-replaces the pool's nodes
+        # and restarts every workspace on them. Set values render quoted: an
+        # unquoted role like "on" would parse as a YAML boolean and fail apply.
+        jupyter-deploy/role: {{ if .role }}{{ .role | quote }}{{ else }}workspaces{{ end }}
+        {{- if .gpu }}
+        # Satisfies the NVIDIA device plugin's default nodeAffinity without NFD.
+        nvidia.com/gpu.present: "true"
+        {{- end }}
     spec:
       nodeClassRef:
         group: karpenter.k8s.aws
@@ -71,16 +82,21 @@ spec:
         name: {{ .name }}
       taints:
         - key: jupyter-deploy/role
-          value: workspaces
+          value: {{ if .role }}{{ .role | quote }}{{ else }}workspaces{{ end }}
           effect: NoSchedule
       expireAfter: {{ $.Values.expireAfter }}
       requirements:
         - key: karpenter.k8s.aws/instance-family
           operator: In
           values: {{ .instanceFamilies | toJson }}
+        {{- /* Accelerator families ship sizes above this allowlist (p4d.24xlarge =
+             96 vCPUs), so it would block their provisioning (#351). Per-node size
+             is deliberately unbounded on accelerator pools (#352 review). */}}
+        {{- if not .gpu }}
         - key: karpenter.k8s.aws/instance-cpu
           operator: In
           values: ["2", "4", "8", "16", "32"]
+        {{- end }}
         - key: karpenter.sh/capacity-type
           operator: In
           values: ["on-demand"]
@@ -90,6 +106,9 @@ spec:
   limits:
     cpu: {{ .maxCpu | quote }}
     memory: {{ .maxMemory | quote }}
+    {{- if .maxGpus }}
+    nvidia.com/gpu: {{ .maxGpus | quote }}
+    {{- end }}
   disruption:
     # WhenEmpty (not WhenEmptyOrUnderutilized): workspace pods carry no PDB and
     # no karpenter.sh/do-not-disrupt annotation, so underutilized-consolidation

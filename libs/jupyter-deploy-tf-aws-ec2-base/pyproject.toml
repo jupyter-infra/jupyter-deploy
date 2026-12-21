@@ -1,12 +1,13 @@
 [project]
 name = "jupyter-deploy-tf-aws-ec2-base"
-version = "0.5.3"
+version = "0.7.2"
 description = "Base terraform template to deploy a JupyterLab application on an AWS EC2 instance."
 readme = "README.md"
 authors = [
     { name = "Jonathan Guinegagne", email = "jggg@amazon.com" },
     { name = "Michael Chin", email = "chnmch@amazon.com" },
-    { name = "Brian Granger", email = "brgrange@amazon.com" },
+    { name = "Brian Granger", email = "ellisonbg@gmail.com" },
+    { name = "Andrii Ieroshenko", email = "aieroshe@amazon.com" },
 ]
 requires-python = ">=3.12"
 dependencies = [
@@ -14,12 +15,15 @@ dependencies = [
     "boto3-stubs",
     "mypy-boto3-ec2",
     "mypy-boto3-ecr",
+    "mypy-boto3-efs",
     "mypy-boto3-eks",
     "mypy-boto3-elbv2",
+    "mypy-boto3-fsx",
     "mypy-boto3-inspector2",
     "mypy-boto3-resourcegroupstaggingapi",
     "mypy-boto3-ssm",
     "mypy-boto3-s3",
+    "mypy-boto3-s3files",
     "mypy-boto3-dynamodb",
     "mypy-boto3-sts",
     "mypy-boto3-secretsmanager",
@@ -101,6 +105,7 @@ testpaths = [
 markers = [
     "e2e: End-to-end tests using playwright (deselect with '-m \"not e2e\"')",
     "cli: Non-mutating CLI tests for release validation (select with '-m cli')",
+    "gpu: Mutating tests that provision a GPU instance (deselect with '-m \"not gpu\"')",
 ]
 
 [tool.coverage.run]

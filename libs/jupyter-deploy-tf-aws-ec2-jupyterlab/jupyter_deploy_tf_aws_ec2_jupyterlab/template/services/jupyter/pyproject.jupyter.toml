@@ -1,0 +1,8 @@
+[project]
+name = "jupyter"
+version = "0.2.2"
+description = "A basic single-user JupyterLab image"
+requires-python = ">=3.12"
+dependencies = [
+    "jupyterlab>=4.6",
+]

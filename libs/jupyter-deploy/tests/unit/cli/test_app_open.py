@@ -5,7 +5,13 @@ from unittest.mock import Mock, patch
 from typer.testing import CliRunner
 
 from jupyter_deploy.cli.app import runner as app_runner
-from jupyter_deploy.exceptions import OpenWebBrowserError, UrlNotAvailableError, UrlNotSecureError
+from jupyter_deploy.exceptions import (
+    CommandNotImplementedError,
+    OpenWebBrowserError,
+    OptionalParameterNotSupportedError,
+    UrlNotAvailableError,
+    UrlNotSecureError,
+)
 
 
 class TestOpenCommand(unittest.TestCase):
@@ -50,7 +56,7 @@ class TestOpenCommand(unittest.TestCase):
 
         self.assertEqual(result.exit_code, 0)
         mock_project_ctx_manager.assert_called_once_with(None)
-        mock_open_fns["open"].assert_called_once_with(name=None, scope=None)
+        mock_open_fns["open"].assert_called_once_with(name=None, scope=None, detached=False, idle_timeout_seconds=None)
 
     @patch("jupyter_deploy.cli.app.OpenHandler")
     @patch("jupyter_deploy.cmd_utils.project_dir")
@@ -64,7 +70,7 @@ class TestOpenCommand(unittest.TestCase):
 
         self.assertEqual(result.exit_code, 0)
         mock_project_ctx_manager.assert_called_once_with(Path("/custom/path"))
-        mock_open_fns["open"].assert_called_once_with(name=None, scope=None)
+        mock_open_fns["open"].assert_called_once_with(name=None, scope=None, detached=False, idle_timeout_seconds=None)
 
     @patch("jupyter_deploy.cli.app.OpenHandler")
     @patch("jupyter_deploy.cmd_utils.project_dir")
@@ -82,7 +88,7 @@ class TestOpenCommand(unittest.TestCase):
         result = runner.invoke(app_runner.app, ["open"])
 
         self.assertEqual(result.exit_code, 1)
-        mock_open_fns["open"].assert_called_once_with(name=None, scope=None)
+        mock_open_fns["open"].assert_called_once_with(name=None, scope=None, detached=False, idle_timeout_seconds=None)
         self.assertIn("Failed to open URL in browser", result.output)
 
     @patch("jupyter_deploy.cli.app.OpenHandler")
@@ -277,7 +283,7 @@ class TestOpenCommand(unittest.TestCase):
         result = runner.invoke(app_runner.app, ["open"])
 
         self.assertNotEqual(result.exit_code, 0)
-        mock_open_fns["open"].assert_called_once_with(name=None, scope=None)
+        mock_open_fns["open"].assert_called_once_with(name=None, scope=None, detached=False, idle_timeout_seconds=None)
 
     @patch("jupyter_deploy.cli.app.OpenHandler")
     @patch("jupyter_deploy.cmd_utils.project_dir")
@@ -302,6 +308,23 @@ class TestOpenCommand(unittest.TestCase):
         self.assertIn("jd config", result.output)
         self.assertIn("jd up", result.output)
         # Should NOT display "Having trouble?" hint
+        self.assertNotIn("Having trouble?", result.output)
+
+    @patch("jupyter_deploy.cli.app.OpenHandler")
+    @patch("jupyter_deploy.cmd_utils.project_dir")
+    def test_open_command_not_implemented_skips_troubleshooting(
+        self, mock_project_ctx_manager: Mock, mock_open_handler_cls: Mock
+    ) -> None:
+        """When open is not implemented, print only the error, not the 'Having trouble?' hint."""
+        mock_open_handler_instance, mock_open_fns = self.get_mock_open_handler()
+        mock_open_fns["open"].side_effect = CommandNotImplementedError("open")
+        mock_open_handler_cls.return_value = mock_open_handler_instance
+
+        runner = CliRunner()
+        result = runner.invoke(app_runner.app, ["open"])
+
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn("'open' command is not supported by this project's template", result.output)
         self.assertNotIn("Having trouble?", result.output)
 
     @patch("jupyter_deploy.cli.app.OpenHandler")
@@ -358,7 +381,9 @@ class TestOpenCommand(unittest.TestCase):
         result = runner.invoke(app_runner.app, ["open", "--server-name", "my-ws"])
 
         self.assertEqual(result.exit_code, 0)
-        mock_open_fns["open"].assert_called_once_with(name="my-ws", scope=None)
+        mock_open_fns["open"].assert_called_once_with(
+            name="my-ws", scope=None, detached=False, idle_timeout_seconds=None
+        )
         self.assertIn("Opening app at:", result.output)
 
     @patch("jupyter_deploy.cli.app.OpenHandler")
@@ -375,7 +400,9 @@ class TestOpenCommand(unittest.TestCase):
         result = runner.invoke(app_runner.app, ["open", "--server-name", "my-ws", "--scope", "team-a"])
 
         self.assertEqual(result.exit_code, 0)
-        mock_open_fns["open"].assert_called_once_with(name="my-ws", scope="team-a")
+        mock_open_fns["open"].assert_called_once_with(
+            name="my-ws", scope="team-a", detached=False, idle_timeout_seconds=None
+        )
 
     @patch("jupyter_deploy.cli.app.OpenHandler")
     @patch("jupyter_deploy.cmd_utils.project_dir")
@@ -390,7 +417,52 @@ class TestOpenCommand(unittest.TestCase):
         result = runner.invoke(app_runner.app, ["open", "--scope", "team-a"])
 
         self.assertEqual(result.exit_code, 0)
-        mock_open_fns["open"].assert_called_once_with(name=None, scope="team-a")
+        mock_open_fns["open"].assert_called_once_with(
+            name=None, scope="team-a", detached=False, idle_timeout_seconds=None
+        )
+
+    # --- Detached flag + wait() (proxy delegation lives in OpenHandler) ---
+
+    @patch("jupyter_deploy.cli.app.OpenHandler")
+    @patch("jupyter_deploy.cmd_utils.project_dir")
+    def test_open_command_passes_detached_flag(self, mock_project_ctx: Mock, mock_open_handler_cls: Mock) -> None:
+        """`jd open -d` threads detached=True into the handler (proxy templates run in the background)."""
+        mock_open_handler_instance, mock_open_fns = self.get_mock_open_handler()
+        mock_open_handler_cls.return_value = mock_open_handler_instance
+
+        result = CliRunner().invoke(app_runner.app, ["open", "-d"])
+
+        self.assertEqual(result.exit_code, 0)
+        mock_open_fns["open"].assert_called_once_with(name=None, scope=None, detached=True, idle_timeout_seconds=None)
+
+    @patch("jupyter_deploy.cli.app.OpenHandler")
+    @patch("jupyter_deploy.cmd_utils.project_dir")
+    def test_open_command_calls_wait(self, mock_project_ctx: Mock, mock_open_handler_cls: Mock) -> None:
+        """open() blocks on a foreground proxy via handler.wait() (no-op for public-URL templates)."""
+        mock_open_handler_instance, _ = self.get_mock_open_handler()
+        mock_open_handler_cls.return_value = mock_open_handler_instance
+
+        result = CliRunner().invoke(app_runner.app, ["open"])
+
+        self.assertEqual(result.exit_code, 0)
+        mock_open_handler_instance.wait.assert_called_once_with()
+
+    @patch("jupyter_deploy.cli.app.OpenHandler")
+    @patch("jupyter_deploy.cmd_utils.project_dir")
+    def test_open_command_surfaces_detached_not_supported(
+        self, mock_project_ctx: Mock, mock_open_handler_cls: Mock
+    ) -> None:
+        """An OptionalParameterNotSupportedError (open -d on a URL template) exits non-zero cleanly."""
+        mock_open_handler_instance, mock_open_fns = self.get_mock_open_handler()
+        mock_open_fns["open"].side_effect = OptionalParameterNotSupportedError(
+            "--detached", "templates reached through the local proxy"
+        )
+        mock_open_handler_cls.return_value = mock_open_handler_instance
+
+        result = CliRunner().invoke(app_runner.app, ["open", "-d"])
+
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("--detached", result.output)
 
     # --- Multi-tenant troubleshooting hints ---
 
@@ -492,3 +564,34 @@ class TestOpenCommand(unittest.TestCase):
 
         self.assertEqual(result.exit_code, 0)
         self.assertNotIn("Having trouble?", result.output)
+
+
+class TestOpenIdleTimeoutFlag(unittest.TestCase):
+    """`jd open --idle-timeout-seconds` reaches the handler verbatim.
+
+    The handler decides whether the combination is legal (it rejects the flag without -d); the CLI's
+    job is only to pass the value through without reinterpreting it — 0 in particular, which means
+    "never auto-shut down" and must not be collapsed into "unset".
+    """
+
+    @patch("jupyter_deploy.cli.app.OpenHandler")
+    @patch("jupyter_deploy.cmd_utils.project_dir")
+    def test_passes_idle_timeout_with_detached(self, _project_dir: Mock, mock_open_handler_cls: Mock) -> None:
+        handler, fns = TestOpenCommand().get_mock_open_handler()
+        mock_open_handler_cls.return_value = handler
+
+        result = CliRunner().invoke(app_runner.app, ["open", "-d", "--proxy-idle-timeout-seconds", "60"])
+
+        self.assertEqual(result.exit_code, 0)
+        fns["open"].assert_called_once_with(name=None, scope=None, detached=True, idle_timeout_seconds=60.0)
+
+    @patch("jupyter_deploy.cli.app.OpenHandler")
+    @patch("jupyter_deploy.cmd_utils.project_dir")
+    def test_passes_explicit_zero(self, _project_dir: Mock, mock_open_handler_cls: Mock) -> None:
+        handler, fns = TestOpenCommand().get_mock_open_handler()
+        mock_open_handler_cls.return_value = handler
+
+        result = CliRunner().invoke(app_runner.app, ["open", "-d", "--proxy-idle-timeout-seconds", "0"])
+
+        self.assertEqual(result.exit_code, 0)
+        fns["open"].assert_called_once_with(name=None, scope=None, detached=True, idle_timeout_seconds=0.0)

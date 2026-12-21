@@ -480,6 +480,9 @@ class EndToEndDeployment:
 
     def get_variables_yaml_path(self) -> Path:
         """Get the path to the variables.yaml file."""
+        # project_dir only exists once the suite config is loaded; an override writer may be the
+        # first call on a fresh deployment object (idempotent, like the `cli` property).
+        self.suite_config.load()
         return self.suite_config.project_dir / jd_constants.VARIABLES_FILENAME
 
     def get_variables_config(self) -> JupyterDeployVariablesConfig:
@@ -529,20 +532,55 @@ class EndToEndDeployment:
             Keep value typed as Any instead of str to preserve proper YAML types.
             For example, passing int 50 writes as `50`, not `'50'` in YAML.
         """
+        self._update_variables_yaml_section("overrides", key, value)
+
+    def update_required_value(self, key: str, value: Any) -> None:
+        """Update a single value in variables.yaml's `required` section.
+
+        For variables a template declares as required rather than defaulted. Writing such a key
+        into `overrides` instead makes `jd config` fail with a definition conflict, so the section
+        a variable lives in is not interchangeable.
+
+        Prefer a `jd config` flag where one expresses the change. This exists for the values a flag
+        cannot reach: a list cannot be emptied by repeating its flag, and an empty string argument
+        does not round-trip.
+
+        Args:
+            key: The required key to update (e.g., "oauth_allowed_usernames")
+            value: The new value to set (any type - preserves int, str, bool, etc.)
+        """
+        self._update_variables_yaml_section("required", key, value)
+
+    def delete_override_value(self, key: str) -> None:
+        """Remove a key from the overrides section of variables.yaml, the inverse of update_override_value."""
+        variables_yaml = self.get_variables_yaml_path()
+        with open(variables_yaml) as f:
+            config = yaml.safe_load(f)
+
+        overrides = config.get("overrides") or {}
+        overrides.pop(key, None)
+        config["overrides"] = overrides
+        self._write_variables_yaml(variables_yaml, config)
+
+    def _update_variables_yaml_section(self, section: str, key: str, value: Any) -> None:
+        """Set one key inside one top-level section of variables.yaml, preserving comments."""
         variables_yaml = self.get_variables_yaml_path()
 
         # Read current config
         with open(variables_yaml) as f:
             config = yaml.safe_load(f)
 
-        # Ensure overrides section exists
-        if "overrides" not in config:
-            config["overrides"] = {}
+        # Ensure the target section exists
+        if section not in config:
+            config[section] = {}
 
         # Update the specific key
-        config["overrides"][key] = value
+        config[section][key] = value
+        self._write_variables_yaml(variables_yaml, config)
 
-        # Write back with comments preserved, using the correct format for the schema version
+    @staticmethod
+    def _write_variables_yaml(variables_yaml: Path, config: dict[str, Any]) -> None:
+        """Write variables.yaml back with its comments, in the layout of its schema version."""
         schema_version = config.get("schema_version", 1)
         if schema_version >= 2:
             jd_fs_utils.write_yaml_file_with_comments(
@@ -583,6 +621,63 @@ class EndToEndDeployment:
         self.cli.run_command(["jupyter-deploy", "up", "-y"], timeout_seconds=timeout)
         self._has_up_history = True
 
+    def snapshot_overrides(self, keys: list[str]) -> dict[str, Any]:
+        """The current override of each key, None for one that is not set."""
+        return {key: self.read_override_value(key) for key in keys}
+
+    def restore_overrides(self, snapshot: dict[str, Any], timeout_seconds: int | None = None) -> None:
+        """Write the snapshotted overrides back and redeploy.
+
+        A key that was unset is reset instead, which writes its preset default into the override.
+        """
+        reset_args: list[str] = []
+        for key, value in snapshot.items():
+            if value is None:
+                reset_args += ["--reset-variable", key]
+            else:
+                self.update_override_value(key, value)
+        self.ensure_deployed_with(reset_args, timeout_seconds=timeout_seconds)
+
+    def config_refused_with_override(self, key: str, value: Any) -> str:
+        """Write one override, run `jd config` expecting a refusal, and put the override back as it was.
+
+        Returns the refused command's flattened output, for substring assertions on the message.
+        """
+        return self.config_refused_with_overrides({key: value})
+
+    def config_refused_with_overrides(self, overrides: dict[str, Any]) -> str:
+        """Write several overrides, run `jd config` expecting a refusal, and put each override back as it was.
+
+        Returns the refused command's flattened output, for substring assertions on the message.
+        """
+        previous = {key: self.read_override_value(key) for key in overrides}
+        for key, value in overrides.items():
+            self.update_override_value(key, value)
+        try:
+            return self.cli.run_command_expecting_failure(["jupyter-deploy", "config"])
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    self.delete_override_value(key)
+                else:
+                    self.update_override_value(key, value)
+
+    def ensure_deployed_with_overrides(self, overrides: dict[str, Any], timeout_seconds: int | None = None) -> None:
+        """Write each value to the overrides section of variables.yaml, then `jd config` + `jd up`.
+
+        For values a `jd config` flag cannot express, such as a list of maps.
+
+        Args:
+            overrides: Variable name -> value (any type; written as typed YAML)
+            timeout_seconds: Override deploy timeout for this call
+
+        Raises:
+            JDCliError: If configuration or deployment fails
+        """
+        for key, value in overrides.items():
+            self.update_override_value(key, value)
+        self.ensure_deployed_with([], timeout_seconds=timeout_seconds)
+
     def get_str_variable_value(self, variable_name: str) -> str:
         """Call jupyter-deploy show CLI, return the parsed response as str."""
         result = self.cli.run_command(["jupyter-deploy", "show", "--variable", variable_name, "--text"])
@@ -596,6 +691,13 @@ class EndToEndDeployment:
         assert isinstance(value, str), f"Expected str, got {type(value)}"
         return value
 
+    def get_bool_variable_value(self, variable_name: str) -> bool:
+        """Call jupyter-deploy show CLI, return the parsed response as bool."""
+        result = self.cli.run_command(["jupyter-deploy", "show", "--variable", variable_name, "--text"])
+        output = result.stdout.strip().lower()
+        assert output in ("true", "false"), f"Expected a bool, got {output!r}"
+        return output == "true"
+
     def get_list_str_variable_value(self, variable_name: str) -> list[str]:
         """Call jupyter-deploy show CLI, return the parsed response as list[str]."""
         result = self.cli.run_command(["jupyter-deploy", "show", "--variable", variable_name, "--text"])
@@ -604,3 +706,12 @@ class EndToEndDeployment:
         value = ast.literal_eval(output)
         assert isinstance(value, list), f"Expected list, got {type(value)}"
         return value
+
+    def get_list_of_maps_variable_value(self, variable_name: str) -> list[dict[str, str]]:
+        """Call jupyter-deploy show CLI, return the parsed response as list[dict[str, str]]."""
+        result = self.cli.run_command(["jupyter-deploy", "show", "--variable", variable_name, "--text"])
+        value = ast.literal_eval(result.stdout.strip())
+        assert isinstance(value, list) and all(isinstance(v, dict) for v in value), (
+            f"Expected list of maps, got {value!r}"
+        )
+        return [dict(v) for v in value]

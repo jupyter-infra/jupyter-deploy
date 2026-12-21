@@ -14,6 +14,12 @@ Or with pip:
 pip install "jupyter-deploy[aws,k8s]" jupyter-deploy-tf-aws-eks-oidc
 ```
 
+`jupyter-deploy` also needs these tools installed locally; `jd config` prompts you to install any that are missing:
+[Terraform](https://developer.hashicorp.com/terraform/install) (>= 1.5.7),
+the [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html),
+[kubectl](https://kubernetes.io/docs/tasks/tools/), [Helm](https://helm.sh/docs/intro/install/)
+and [yq](https://github.com/mikefarah/yq#install).
+
 ## Project setup
 
 ```bash
@@ -22,8 +28,6 @@ cd my-eks-deployment
 
 jd init . -E terraform -P aws -I eks -T oidc
 ```
-
-Consider making `my-eks-deployment` a git repository.
 
 ## Configure and deploy
 
@@ -52,6 +56,15 @@ jd cluster login
 
 The web UI at the root of your domain lets users manage workspaces from the browser
 and download a `kubectl` setup script — see [Web UI](web-ui.md).
+
+The card a user picks decides who uses the workspace. A workspace from the **JupyterLab** card is
+private: only its owner opens and manages it. A workspace from the **JupyterLab (shared)** card, which
+deployers can turn off with `enable_shared_workspaces`, is shared: every member of the namespace opens
+and manages it. Deployers add cards of their own in `workspace_templates`: `access: shared` makes a
+card shared.
+
+With `enable_default_vscode_app` set to `true`, users also open workspaces in **VS Code**, **Cursor** or
+**Kiro** over SSH with the `kubectl workspace` plugin; see [Remote Access](remote-access.md).
 
 ```bash
 # open the web UI

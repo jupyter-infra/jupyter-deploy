@@ -1,0 +1,10 @@
+apiVersion: workspace.jupyter.org/v1alpha1
+kind: Workspace
+metadata:
+  name: e2e-ns-small-b
+  namespace: e2e-ns-b
+spec:
+  displayName: "E2E NS Small B"
+  desiredStatus: Running
+  templateRef:
+    name: e2e-cpu-small

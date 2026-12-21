@@ -2,29 +2,61 @@
 
 import os
 from collections.abc import Generator
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 import pytest
 from pytest_jupyter_deploy.deployment import EndToEndDeployment
+from pytest_jupyter_deploy.kubernetes.kubectl import resource_absent
 from pytest_jupyter_deploy.plugin import handle_browser_context_args
 from pytest_jupyter_deploy.workspaces.kubectl import (
     kubectl_apply_workspace,
     kubectl_delete_workspace,
+    kubectl_poll_workspace_status,
 )
+from pytest_jupyter_deploy.workspaces.template import get_min_idle_timeout, set_min_idle_timeout
 
-WORKSPACE_NAMESPACE = "default"
-WORKSPACES_DIR = Path(__file__).parent / "workspaces"
+from .constants import (
+    ADMIN_WORKSPACES,
+    DEFAULT_WORKSPACE_TEMPLATE,
+    GPU_NODEPOOL,
+    IMPERSONATED_USER,
+    NS_A,
+    NS_B,
+    NS_ONLY_A_TEAM,
+    NS_ONLY_B_TEAM,
+    NS_ONLY_DEFAULT_TEAM,
+    NS_SMALL_TEMPLATE,
+    NS_SMALL_TEMPLATE_CONFIG,
+    SEEDED_WORKSPACES,
+    VSCODE_TEMPLATE_NAME,
+    WORKSPACE_NAMESPACE,
+    WORKSPACES_DIR,
+)
+from .overrides import offered_cards, pools_offering
 
-# Synthetic user for impersonated workspaces (uses github: prefix to match Dex OIDC claims)
-IMPERSONATED_USER = "github:e2e-other-user"
 
-# Admin workspaces (created as the admin IAM identity)
-ADMIN_WORKSPACES = ["e2e-jupyterlab-admin-public"]
+def pytest_configure(config: pytest.Config) -> None:
+    # The shared storage window runs outside the main mutating CI job: it creates and deletes
+    # a file system of each type, which takes longer than that job's budget allows.
+    config.addinivalue_line(
+        "markers",
+        "shared_storage: mark test as exercising the shared file systems (EFS, FSx, S3 Files) and S3 mounts; "
+        "selected by the shared storage CI job",
+    )
 
-# Workspaces created via impersonation during cluster seeding
-SEEDED_WORKSPACES = ["e2e-jupyterlab-other-public", "e2e-jupyterlab-other-private"]
+
+@pytest.fixture
+def gpu_pool_required(e2e_deployment: EndToEndDeployment, kubernetes_cluster_login: None) -> None:
+    """Skip the test unless the deployment currently has the GPU pool.
+
+    JD_E2E_GPU_ENABLED alone does not imply the pool exists: CI sets it against
+    deployments with enable_default_gpu_pool off, and the GPU module enables
+    the pool itself.
+    """
+    e2e_deployment.ensure_deployed()
+    if resource_absent("nodepools.karpenter.sh", GPU_NODEPOOL):
+        pytest.skip("Deployment does not have the workspace-gpu NodePool (enable_default_gpu_pool off)")
 
 
 def _get_impersonation_group() -> str | None:
@@ -39,6 +71,15 @@ def _get_impersonation_group() -> str | None:
     if org and team:
         return f"github:{org}:{team}"
     return None
+
+
+@pytest.fixture(scope="session")
+def impersonation_group() -> str:
+    """The RBAC team's group for --as-group, github:<org>:<team>; skips when the env vars are unset."""
+    group = _get_impersonation_group()
+    if not group:
+        pytest.skip("JD_E2E_ORG and JD_E2E_RBAC_TEAM required to impersonate a team member")
+    return group
 
 
 def pytest_collection_modifyitems(items: list) -> None:
@@ -56,7 +97,7 @@ def browser_context_args(browser_context_args: dict[str, Any], request: pytest.F
 
 @pytest.fixture(scope="session")
 def seeded_cluster(
-    kubernetes_cluster_login: None, e2e_deployment: EndToEndDeployment
+    kubernetes_cluster_login: None, e2e_deployment: EndToEndDeployment, impersonation_group: str
 ) -> Generator[dict[str, list[str]], None, None]:
     """Seed the cluster with admin and impersonated workspaces.
 
@@ -71,9 +112,7 @@ def seeded_cluster(
     deleted by tests. Tests in test_workspace.py use separate, self-contained
     workspace names (e2e-ws-*) with their own create/delete lifecycle.
     """
-    group = _get_impersonation_group()
-    if not group:
-        pytest.skip("JD_E2E_ORG and JD_E2E_RBAC_TEAM required for cluster seeding")
+    group = impersonation_group
 
     created: dict[str, list[str]] = {"admin": [], "seeded": []}
 
@@ -129,9 +168,149 @@ def eks_domain(getting_started_url: str) -> str:
 
 @pytest.fixture(scope="session")
 def shared_namespace(e2e_deployment: EndToEndDeployment) -> str:
-    """Return the shared namespace where templates + access strategies live."""
+    """Return the shared namespace where the access strategies live."""
     e2e_deployment.ensure_deployed()
     result = e2e_deployment.cli.run_command(
         ["jupyter-deploy", "show", "--output", "workspace_shared_namespace", "--text"]
     )
     return result.stdout.strip()
+
+
+@pytest.fixture(scope="session")
+def default_workspace_namespace(e2e_deployment: EndToEndDeployment) -> str:
+    """Return the default workspace namespace, which holds its own copy of the templates."""
+    e2e_deployment.ensure_deployed()
+    result = e2e_deployment.cli.run_command(["jupyter-deploy", "show", "--output", "server_default_scope", "--text"])
+    return result.stdout.strip()
+
+
+@pytest.fixture(scope="module")
+def relaxed_idle_floor(kubernetes_cluster_login: None, default_workspace_namespace: str) -> Generator[None, None, None]:
+    """Lower the default template's idle-timeout floor to 1 minute for a test.
+
+    The floor (spec.idleShutdownOverrides.minIdleTimeoutInMinutes) is an
+    IaC-managed value that the operator's validating webhook enforces: a Workspace
+    with a sub-floor idle timeout is rejected at admission. Idle-shutdown tests need
+    a 1-minute timeout, so this patches the live template down to 1 and restores the
+    original floor on teardown — making the test self-contained rather than
+    dependent on the deployment having been created with a low floor. Pairs with the
+    fast_idle_operator fixture, which speeds up the operator poll interval the same way.
+    """
+    original = get_min_idle_timeout(DEFAULT_WORKSPACE_TEMPLATE, default_workspace_namespace)
+    set_min_idle_timeout(DEFAULT_WORKSPACE_TEMPLATE, default_workspace_namespace, 1)
+    try:
+        yield
+    finally:
+        set_min_idle_timeout(DEFAULT_WORKSPACE_TEMPLATE, default_workspace_namespace, original)
+
+
+@pytest.fixture(scope="module")
+def coding_agents_workspace(
+    e2e_deployment: EndToEndDeployment, kubernetes_cluster_login: None
+) -> Generator[str, None, None]:
+    """A workspace created in the default namespace once Bedrock is enabled there.
+
+    Enables Bedrock first if the deployment has it off, globally or for the default
+    namespace's entry. The workspace is created afterwards because the operator only
+    assigns the service account and the template env at creation: a workspace older
+    than the configuration would never get credentials.
+    """
+    e2e_deployment.ensure_deployed()
+    enabled = e2e_deployment.get_bool_variable_value("workspace_bedrock_enabled")
+    namespaces = e2e_deployment.get_list_of_maps_variable_value("workspace_namespaces")
+    opted_out = any(e["name"] == WORKSPACE_NAMESPACE and e.get("bedrock") == "false" for e in namespaces)
+    # Not a mutating case, though this branch redeploys and does not restore: Bedrock in the
+    # default namespace is the template's default, so this only puts back the configuration
+    # the tests are written against. CI deployments never take it; it catches a local project
+    # whose owner turned Bedrock off, which would otherwise fail every case below.
+    if not enabled or opted_out:
+        overrides: dict[str, Any] = {"workspace_bedrock_enabled": True}
+        if opted_out:
+            overrides["workspace_namespaces"] = [
+                {k: v for k, v in e.items() if not (e["name"] == WORKSPACE_NAMESPACE and k == "bedrock")}
+                for e in namespaces
+            ]
+        e2e_deployment.ensure_deployed_with_overrides(overrides)
+
+    name = "e2e-coding-agents"
+    kubectl_apply_workspace(name, WORKSPACES_DIR)
+    try:
+        kubectl_poll_workspace_status(name, "Running", namespace=WORKSPACE_NAMESPACE, timeout_s=600)
+        e2e_deployment.cli.wait_for_workspace_pod_exec_ready(name, scope=WORKSPACE_NAMESPACE, timeout_s=60)
+        yield name
+    finally:
+        kubectl_delete_workspace(name, namespace=WORKSPACE_NAMESPACE)
+
+
+# ── Workspace namespaces ──────────────────────────────────────────────────────
+
+# The variables the workspace-namespace modules rewrite.
+_NAMESPACE_MAPPING_VARIABLES = ["workspace_namespaces", "workspace_templates", "workspace_nodepools"]
+
+
+def _namespace_entry(
+    name: str, teams: list[str], templates: list[str] | None = None, bedrock: bool = True
+) -> dict[str, str]:
+    entry = {"name": name, "teams": ",".join(dict.fromkeys(teams))}
+    if templates:
+        entry["templates"] = ",".join(templates)
+    if not bedrock:
+        entry["bedrock"] = "false"
+    return entry
+
+
+@pytest.fixture(scope="module")
+def namespace_base_values(e2e_deployment: EndToEndDeployment, restored_namespace_mapping: None) -> dict[str, Any]:
+    """The base workspace_namespaces mapping, plus the template and pool values it needs.
+
+    - default:  every team in oauth_allowed_teams, keeping the cards the empty mapping
+                gives it, so its live workspaces keep their templates
+    - e2e-ns-a: JD_E2E_RBAC_TEAM + a synthetic "only-a" team, also offering e2e-cpu-small and,
+                with the flag on, the VS Code card; e2e-ns-b never lists it
+    - e2e-ns-b: JD_E2E_RBAC_TEAM + a synthetic "only-b" team, opted out of Bedrock
+
+    Also allowlists the synthetic teams (incl. the #409 case's "only-default") in variables.yaml,
+    after restored_namespace_mapping has snapshotted the deployment's own allowlist.
+    """
+    e2e_deployment.ensure_deployed()
+    org, rbac_team = os.environ["JD_E2E_ORG"], f"{os.environ['JD_E2E_ORG']}:{os.environ['JD_E2E_RBAC_TEAM']}"
+    templates = [
+        t
+        for t in e2e_deployment.get_list_of_maps_variable_value("workspace_templates")
+        if t["name"] != NS_SMALL_TEMPLATE
+    ]
+    pools = e2e_deployment.get_list_of_maps_variable_value("workspace_nodepools")
+
+    # default keeps every card the empty mapping gives it: every declared card.
+    offered = [t["name"] for t in templates]
+    vscode_on = VSCODE_TEMPLATE_NAME in offered_cards(e2e_deployment)
+
+    pools_with_small = pools_offering(pools, NS_SMALL_TEMPLATE)
+
+    allowed_teams = e2e_deployment.get_list_str_variable_value("oauth_allowed_teams")
+    synthetic = [f"{org}:{t}" for t in (NS_ONLY_A_TEAM, NS_ONLY_B_TEAM, NS_ONLY_DEFAULT_TEAM)]
+    e2e_deployment.update_required_value("oauth_allowed_teams", [*allowed_teams, *synthetic])
+    return {
+        "workspace_templates": [*templates, NS_SMALL_TEMPLATE_CONFIG],
+        "workspace_nodepools": pools_with_small,
+        "workspace_namespaces": [
+            _namespace_entry("default", allowed_teams, list(dict.fromkeys(offered))),
+            _namespace_entry(
+                NS_A,
+                [rbac_team, f"{org}:{NS_ONLY_A_TEAM}"],
+                [NS_SMALL_TEMPLATE, *([VSCODE_TEMPLATE_NAME] if vscode_on else [])],
+            ),
+            _namespace_entry(NS_B, [rbac_team, f"{org}:{NS_ONLY_B_TEAM}"], bedrock=False),
+        ],
+    }
+
+
+@pytest.fixture(scope="module")
+def restored_namespace_mapping(e2e_deployment: EndToEndDeployment) -> Generator[None, None, None]:
+    """Snapshot the mapping variables and the allowlist; after the module, restore them and redeploy."""
+    e2e_deployment.ensure_deployed()
+    snapshot = e2e_deployment.snapshot_overrides(_NAMESPACE_MAPPING_VARIABLES)
+    allowed_teams = e2e_deployment.get_list_str_variable_value("oauth_allowed_teams")
+    yield
+    e2e_deployment.update_required_value("oauth_allowed_teams", allowed_teams)
+    e2e_deployment.restore_overrides(snapshot)

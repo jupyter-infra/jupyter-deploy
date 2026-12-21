@@ -4,7 +4,6 @@ required:
   # fill in values below, or run 'jd config' for the interactive experience
   domain: null
   subdomain: null
-  letsencrypt_email: null
   oauth_app_client_id: null
   oauth_allowed_teams: null
 
@@ -17,9 +16,8 @@ overrides:
   # uncomment and change a value to override the default
   # cluster_name_prefix: jupyter-deploy-eks
   # region: us-west-2
-  # kubernetes_version: "1.36"
-  # workspace_rbac_namespaces:
-  #   - default
+  # kubernetes_version: "1.37"
+  # workspace_namespaces: []
   # admin_role_names: []
   # admin_user_names: []
   # cluster_log_retention_days: 30
@@ -28,43 +26,119 @@ overrides:
   # workspace_router_namespace: jupyter-k8s-router
   # workspace_shared_namespace: jupyter-k8s-shared
   # workspace_operator_chart_oci: oci://ghcr.io/jupyter-infra/charts/jupyter-k8s
-  # workspace_operator_chart_version: "0.2.0"
+  # workspace_operator_chart_version: "0.5.1"
   # workspace_router_chart_oci: oci://ghcr.io/jupyter-infra/charts/jupyter-k8s-aws-oidc
-  # workspace_router_chart_version: "0.1.1"
+  # workspace_router_chart_version: "0.3.4"
   # traefik_crd_chart_version: "1.15.0"
-  # cluster_autoscaler_chart_version: "9.58.0"
+  # cluster_autoscaler_chart_version: "9.60.0"
   # enable_component_logging: true
   # component_log_retention_days: 7
   # fluentbit_chart_version: "0.2.0"
-  # workspaces_default_access_type: OwnerOnly
-  # workspaces_default_ownership_type: OwnerOnly
   # workspaces_idle_shutdown_enabled: true
   # workspaces_idle_shutdown_timeout_default: 60
   # workspaces_idle_shutdown_timeout_max: 480
   # workspaces_idle_shutdown_timeout_min: 15
   # workspace_app_jupyterlab_use: true
   # workspace_app_jupyterlab_app_type: jupyterlab
-  # workspace_app_jupyterlab_image_name: jupyterlab-v0.1.0
+  # workspace_app_jupyterlab_image_name: jupyterlab-v0.4.4
   # workspace_app_jupyterlab_image_build: v1
+  # workspace_app_claude_code_version: 2.1.312
+  # workspace_app_codex_version: 0.166.0
+  # workspace_app_vscode_image_name: vscode-v0.4.4
+  # workspace_app_vscode_image_build: v1
+  # workspace_app_ws_proxy_image_name: ws-proxy-v0.4.4
+  # workspace_app_ws_proxy_image_build: v1
+  # workspace_bedrock_enabled: true
+  # workspace_bedrock_inference_scope: geo
+  # workspace_bedrock_model_patterns:
+  #   - anthropic.claude-*
+  #   - openai.gpt-*
+  # workspace_volume_snapshots_enabled: true
+  # workspace_volume_snapshot_interval_hours: 24
+  # workspace_volume_snapshot_retain_count: 7
   # platform_instance_types:
   #   - m5.large
   # platform_disk_size_gb: 50
   # platform_min_size: 2
   # platform_max_size: 3
-  # karpenter_version: "1.3.8"
-  # keda_version: "2.16.1"
-  # prometheus_version: "27.0.0"
+  # karpenter_version: "1.15.1"
+  # keda_version: "2.21.0"
+  # prometheus_version: "29.40.0"
   # node_expire_after: "504h"
   # routing_max_cpu: "32"
   # routing_max_memory: 128Gi
   # routing_instance_categories:
   #   - c
   #   - m
-  # routing_instance_generation_min: "5"
+  # routing_instance_generation_min: "6"
   # routing_disk_size_gb: 50
   # workspace_nodepools:
   #   - name: workspace-cpu
+  #     alias: cpu
   #     instance_families: c6i,m6i,r6i,c7i,m7i,r7i
   #     disk_size_gb: "50"
   #     max_cpu: "512"
   #     max_memory: 2048Gi
+  #     templates: jupyterlab
+  #   - name: workspace-gpu
+  #     alias: gpu
+  #     instance_families: g4dn,g5,g6,g6e,g7,g7e
+  #     disk_size_gb: "100"
+  #     max_cpu: "64"
+  #     max_memory: 256Gi
+  #     max_gpus: "4"
+  #     accelerator: nvidia
+  #     role: workspaces-gpu
+  # workspace_templates:
+  #   - name: jupyterlab
+  #     alias: jupyterlab
+  #     display_name: JupyterLab
+  #     description: JupyterLab workspace with persistent EBS storage
+  #   - name: jupyterlab-shared
+  #     alias: jupyterlab-shared
+  #     access: shared
+  #     display_name: JupyterLab (shared)
+  #     description: >-
+  #       Shared JupyterLab workspace that every member of the namespace can open, with persistent EBS storage
+  #   - name: vscode
+  #     alias: vscode
+  #     app: vscode
+  #     display_name: VS Code
+  #     description: Workspace for VS Code, Cursor or Kiro over SSH, with persistent EBS storage
+  #   - name: jupyterlab-gpu
+  #     alias: jupyterlab-gpu
+  #     display_name: JupyterLab GPU
+  #     description: JupyterLab workspace with one NVIDIA GPU and persistent EBS storage
+  #     gpus: "1"
+  #     cpu: "3"
+  #     memory: 12Gi
+  #   - name: jupyterlab-gpu-shared
+  #     alias: jupyterlab-gpu-shared
+  #     access: shared
+  #     display_name: JupyterLab GPU (shared)
+  #     description: >-
+  #       Shared JupyterLab workspace with one NVIDIA GPU that every member of the namespace can open,
+  #       with persistent EBS storage
+  #     gpus: "1"
+  #     cpu: "3"
+  #     memory: 12Gi
+  #   - name: vscode-gpu
+  #     alias: vscode-gpu
+  #     app: vscode
+  #     display_name: VS Code GPU
+  #     description: Workspace for VS Code, Cursor or Kiro over SSH, with one NVIDIA GPU and persistent EBS storage
+  #     gpus: "1"
+  #     cpu: "3"
+  #     memory: 12Gi
+  # workspace_volumes_efs: []
+  # workspace_volumes_s3files: []
+  # workspace_volumes_fsx: []
+  # workspace_storage_fsx_size_gib: 1200
+  # workspace_storage_fsx_throughput_mibps_per_tib: 125
+  # workspace_volumes_s3_owned: []
+  # workspace_volumes_s3_external: []
+  # workspace_shared_storage_termination_protection: enabled
+  # enable_default_gpu_pool: false
+  # enable_shared_workspaces: true
+  # enable_default_vscode_app: false
+  # nvidia_device_plugin_version: "0.20.1"

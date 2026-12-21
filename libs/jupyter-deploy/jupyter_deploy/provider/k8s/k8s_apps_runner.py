@@ -4,7 +4,6 @@ from enum import Enum
 from kubernetes import client
 
 from jupyter_deploy.api.k8s import apps as k8s_apps
-from jupyter_deploy.api.k8s.utils import format_age
 from jupyter_deploy.engine.supervised_execution import DisplayManager
 from jupyter_deploy.enum import StatusCategory
 from jupyter_deploy.exceptions import InstructionNotFoundError
@@ -18,6 +17,7 @@ from jupyter_deploy.provider.resolved_resultdefs import (
     ResolvedInstructionResult,
     StrResolvedInstructionResult,
 )
+from jupyter_deploy.str_utils import format_age
 
 _EMPTY_SUB_COMPONENT = ""
 
@@ -54,13 +54,16 @@ class K8sAppsRunner(InstructionRunner):
         if not status.available:
             status_display = "Degraded"
             status_category = StatusCategory.DEGRADED
-        elif status.ready_replicas < status.total_replicas:
+        elif status.rolling_out or status.ready_replicas < status.desired_replicas:
             status_display = "Updating"
             status_category = StatusCategory.IN_PROGRESS
         else:
             status_display = "Ready"
             status_category = StatusCategory.HEALTHY
-        details = f"{status.ready_replicas}/{status.total_replicas} replicas"
+        # Against spec.replicas: status.replicas counts a rollout's surge pods (1/2 for 1 replica).
+        details = f"{status.ready_replicas}/{status.desired_replicas} replicas"
+        if status.rolling_out:
+            details += ", rollout in progress"
 
         pod_info = k8s_apps.get_deployment_oldest_pod(
             self.apps_api, self.core_api, name=name_arg.value, namespace=scope_arg.value
@@ -93,13 +96,26 @@ class K8sAppsRunner(InstructionRunner):
         self.display_manager.info(f"Getting daemonset status: {name_arg.value}")
         status = k8s_apps.get_daemonset_status(self.apps_api, name=name_arg.value, namespace=scope_arg.value)
 
-        if status.ready:
+        if status.desired_pods == 0:
+            # A DaemonSet can legitimately target zero nodes — e.g. a GPU-only DaemonSet
+            # (dcgm-exporter, nvidia-device-plugin) on a cluster with no GPU nodes up. It
+            # is idle, not failing, so surface it as healthy rather than Degraded (#337).
+            status_display = "Idle"
+            status_category = StatusCategory.HEALTHY
+        elif status.ready:
             status_display = "Ready"
             status_category = StatusCategory.HEALTHY
-        elif status.updated_pods < status.desired_pods:
+        elif status.ready_pods < status.desired_pods:
+            # Some scheduled pods are not ready yet: either a node just scaled up
+            # (Karpenter) and its pod is still starting, or a rolling update is in
+            # flight. Both are the DaemonSet converging, not a failure. The earlier
+            # `updated_pods < desired_pods` check only caught rolling updates and
+            # mislabeled fresh-node scale-ups as Degraded (source of E2E health flakes).
             status_display = "Updating"
             status_category = StatusCategory.IN_PROGRESS
         else:
+            # ready_pods == desired_pods but not all available (e.g. minReadySeconds
+            # not yet elapsed, or pods flapping) — surface a genuinely stuck DaemonSet.
             status_display = "Degraded"
             status_category = StatusCategory.DEGRADED
         details = f"{status.ready_pods}/{status.desired_pods} nodes"

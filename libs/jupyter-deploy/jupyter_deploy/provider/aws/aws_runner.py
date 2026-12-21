@@ -4,12 +4,17 @@ from jupyter_deploy.engine.supervised_execution import DisplayManager
 from jupyter_deploy.exceptions import InstructionNotFoundError
 from jupyter_deploy.provider.aws.aws_ec2_runner import AwsEc2Runner
 from jupyter_deploy.provider.aws.aws_ecr_runner import AwsEcrRunner
+from jupyter_deploy.provider.aws.aws_efs_runner import AwsEfsRunner
 from jupyter_deploy.provider.aws.aws_eks_runner import AwsEksRunner
 from jupyter_deploy.provider.aws.aws_elbv2_runner import AwsElbv2Runner
 from jupyter_deploy.provider.aws.aws_error_handler import aws_error_context_manager
+from jupyter_deploy.provider.aws.aws_fsx_runner import AwsFsxRunner
 from jupyter_deploy.provider.aws.aws_inspector_runner import AwsInspectorRunner
+from jupyter_deploy.provider.aws.aws_s3_runner import AwsS3Runner
+from jupyter_deploy.provider.aws.aws_s3files_runner import AwsS3FilesRunner
 from jupyter_deploy.provider.aws.aws_secretsmanager_runner import AwsSecretsManagerRunner
 from jupyter_deploy.provider.aws.aws_ssm_runner import AwsSsmRunner
+from jupyter_deploy.provider.aws.aws_sts_runner import AwsStsRunner
 from jupyter_deploy.provider.instruction_runner import InstructionRunner
 from jupyter_deploy.provider.resolved_argdefs import ResolvedInstructionArgument
 from jupyter_deploy.provider.resolved_resultdefs import ResolvedInstructionResult
@@ -20,11 +25,16 @@ class AwsService(str, Enum):
 
     EC2 = "ec2"
     ECR = "ecr"
+    EFS = "efs"
     EKS = "eks"
     ELBV2 = "elbv2"
+    FSX = "fsx"
     INSPECTOR2 = "inspector2"
+    S3 = "s3"
+    S3FILES = "s3files"
     SECRETSMANAGER = "secretsmanager"
     SSM = "ssm"
+    STS = "sts"
 
 
 class AwsApiRunner(InstructionRunner):
@@ -70,6 +80,10 @@ class AwsApiRunner(InstructionRunner):
             service_runner = AwsEcrRunner(self.display_manager, region_name=self.region_name)
             self.service_runners[service_name] = service_runner
             return service_runner
+        elif service_name == AwsService.EFS:
+            service_runner = AwsEfsRunner(self.display_manager, region_name=self.region_name)
+            self.service_runners[service_name] = service_runner
+            return service_runner
         elif service_name == AwsService.EKS:
             service_runner = AwsEksRunner(self.display_manager, region_name=self.region_name)
             self.service_runners[service_name] = service_runner
@@ -78,12 +92,28 @@ class AwsApiRunner(InstructionRunner):
             service_runner = AwsElbv2Runner(self.display_manager, region_name=self.region_name)
             self.service_runners[service_name] = service_runner
             return service_runner
+        elif service_name == AwsService.FSX:
+            service_runner = AwsFsxRunner(self.display_manager, region_name=self.region_name)
+            self.service_runners[service_name] = service_runner
+            return service_runner
+        elif service_name == AwsService.S3:
+            service_runner = AwsS3Runner(self.display_manager, region_name=self.region_name)
+            self.service_runners[service_name] = service_runner
+            return service_runner
+        elif service_name == AwsService.S3FILES:
+            service_runner = AwsS3FilesRunner(self.display_manager, region_name=self.region_name)
+            self.service_runners[service_name] = service_runner
+            return service_runner
         elif service_name == AwsService.INSPECTOR2:
             service_runner = AwsInspectorRunner(self.display_manager, region_name=self.region_name)
             self.service_runners[service_name] = service_runner
             return service_runner
         elif service_name == AwsService.SECRETSMANAGER:
             service_runner = AwsSecretsManagerRunner(self.display_manager, region_name=self.region_name)
+            self.service_runners[service_name] = service_runner
+            return service_runner
+        elif service_name == AwsService.STS:
+            service_runner = AwsStsRunner(self.display_manager, region_name=self.region_name)
             self.service_runners[service_name] = service_runner
             return service_runner
 

@@ -1,4 +1,6 @@
+import json
 import unittest
+from datetime import UTC, datetime
 from unittest.mock import ANY, Mock, patch
 
 from jupyter_deploy.api.aws.ec2 import ec2_instance
@@ -536,6 +538,170 @@ class TestWaitForState(unittest.TestCase):
         mock_poll_for_instance_status.assert_called_once()
 
 
+class TestVerifyInstanceStopped(unittest.TestCase):
+    """A gate instruction: it returns the state, or raises so no later step in the sequence runs."""
+
+    @staticmethod
+    def _args() -> dict[str, ResolvedInstructionArgument]:
+        return {"instance_id": StrResolvedInstructionArgument(argument_name="instance_id", value="i-123")}
+
+    @patch("boto3.client")
+    @patch("jupyter_deploy.api.aws.ec2.ec2_instance.verify_instance_stopped")
+    def test_reports_the_state_when_stopped(self, mock_verify: Mock, mock_boto: Mock) -> None:
+        runner = AwsEc2Runner(NullDisplay(), region_name="us-west-2")
+        mock_verify.return_value = Ec2InstanceState.STOPPED
+
+        result = runner._verify_instance_stopped(resolved_arguments=self._args())
+
+        mock_verify.assert_called_once_with(runner.client, instance_id="i-123")
+        self.assertEqual(result["InstanceStateName"].value, "stopped")
+
+    @patch("boto3.client")
+    @patch("jupyter_deploy.api.aws.ec2.ec2_instance.verify_instance_stopped")
+    def test_propagates_the_refusal(self, mock_verify: Mock, mock_boto: Mock) -> None:
+        """The raise IS the mechanism: run_command_sequence stops, so create-snapshot never happens."""
+        runner = AwsEc2Runner(NullDisplay(), region_name="us-west-2")
+        mock_verify.side_effect = IncompatibleHostStateError("still running", hint="Run 'jd host stop'")
+
+        with self.assertRaises(IncompatibleHostStateError):
+            runner.execute_instruction(
+                instruction_name=AwsEc2Instruction.VERIFY_INSTANCE_STOPPED,
+                resolved_arguments=self._args(),
+            )
+
+
+class TestDescribeVolumes(unittest.TestCase):
+    """The translation seam: AWS field names in, provider-neutral ones out."""
+
+    @staticmethod
+    def _run(volumes: list[dict]) -> dict:
+        runner = AwsEc2Runner(NullDisplay(), region_name="us-west-2")
+        with patch(
+            "jupyter_deploy.api.aws.ec2.ebs_volume.describe_volumes_by_tags",
+            Mock(return_value=volumes),
+        ):
+            results = runner.execute_instruction(
+                instruction_name=AwsEc2Instruction.DESCRIBE_VOLUMES,
+                resolved_arguments={
+                    "filter_DeploymentId": StrResolvedInstructionArgument(
+                        argument_name="filter_DeploymentId", value="dep-1"
+                    )
+                },
+            )
+        payload: dict = json.loads(results["Volumes"].value)[0]
+        return payload
+
+    @patch("boto3.client")
+    def test_size_becomes_a_capacity_quantity(self, mock_boto: Mock) -> None:
+        payload = self._run([{"VolumeId": "vol-1", "Size": 30, "State": "in-use"}])
+        self.assertEqual(payload["capacity"], "30Gi")
+        self.assertEqual(payload["state"], "attached")
+
+    @patch("boto3.client")
+    def test_capacity_is_absent_when_aws_reported_no_size(self, mock_boto: Mock) -> None:
+        """Omitted rather than "0Gi": a missing size is not a volume of size zero."""
+        payload = self._run([{"VolumeId": "vol-1", "State": "available"}])
+        self.assertNotIn("capacity", payload)
+        self.assertEqual(payload["state"], "detached")
+
+    @patch("boto3.client")
+    def test_used_is_never_reported(self, mock_boto: Mock) -> None:
+        """EBS exposes no used-bytes API; consumption belongs to a filesystem-stats verb of its own."""
+        self.assertNotIn("used", self._run([{"VolumeId": "vol-1", "Size": 30}]))
+
+
+class TestDescribeSubnets(unittest.TestCase):
+    @patch("boto3.client")
+    def test_maps_each_subnet_to_its_zone(self, mock_boto: Mock) -> None:
+        runner = AwsEc2Runner(NullDisplay(), region_name="us-west-2")
+        describe: Mock = Mock(
+            return_value=[
+                {"SubnetId": "subnet-1", "AvailabilityZone": "us-west-2a"},
+                {"SubnetId": "subnet-2", "AvailabilityZone": "us-west-2b"},
+            ]
+        )
+        with patch("jupyter_deploy.api.aws.ec2.ec2_subnet.describe_subnets", describe):
+            results = runner.execute_instruction(
+                instruction_name=AwsEc2Instruction.DESCRIBE_SUBNETS,
+                resolved_arguments={
+                    "vpc_id": StrResolvedInstructionArgument(argument_name="vpc_id", value="vpc-1"),
+                    "subnet_ids": StrResolvedInstructionArgument(
+                        argument_name="subnet_ids", value="subnet-1, subnet-2"
+                    ),
+                },
+            )
+
+        describe.assert_called_once_with(runner.client, "vpc-1", ["subnet-1", "subnet-2"])
+        self.assertEqual(json.loads(results["SubnetZones"].value), {"subnet-1": "us-west-2a", "subnet-2": "us-west-2b"})
+
+    @patch("boto3.client")
+    def test_no_subnet_is_an_empty_map(self, mock_boto: Mock) -> None:
+        runner = AwsEc2Runner(NullDisplay(), region_name="us-west-2")
+        with patch("jupyter_deploy.api.aws.ec2.ec2_subnet.describe_subnets", Mock(return_value=[])):
+            results = runner.execute_instruction(
+                instruction_name=AwsEc2Instruction.DESCRIBE_SUBNETS,
+                resolved_arguments={
+                    "vpc_id": StrResolvedInstructionArgument(argument_name="vpc_id", value="vpc-1"),
+                    "subnet_ids": StrResolvedInstructionArgument(argument_name="subnet_ids", value=""),
+                },
+            )
+
+        self.assertEqual(json.loads(results["SubnetZones"].value), {})
+
+
+class TestDescribeInstance(unittest.TestCase):
+    """The instance id is the host name; the resource is a summary, not the raw payload."""
+
+    @staticmethod
+    def _run(instance: dict) -> dict:
+        runner = AwsEc2Runner(NullDisplay(), region_name="us-west-2")
+        with patch("jupyter_deploy.api.aws.ec2.ec2_instance.describe_instance", Mock(return_value=instance)):
+            return runner.execute_instruction(
+                instruction_name=AwsEc2Instruction.DESCRIBE_INSTANCE,
+                resolved_arguments={
+                    "instance_id": StrResolvedInstructionArgument(argument_name="instance_id", value="i-123")
+                },
+            )
+
+    @patch("boto3.client")
+    def test_returns_name_status_and_summary(self, mock_boto: Mock) -> None:
+        results = self._run(
+            {
+                "InstanceId": "i-123",
+                "InstanceType": "t3.medium",
+                "Placement": {"AvailabilityZone": "us-west-2a"},
+                "State": {"Name": "running", "Code": 16},
+                "PrivateIpAddress": "10.0.0.5",
+                "LaunchTime": datetime(2026, 11, 1, 12, 0, tzinfo=UTC),
+                "ImageId": "ami-abc",
+                "NetworkInterfaces": [{"NetworkInterfaceId": "eni-1"}],
+            }
+        )
+        self.assertEqual(results["Name"].value, "i-123")
+        self.assertEqual(results["Status"].value, "running")
+        self.assertEqual(
+            json.loads(results["Resource"].value),
+            {
+                "instance_id": "i-123",
+                "instance_type": "t3.medium",
+                "zone": "us-west-2a",
+                "state": "running",
+                "private_ip": "10.0.0.5",
+                "launched_at": "2026-11-01T12:00:00+00:00",
+                "image_id": "ami-abc",
+            },
+        )
+
+    @patch("boto3.client")
+    def test_tolerates_missing_fields(self, mock_boto: Mock) -> None:
+        """A stopped instance has no private IP; nothing should raise for an absent field."""
+        results = self._run({"InstanceId": "i-123", "State": {"Name": "stopped"}})
+        resource = json.loads(results["Resource"].value)
+        self.assertEqual(results["Status"].value, "stopped")
+        self.assertEqual(resource["private_ip"], "")
+        self.assertEqual(resource["launched_at"], "")
+
+
 class TestExecuteInstructions(unittest.TestCase):
     def test_all_instructions_implemented(self) -> None:
         # Setup
@@ -544,21 +710,44 @@ class TestExecuteInstructions(unittest.TestCase):
 
         # Create patch targets for all methods that would be called by execute_instruction
         patches = [
+            patch.object(runner, "_describe_instance", return_value={}),
             patch.object(runner, "_describe_instance_status", return_value={}),
             patch.object(runner, "_start_instance", return_value={}),
             patch.object(runner, "_stop_instance", return_value={}),
             patch.object(runner, "_reboot_instance", return_value={}),
             patch.object(runner, "_wait_for_state", return_value={}),
+            patch.object(runner, "_resolve_endpoint", return_value={}),
+            patch.object(runner, "_verify_instance_stopped", return_value={}),
+            patch.object(runner, "_create_snapshot", return_value={}),
+            patch.object(runner, "_wait_snapshot_completed", return_value={}),
+            patch.object(runner, "_describe_snapshots", return_value={}),
+            patch.object(runner, "_delete_snapshot", return_value={}),
+            patch.object(runner, "_describe_volumes", return_value={}),
+            patch.object(runner, "_describe_subnets", return_value={}),
+            patch.object(runner, "_verify_instance_stopped_since", return_value={}),
         ]
 
         instruction_method_map = {
+            AwsEc2Instruction.DESCRIBE_INSTANCE: "_describe_instance",
             AwsEc2Instruction.DESCRIBE_INSTANCE_STATUS: "_describe_instance_status",
             AwsEc2Instruction.START_INSTANCE: "_start_instance",
             AwsEc2Instruction.STOP_INSTANCE: "_stop_instance",
             AwsEc2Instruction.REBOOT_INSTANCE: "_reboot_instance",
             AwsEc2Instruction.WAIT_FOR_RUNNING: "_wait_for_state",
             AwsEc2Instruction.WAIT_FOR_STOPPED: "_wait_for_state",
+            AwsEc2Instruction.RESOLVE_ENDPOINT: "_resolve_endpoint",
+            AwsEc2Instruction.VERIFY_INSTANCE_STOPPED: "_verify_instance_stopped",
+            AwsEc2Instruction.CREATE_SNAPSHOT: "_create_snapshot",
+            AwsEc2Instruction.WAIT_SNAPSHOT_COMPLETED: "_wait_snapshot_completed",
+            AwsEc2Instruction.DESCRIBE_SNAPSHOTS: "_describe_snapshots",
+            AwsEc2Instruction.DELETE_SNAPSHOT: "_delete_snapshot",
+            AwsEc2Instruction.DESCRIBE_VOLUMES: "_describe_volumes",
+            AwsEc2Instruction.DESCRIBE_SUBNETS: "_describe_subnets",
+            AwsEc2Instruction.VERIFY_INSTANCE_STOPPED_SINCE: "_verify_instance_stopped_since",
         }
+
+        # Guard: the map must cover every enum member so new instructions are exercised here.
+        self.assertEqual(set(instruction_method_map), set(AwsEc2Instruction))
 
         # Test each instruction
         for instruction, method_name in instruction_method_map.items():
@@ -659,3 +848,122 @@ class TestExecuteInstructions(unittest.TestCase):
         self.assertEqual(
             mock_poll_for_instance_status.call_args[1]["desired_state"], ec2_instance.Ec2InstanceState.STOPPED
         )
+
+
+class TestResolveEndpoint(unittest.TestCase):
+    @patch("jupyter_deploy.api.aws.ec2.ec2_instance.describe_instance_public_ip")
+    def test_returns_live_ip_and_echoed_port(self, mock_describe_public_ip: Mock) -> None:
+        runner = AwsEc2Runner(NullDisplay(), region_name="us-west-2")
+        mock_describe_public_ip.return_value = "203.0.113.7"
+
+        resolved_args: dict[str, ResolvedInstructionArgument] = {
+            "instance_id": StrResolvedInstructionArgument(argument_name="instance_id", value="i-abc"),
+            "port": StrResolvedInstructionArgument(argument_name="port", value="443"),
+        }
+
+        result = runner._resolve_endpoint(resolved_arguments=resolved_args)
+
+        mock_describe_public_ip.assert_called_once_with(runner.client, instance_id="i-abc")
+        self.assertEqual(result["PublicIpAddress"].value, "203.0.113.7")
+        self.assertEqual(result["Port"].value, "443")
+
+    @patch("jupyter_deploy.api.aws.ec2.ec2_instance.describe_instance_public_ip")
+    def test_routes_via_execute_instruction(self, mock_describe_public_ip: Mock) -> None:
+        runner = AwsEc2Runner(NullDisplay(), region_name="us-west-2")
+        mock_describe_public_ip.return_value = "203.0.113.7"
+
+        resolved_args: dict[str, ResolvedInstructionArgument] = {
+            "instance_id": StrResolvedInstructionArgument(argument_name="instance_id", value="i-abc"),
+            "port": StrResolvedInstructionArgument(argument_name="port", value="8443"),
+        }
+        result = runner.execute_instruction(
+            instruction_name=AwsEc2Instruction.RESOLVE_ENDPOINT,
+            resolved_arguments=resolved_args,
+        )
+        self.assertEqual(result["PublicIpAddress"].value, "203.0.113.7")
+        self.assertEqual(result["Port"].value, "8443")
+
+    @patch("jupyter_deploy.api.aws.ec2.ec2_instance.describe_instance_public_ip")
+    def test_raises_when_describe_public_ip_raises(self, mock_describe_public_ip: Mock) -> None:
+        runner = AwsEc2Runner(NullDisplay(), region_name="us-west-2")
+        mock_describe_public_ip.side_effect = ValueError("instance has no public IP")
+
+        resolved_args: dict[str, ResolvedInstructionArgument] = {
+            "instance_id": StrResolvedInstructionArgument(argument_name="instance_id", value="i-abc"),
+            "port": StrResolvedInstructionArgument(argument_name="port", value="443"),
+        }
+
+        with self.assertRaises(ValueError):
+            runner._resolve_endpoint(resolved_arguments=resolved_args)
+
+
+class TestVerifyInstanceStoppedSince(unittest.TestCase):
+    """A gate step: it returns nothing and refuses by raising, like `verify-instance-stopped`."""
+
+    @staticmethod
+    def _args(timestamps: str) -> dict[str, ResolvedInstructionArgument]:
+        return {
+            "instance_id": StrResolvedInstructionArgument(argument_name="instance_id", value="i-1"),
+            "timestamps": StrResolvedInstructionArgument(argument_name="timestamps", value=timestamps),
+        }
+
+    @patch("boto3.client")
+    def test_returns_no_results(self, mock_boto: Mock) -> None:
+        """Nothing to report: a caller that only proceeds on success needs the refusal, not a value."""
+        runner = AwsEc2Runner(NullDisplay(), region_name="us-west-2")
+        with patch("jupyter_deploy.api.aws.ec2.ec2_instance.verify_instance_stopped_since", Mock()):
+            results = runner.execute_instruction(
+                instruction_name=AwsEc2Instruction.VERIFY_INSTANCE_STOPPED_SINCE,
+                resolved_arguments=self._args("2026-09-17T15:00:00+00:00"),
+            )
+
+        self.assertEqual(results, {})
+
+    @patch("boto3.client")
+    def test_the_refusal_propagates(self, mock_boto: Mock) -> None:
+        """The sequence must stop here, so nothing downstream runs against unproven backups."""
+        runner = AwsEc2Runner(NullDisplay(), region_name="us-west-2")
+        with (
+            patch(
+                "jupyter_deploy.api.aws.ec2.ec2_instance.verify_instance_stopped_since",
+                Mock(side_effect=IncompatibleHostStateError("ran since")),
+            ),
+            self.assertRaises(IncompatibleHostStateError),
+        ):
+            runner.execute_instruction(
+                instruction_name=AwsEc2Instruction.VERIFY_INSTANCE_STOPPED_SINCE,
+                resolved_arguments=self._args("2026-09-17T13:00:00+00:00"),
+            )
+
+    @patch("boto3.client")
+    def test_parses_a_comma_separated_list_of_instants(self, mock_boto: Mock) -> None:
+        """Every backup goes in at once, so the weakest one decides in a single call."""
+        runner = AwsEc2Runner(NullDisplay(), region_name="us-west-2")
+        verify: Mock = Mock()
+        with patch("jupyter_deploy.api.aws.ec2.ec2_instance.verify_instance_stopped_since", verify):
+            runner.execute_instruction(
+                instruction_name=AwsEc2Instruction.VERIFY_INSTANCE_STOPPED_SINCE,
+                resolved_arguments=self._args("2026-09-17T15:00:00+00:00, 2026-09-17T16:00:00+00:00"),
+            )
+
+        self.assertEqual(
+            verify.call_args.kwargs["since"],
+            [datetime(2026, 9, 17, 15, 0, 0, tzinfo=UTC), datetime(2026, 9, 17, 16, 0, 0, tzinfo=UTC)],
+        )
+
+    @patch("boto3.client")
+    def test_unparseable_instants_are_dropped_rather_than_guessed(self, mock_boto: Mock) -> None:
+        """A junk entry must not become a date.
+
+        Dropping it can only make this step pass more easily, which is why the CALLER refuses when a
+        backup has no usable timestamp — this step never sees the difference.
+        """
+        runner = AwsEc2Runner(NullDisplay(), region_name="us-west-2")
+        verify: Mock = Mock()
+        with patch("jupyter_deploy.api.aws.ec2.ec2_instance.verify_instance_stopped_since", verify):
+            runner.execute_instruction(
+                instruction_name=AwsEc2Instruction.VERIFY_INSTANCE_STOPPED_SINCE,
+                resolved_arguments=self._args("not-a-date,2026-09-17T15:00:00+00:00"),
+            )
+
+        self.assertEqual(verify.call_args.kwargs["since"], [datetime(2026, 9, 17, 15, 0, 0, tzinfo=UTC)])

@@ -5,7 +5,7 @@ the DisplayManager protocol with lightweight display (spinner, info, warnings, s
 No progress bars or complex UI elements.
 """
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 
@@ -99,7 +99,7 @@ class SimpleDisplayManager:
         self.console.print()
 
     @contextmanager
-    def spinner(self, initial_message: str) -> Iterator[Any]:
+    def spinner(self, initial_message: str) -> Generator[Any]:
         """Simple spinner for operations.
 
         Shows spinner and sets context so info() updates it in place.
@@ -118,6 +118,19 @@ class SimpleDisplayManager:
         finally:
             self._in_spinner = False
             self._current_spinner = None
+
+    def set_status(self, message: str) -> None:
+        """Update the active spinner's message in place; no-op when no spinner is active.
+
+        Progress narration that should only ever appear while a spinner owns the terminal.
+        Unlike info(), it never falls back to printing its own line — callers use it to
+        narrate phases (e.g. the proxy lifecycle) without polluting non-spinner output.
+
+        Args:
+            message: The status message to show on the active spinner
+        """
+        if self._in_spinner and self._current_spinner:
+            self._current_spinner.update(message)
 
     def stop_spinning(self) -> None:
         """Stop the current spinner if one is active.

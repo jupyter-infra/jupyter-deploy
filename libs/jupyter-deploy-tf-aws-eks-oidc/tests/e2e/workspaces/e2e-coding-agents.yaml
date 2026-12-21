@@ -1,0 +1,13 @@
+apiVersion: workspace.jupyter.org/v1alpha1
+kind: Workspace
+metadata:
+  name: e2e-coding-agents
+  namespace: default
+spec:
+  displayName: "E2E Coding Agents"
+  desiredStatus: Running
+  ownershipType: Public
+  accessType: Public
+  # Public workspaces come from the shared card: every other card pins OwnerOnly.
+  templateRef:
+    name: jupyterlab-shared

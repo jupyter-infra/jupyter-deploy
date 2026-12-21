@@ -8,6 +8,7 @@ from jupyter_deploy.handlers.resource.resource_utils import (
     render_display_field,
     resolve_node,
     resolve_path,
+    resolve_str_or_empty,
 )
 from jupyter_deploy.manifest import (
     JupyterDeployDisplayFieldV1,
@@ -64,6 +65,17 @@ class TestResolveNode(unittest.TestCase):
     def test_returns_raw_list(self) -> None:
         resource = {"spec": {"items": [1, 2, 3]}}
         self.assertEqual(resolve_node(resource, ".spec.items"), [1, 2, 3])
+
+
+class TestResolveStrOrEmpty(unittest.TestCase):
+    def test_resolves_the_path_as_a_string(self) -> None:
+        self.assertEqual(resolve_str_or_empty({"spec": {"size": 30}}, ".spec.size"), "30")
+
+    def test_no_path_is_empty(self) -> None:
+        self.assertEqual(resolve_str_or_empty({"name": "home"}, ""), "")
+
+    def test_nothing_at_the_path_is_empty(self) -> None:
+        self.assertEqual(resolve_str_or_empty({"name": "home"}, ".missing"), "")
 
 
 class TestRenderDisplayField(unittest.TestCase):

@@ -45,6 +45,26 @@ class InstructionArgumentSource(str, Enum):
         raise ValueError(f"No InstructionArgumentSource found for '{source_str}'")
 
 
+class ConditionOperator(str, Enum):
+    """Operators for command-level flag conditions."""
+
+    IN = "in"
+    EQUALS = "equals"
+
+    @classmethod
+    def from_string(cls, source_str: str) -> "ConditionOperator":
+        """Return the enum value, ignoring case.
+
+        Raises:
+            ValueError: If no matching enum value is found.
+        """
+        source_lower = source_str.lower()
+        for operator in cls:
+            if operator.value.lower() == source_lower:
+                return operator
+        raise ValueError(f"No ConditionOperator found for '{source_str}'")
+
+
 class ResultSource(str, Enum):
     """Enum to list the possible sources for an result."""
 
@@ -88,6 +108,10 @@ class ValueSource(str, Enum):
     """Enum to list the possible sources for a declared value."""
 
     TEMPLATE_OUTPUT = "output"
+    # A value that lives in a template VARIABLE rather than an output. Needed for values the CLI writes
+    # as well as reads -- `jd config --restore-volumes` writes the volume backups map, and a variable is
+    # the only thing the CLI can write before a plan runs.
+    TEMPLATE_VARIABLE = "variable"
 
     @classmethod
     def from_string(cls, source_str: str) -> "ValueSource":
@@ -210,6 +234,22 @@ class StoreType(str, Enum):
         raise ValueError(f"Unknown store type: '{value}'")
 
 
+class OpenMode(str, Enum):
+    """How `jd open` reaches the app for a template."""
+
+    URL = "url"
+    PROXY = "proxy"
+
+    @classmethod
+    def from_string(cls, value: str) -> "OpenMode":
+        """Return enum from string value, ignoring case; unknown values default to URL."""
+        value_lower = value.lower()
+        for member in cls:
+            if member.value.lower() == value_lower:
+                return member
+        return cls.URL
+
+
 class ProviderType(str, Enum):
     """Cloud provider types."""
 
@@ -228,3 +268,30 @@ class ProviderType(str, Enum):
             if member.value.lower() == value_lower:
                 return member
         raise ValueError(f"Unknown provider type: {value}")
+
+
+class PreferenceName(str, Enum):
+    """Names of the settable preferences, as they appear in the preferences file."""
+
+    DEFAULT_TEMPLATE = "default-template"
+    DEFAULT_STORE_TYPE = "default-store-type"
+
+
+class PreferenceSource(str, Enum):
+    """Where the effective value of a preference came from."""
+
+    PREFERENCES = "preferences"
+    BUILT_IN = "built-in"
+    UNSET = "unset"
+
+
+class TemplateSource(str, Enum):
+    """What decided the template a command is about to use.
+
+    Kept apart from PreferenceSource, which describes a stored preference: a template can also come
+    from an argument, and a preference is never UNSET at the point a template has been resolved.
+    """
+
+    ARGUMENT = "argument"
+    PREFERENCES = "preferences"
+    BUILT_IN = "built-in"

@@ -64,6 +64,10 @@ parameters:
   users:
     type: String
     description: "The user names (comma-separated) to add, remove or set in the allowlist."
+    # Constrain to comma-separated bare GitHub logins. This value is substituted into a root shell
+    # by aws:runShellScript, so no whitespace or shell metacharacters (`;`, `$`, backticks, `&`,
+    # `|`, newlines). GitHub logins are [A-Za-z0-9-]; comma is the list separator.
+    allowedPattern: "^[a-zA-Z0-9,-]*$"
   action:
     type: String
     description: "The type of action to perform."
@@ -87,6 +91,10 @@ parameters:
   teams:
     type: String
     description: "The team names (comma-separated) to add, remove or set in the allowlist"
+    # Constrain to comma-separated bare GitHub team slugs. This value is substituted into a root
+    # shell by aws:runShellScript, so no whitespace or shell metacharacters (`;`, `$`, backticks,
+    # `&`, `|`, newlines). Team slugs are [A-Za-z0-9-_.]; comma is the list separator.
+    allowedPattern: "^[a-zA-Z0-9,._-]*$"
   action:
     type: String
     description: "The type of action to perform."
@@ -109,6 +117,9 @@ parameters:
   organization:
     type: String
     description: "The name of the GitHub organization to allowlist."
+    # Same reasoning as the users/teams documents: substituted into a root shell, so restrict to
+    # a bare GitHub org login ([A-Za-z0-9-]). Single-valued, so no comma.
+    allowedPattern: "^[a-zA-Z0-9-]*$"
 mainSteps:
   - action: aws:runShellScript
     name: SetAllowlistedOrganization
@@ -141,13 +152,14 @@ parameters:
       - restart
   service:
     type: String
-    description: "The service to act on (all, jupyter, traefik or oauth)."
+    description: "The service to act on (all, jupyter, traefik, oauth or bedrock-sidecar)."
     default: all
     allowedValues:
       - all
       - jupyter
       - traefik
       - oauth
+      - bedrock-sidecar
 mainSteps:
   - action: aws:runShellScript
     name: UpdateServer
@@ -162,16 +174,22 @@ description: Returns the container logs.
 parameters:
   service:
     type: String
-    description: "The service whose logs to print on (jupyter, traefik or oauth)."
+    description: "The service whose logs to print (jupyter, traefik, oauth or bedrock-sidecar)."
     default: jupyter
     allowedValues:
       - jupyter
       - traefik
       - oauth
+      - bedrock-sidecar
   extra:
     type: String
     description: "The additional parameters to pass to docker logs."
     default: "-n 100"
+    # Substituted into a root shell, and `EXTRA="{{extra}}"` is double-quoted, so `$(...)` and
+    # backticks would still expand. Restricted to what a docker-logs flag actually needs:
+    # letters, digits, space, `-`, `.`, `:`, `=` covers `-n 100`, `--tail 5`, `--since 10m` and
+    # `--since=2026-01-01T00:00:00`. No `;`, `$`, backtick, `&`, `|`, quote, or newline.
+    allowedPattern: "^[a-zA-Z0-9 .:=-]*$"
 mainSteps:
   - action: aws:runShellScript
     name: Logs
@@ -184,6 +202,41 @@ mainSteps:
             EXTRA="{{extra}}"
           fi
           docker logs {{service}} $EXTRA
+DOC
+  ssm_server_show    = <<DOC
+schemaVersion: '2.2'
+description: Returns a summary of the docker inspect details of a service container.
+parameters:
+  service:
+    type: String
+    description: "The service container to inspect (jupyter, traefik, oauth or bedrock-sidecar)."
+    default: jupyter
+    allowedValues:
+      - jupyter
+      - traefik
+      - oauth
+      - bedrock-sidecar
+mainSteps:
+  - action: aws:runShellScript
+    name: Show
+    inputs:
+      runCommand:
+        - |
+          # Print a bounded summary of the container as one JSON object. Not the full
+          # `docker inspect`: SSM truncates command output (24,000 characters via
+          # GetCommandInvocation), and the full payload carries Config.Env, which holds secrets
+          # this output must not retain. State.Health only exists on containers with a
+          # healthcheck, so it is read with `index` (a missing key yields no value, not an error).
+          # `@@` stands for the Go template's opening double brace, swapped in by sed, because a
+          # literal one would be parsed as an SSM parameter reference.
+          L='{'
+          F='{"Id":@@json .Id}},"Name":@@json .Name}},"Image":@@json .Config.Image}},'
+          F="$F"'"ImageId":@@json .Image}},"Created":@@json .Created}},"RestartCount":@@json .RestartCount}},'
+          F="$F"'"State":{"Status":@@json .State.Status}},"Running":@@json .State.Running}},'
+          F="$F"'"StartedAt":@@json .State.StartedAt}},"ExitCode":@@json .State.ExitCode}},'
+          F="$F"'"Health":@@with index .State "Health"}}@@json .Status}}@@else}}null@@end}}},'
+          F="$F"'"Ports":@@json .NetworkSettings.Ports}}}'
+          docker inspect --format "$(printf '%s' "$F" | sed "s/@@/$L$L/g")" {{service}}
 DOC
   ssm_server_exec    = <<DOC
 schemaVersion: '2.2'
@@ -301,6 +354,15 @@ resource "aws_ssm_document" "server_logs" {
   document_format = "YAML"
 
   content = local.ssm_server_logs
+  tags    = local.combined_tags
+}
+
+resource "aws_ssm_document" "server_show" {
+  name            = "server-show-${local.doc_postfix}"
+  document_type   = "Command"
+  document_format = "YAML"
+
+  content = local.ssm_server_show
   tags    = local.combined_tags
 }
 

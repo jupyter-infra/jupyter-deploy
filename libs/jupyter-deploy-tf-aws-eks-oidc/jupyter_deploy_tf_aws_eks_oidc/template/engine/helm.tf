@@ -11,7 +11,6 @@ resource "random_password" "dex_client_secret" {
 locals {
   traefik_crds_repo   = "https://traefik.github.io/charts"
   enable_external_dns = true
-  letsencrypt_staging = false
 
   oauth_teams_parsed = [
     for entry in var.oauth_allowed_teams : {
@@ -20,6 +19,21 @@ locals {
     }
   ]
   github_orgs_unique = distinct([for t in local.oauth_teams_parsed : t.org])
+
+  # Every namespace a template release installs into. Each helm_release takes its
+  # namespace from here (tests/unit enforces it), so workspace_namespaces can refuse
+  # all of them (workspaces.tf), including namespaces later components add.
+  release_namespaces = {
+    kube_system = "kube-system"
+    karpenter   = "karpenter"
+    keda        = "keda"
+    monitoring  = "monitoring"
+    operator    = var.workspace_operator_namespace
+    router      = var.workspace_router_namespace
+    shared      = var.workspace_shared_namespace
+    # The Mountpoint for S3 add-on runs its Mountpoint pods there (eks_addons.tf).
+    mount_s3 = "mount-s3"
+  }
 }
 
 # Shared namespace where workspace-layer resources live (WorkspaceTemplate,
@@ -43,7 +57,7 @@ resource "helm_release" "traefik_crds" {
   repository       = local.traefik_crds_repo
   chart            = "traefik-crds"
   version          = var.traefik_crd_chart_version
-  namespace        = var.workspace_router_namespace
+  namespace        = local.release_namespaces.router
   create_namespace = true
 
   # Access policy associations must outlive all K8s resources — without them the
@@ -63,27 +77,48 @@ resource "helm_release" "jupyter_k8s" {
   name             = "jupyter-k8s"
   chart            = var.workspace_operator_chart_oci
   version          = var.workspace_operator_chart_version
-  namespace        = var.workspace_operator_namespace
+  namespace        = local.release_namespaces.operator
   create_namespace = true
 
-  set = [
-    {
-      name  = "certManager.enable"
-      value = "true"
-    },
-    {
-      name  = "crd.enable"
-      value = "true"
-    },
-    {
-      name  = "workspaceTemplates.defaultNamespace"
-      value = var.workspace_shared_namespace
-    },
-    {
-      name  = "manager.nodeSelector.jupyter-deploy/role"
-      value = "platform"
-    },
-  ]
+  set = concat(
+    [
+      {
+        name  = "certManager.enable"
+        value = "true"
+      },
+      {
+        name  = "crd.enable"
+        value = "true"
+      },
+      {
+        name  = "workspaceTemplates.defaultNamespace"
+        value = var.workspace_shared_namespace
+      },
+      {
+        name  = "manager.nodeSelector.jupyter-deploy/role"
+        value = "platform"
+      },
+    ],
+    # Remote access (workspace_remote_access.tf): the operator signs the connection
+    # tokens of the WebSocket access strategy with a rotated in-cluster secret.
+    local.workspace_vscode_enabled ? [
+      {
+        name  = "extensionApi.jwtSecret.enable"
+        value = "true"
+      },
+    ] : [],
+  )
+
+  lifecycle {
+    precondition {
+      condition     = module.operator_chart_floor_template_policies.at_floor
+      error_message = "the workspace templates need the jupyter-k8s chart at 0.5.1 or later, which enforces the sharing types, security contexts and volumes they pin and resolves the user volumes' directories (subPath templates); workspace_operator_chart_version is \"${var.workspace_operator_chart_version}\"."
+    }
+    precondition {
+      condition     = !local.workspace_vscode_enabled || local.remote_access_chart_at_floor.operator
+      error_message = "a VS Code card (app = \"vscode\") needs the jupyter-k8s chart at 0.3.0 or later, which serves workspace connections and signs their tokens; workspace_operator_chart_version is \"${var.workspace_operator_chart_version}\"."
+    }
+  }
 
   depends_on = [null_resource.platform, helm_release.traefik_crds, kubernetes_namespace_v1.shared, aws_eks_node_group.platform]
 }
@@ -92,10 +127,23 @@ resource "helm_release" "workspace_router" {
   name             = "jupyter-k8s-aws-oidc"
   chart            = var.workspace_router_chart_oci
   version          = var.workspace_router_chart_version
-  namespace        = var.workspace_router_namespace
+  namespace        = local.release_namespaces.router
   create_namespace = true
   wait             = false
   timeout          = 600
+
+  # Tags the NLB, its target groups and its security group (via the Service's
+  # aws-load-balancer-additional-resource-tags annotation) so the DeploymentId tag
+  # sweep finds them. Applied when the NLB is created only: the in-tree controller
+  # never re-tags an existing one.
+  #
+  # The ebs-sc tags select the workspace volumes to snapshot (workspace_snapshots.tf).
+  values = [
+    yamlencode({
+      traefik      = { additionalResourceTags = local.combined_tags }
+      storageClass = { ebs = { additionalResourceTags = local.workspace_volume_tags } }
+    })
+  ]
 
   set = concat(
     [
@@ -103,13 +151,23 @@ resource "helm_release" "workspace_router" {
         name  = "domain"
         value = local.full_domain
       },
+      # Public TLS terminates at the NLB with this ACM certificate; the NLB then
+      # re-encrypts to Traefik, which serves a certificate from the private CA the
+      # chart mints. Read through aws_acm_certificate_validation (not the certificate
+      # resource) so the release is ordered after ACM has actually issued it — a
+      # PENDING_VALIDATION certificate cannot be attached to a listener.
       {
-        name  = "certManager.email"
-        value = var.letsencrypt_email
+        name  = "tls.acm.certificateArn"
+        value = aws_acm_certificate_validation.public.certificate_arn
       },
+      # NLB targets are node instances on the Service NodePort, not pods, so without
+      # this EVERY node joins the target group — including workspace nodes that never
+      # run Traefik, which then forward each request through kube-proxy (and possibly
+      # across AZs). The value MUST match the effective Traefik node selector below,
+      # or the chart refuses to render.
       {
-        name  = "certManager.useStaging"
-        value = tostring(local.letsencrypt_staging)
+        name  = "traefik.targetNodeLabels.jupyter-deploy/role"
+        value = "routing"
       },
       {
         name  = "github.clientId"
@@ -121,6 +179,14 @@ resource "helm_release" "workspace_router" {
       },
       {
         name  = "storageClass.ebs.create"
+        value = "true"
+      },
+      # Mark ebs-sc the cluster default StorageClass so PVCs with no explicit
+      # storageClassName bind; e.g. a no-template Workspace, which sends storage
+      # without a class (#321). Template-backed workspaces set the class
+      # explicitly and are unaffected.
+      {
+        name  = "storageClass.ebs.isDefault"
         value = "true"
       },
       {
@@ -206,6 +272,55 @@ resource "helm_release" "workspace_router" {
         value = "false"
       },
     ],
+    # Remote access (workspace_remote_access.tf): the WebSocket access strategy with
+    # its sidecar, and the bearer-auth handler that verifies the connection tokens.
+    local.workspace_vscode_enabled ? [
+      {
+        name  = "accessStrategy.createWebSocket"
+        value = "true"
+      },
+      {
+        name  = "authmiddleware.enableBearerAuth"
+        value = "true"
+      },
+      # The sidecar copy (applications.tf), split the way the chart joins its three image
+      # values, repository/imageName:imageTag.
+      {
+        name  = "accessStrategy.webSocket.image.repository"
+        value = module.app_ws_proxy[0].registry
+      },
+      {
+        name  = "accessStrategy.webSocket.image.imageName"
+        value = module.app_ws_proxy[0].repository_name
+      },
+      {
+        name  = "accessStrategy.webSocket.image.imageTag"
+        value = module.app_ws_proxy[0].image_tag
+      },
+      # The ports the NetworkPolicy admits and the readiness probe connects to.
+      {
+        name  = "accessStrategy.webSocket.port"
+        value = tostring(local.remote_access_sidecar_port)
+      },
+      {
+        name  = "accessStrategy.webSocket.targetPort"
+        value = tostring(local.remote_access_ssh_port)
+      },
+    ] : [],
+    # Workspace namespaces the web app offers: the default one, plus the rest of
+    # workspace_namespaces (also discovered by their workspaces-enabled label).
+    [
+      {
+        name  = "webApp.workspacesDefaultNamespace"
+        value = local.workspace_ns_names[0]
+      },
+    ],
+    [
+      for idx, ns in slice(local.workspace_ns_names, 1, length(local.workspace_ns_names)) : {
+        name  = "webApp.workspaceNamespaceSelection.additionalNamespaces[${idx}]"
+        value = ns
+      }
+    ],
     # Kubectl access page: cluster details injected from EKS module outputs
     [
       {
@@ -238,5 +353,21 @@ resource "helm_release" "workspace_router" {
     },
   ]
 
-  depends_on = [null_resource.platform, helm_release.jupyter_k8s, helm_release.traefik_crds, null_resource.wait_for_lb_cleanup, kubernetes_namespace_v1.shared]
+  lifecycle {
+    precondition {
+      condition = length(local.workspace_vscode_dropped_in_use) == 0
+      error_message = format(
+        "this change removes the last VS Code card (app = \"vscode\"), which removes the VS Code images and the WebSocket access strategy, but %d workspaces still connect through it, e.g. %s%s. List them with: kubectl get workspaces -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,STRATEGY:.spec.accessStrategy.name. Delete them first (kubectl delete workspace <name> -n <namespace>), or keep a VS Code card.",
+        length(local.workspace_vscode_dropped_in_use),
+        join(", ", slice(local.workspace_vscode_dropped_in_use, 0, min(length(local.workspace_vscode_dropped_in_use), local.workspace_sharing_examples))),
+        length(local.workspace_vscode_dropped_in_use) > local.workspace_sharing_examples ? " (and ${length(local.workspace_vscode_dropped_in_use) - local.workspace_sharing_examples} more)" : "",
+      )
+    }
+    precondition {
+      condition     = !local.workspace_vscode_enabled || local.remote_access_chart_at_floor.router
+      error_message = "a VS Code card (app = \"vscode\") needs the aws-oidc chart at 0.2.1 or later, which carries the WebSocket access strategy; workspace_router_chart_version is \"${var.workspace_router_chart_version}\"."
+    }
+  }
+
+  depends_on = [null_resource.platform, helm_release.jupyter_k8s, helm_release.traefik_crds, null_resource.wait_for_lb_cleanup, kubernetes_namespace_v1.shared, null_resource.sync_ebs_storage_class]
 }

@@ -1,0 +1,284 @@
+services:
+  jupyter:
+    user: "$${SERVICE_UID}:$${SERVICE_GID}"
+    container_name: jupyter
+    group_add:
+      - "$${DOCKER_GID}"
+    build:
+      context: .
+      dockerfile: dockerfile.jupyter
+      args:
+        - SERVICE_UID=$${SERVICE_UID}
+        - SERVICE_GID=$${SERVICE_GID}
+        - DOCKER_GID=$${DOCKER_GID}
+        - CLAUDE_CODE_VERSION=${claude_code_version}
+        - CODEX_VERSION=${codex_version}
+        - CODEX_PROFILE_PREFIX=${bedrock_profile_prefix}
+        - CODEX_MODEL_PATTERNS=${codex_model_patterns}
+    restart: unless-stopped
+    healthcheck:
+      # The kernel API and a file from the server's /static/ handler: /lab/favicon.ico has its own
+      # handler and kept answering while tornado 6.5.9 broke every /static/ asset (#377).
+      test: ["CMD-SHELL", "curl -sf http://localhost:8888/api/kernelspecs >/dev/null && curl -sf http://localhost:8888/static/favicon.ico >/dev/null"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: "fluentd"
+      options:
+        fluentd-address: "localhost:24224"
+        # Connect to fluent-bit asynchronously and buffer: without this, docker BLOCKS the
+        # container's start until :24224 is reachable, so a `docker compose up` that recreates
+        # fluent-bit alongside its dependents deadlocks (each waits on a fluent-bit that is briefly
+        # down). It also prevents a running container from stalling on stdout if fluent-bit restarts.
+        fluentd-async: "true"
+        tag: "docker.jupyter"
+    networks:
+      jupyter:
+        ipv4_address: 172.30.250.10
+    environment:
+      - AWS_REGION=${aws_region}
+      - ANTHROPIC_BEDROCK_REGION_PREFIX=${bedrock_profile_prefix}
+      # Fail fast on a missing credential instead of hanging on IMDS probes the network drops.
+      - AWS_EC2_METADATA_DISABLED=true
+%{ if bedrock_enabled ~}
+      - AWS_CONFIG_FILE=/etc/aws/config
+%{ endif ~}
+    depends_on:
+      - fluent-bit
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=jupyter"
+      - "traefik.http.routers.jupyter.rule=PathPrefix(`/`)"
+      - "traefik.http.routers.jupyter.entrypoints=websecure"
+      - "traefik.http.routers.jupyter.tls=true"
+      - "traefik.http.services.jupyter.loadbalancer.server.port=8888"
+      - "traefik.http.services.jupyter.loadbalancer.healthcheck.path=/api/kernelspecs"
+      - "traefik.http.services.jupyter.loadbalancer.healthcheck.interval=30s"
+      - "traefik.http.services.jupyter.loadbalancer.healthcheck.timeout=10s"
+      # compress is listed first so it is the outermost middleware: it compresses whatever
+      # the chain below ends up returning.
+      - "traefik.http.routers.jupyter.middlewares=compress@file,forwardauth@file"
+    volumes:
+      - /mnt/jupyter-data:/home/jovyan
+      - /var/run/docker.sock:/var/run/docker.sock
+%{ if bedrock_enabled ~}
+      - bedrock-creds:/run/bedrock-creds:ro
+%{ endif ~}
+%{ if length(ebs_mounts) > 0 ~}
+%{ for ebs in ebs_mounts ~}
+      - /home/jovyan/${ebs.mount_point}:/home/jovyan/${ebs.mount_point}
+%{ endfor ~}
+%{ endif ~}
+%{ if length(efs_mounts) > 0 ~}
+%{ for efs in efs_mounts ~}
+      - /home/jovyan/${efs.mount_point}:/home/jovyan/${efs.mount_point}
+%{ endfor ~}
+%{ endif ~}
+    deploy:
+      resources:
+        limits:
+          memory: "$${JUPYTER_MEM_LIMIT_MB}M"
+        reservations:
+          memory: "$${JUPYTER_MEM_RESERVATION_MB}M"
+%{ if has_gpu ~}
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+%{ endif ~}
+%{ if has_neuron ~}
+          devices:
+            - driver: aws-neuron
+              count: all
+              capabilities: [neuron]
+%{ endif ~}
+  auth-sidecar:
+    build:
+      context: ./auth-sidecar
+      dockerfile: Dockerfile
+    container_name: auth-sidecar
+    restart: unless-stopped
+    mem_limit: "128M"
+    mem_reservation: "64M"
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: "fluentd"
+      options:
+        fluentd-address: "localhost:24224"
+        # Connect to fluent-bit asynchronously and buffer: without this, docker BLOCKS the
+        # container's start until :24224 is reachable, so a `docker compose up` that recreates
+        # fluent-bit alongside its dependents deadlocks (each waits on a fluent-bit that is briefly
+        # down). It also prevents a running container from stalling on stdout if fluent-bit restarts.
+        fluentd-async: "true"
+        tag: "docker.auth-sidecar"
+    depends_on:
+      - fluent-bit
+    healthcheck:
+      # 5s, not 30s: `docker compose up -d auth-sidecar --wait` settles on THIS cadence, and an
+      # allowlist edit recreates the sidecar on every `jd teams`/`jd users` call. At 30s the wait
+      # looked like a flake and got swallowed; at 5s it is a usable gate (healthy in ~10s).
+      test: ["CMD", "/auth-sidecar", "-healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    networks:
+      - web
+    environment:
+      # The auth sidecar treats these as its whole interface (clean for later extraction):
+      # bind the token to this deployment, scope to this account, allowlist IAM role/user
+      # names (unique per account regardless of path), and pin the STS endpoint.
+      # The two allowlists are interpolated from /opt/docker/.env (written by docker-startup.sh
+      # from /etc/AUTH_ALLOWLIST), NOT baked in here — so `jd users`/`jd teams` can change them at
+      # runtime by rewriting .env and recreating only this container. See update-allowlist.sh.
+      - DEPLOYMENT_ID=${deployment_id}
+      - AWS_ACCOUNT_ID=${aws_account_id}
+      - ROLE_NAME_ALLOWLIST=$${ROLE_NAME_ALLOWLIST}
+      - USER_NAME_ALLOWLIST=$${USER_NAME_ALLOWLIST}
+      - AWS_REGION=${aws_region}
+      - STS_ENDPOINT=https://sts.${aws_region}.amazonaws.com
+    # No `traefik.enable`: the sidecar is reached by the `forwardauth@file` middleware over the
+    # compose network (http://auth-sidecar:4181/auth), so it needs no Traefik route. Enabling it
+    # would make Traefik publish a default plain-HTTP route to it on :443. The middleware is
+    # defined in traefik-dynamic.yml.
+  traefik:
+    image: traefik:latest
+    container_name: traefik
+    restart: unless-stopped
+    mem_limit: "256M"
+    mem_reservation: "128M"
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: "fluentd"
+      options:
+        fluentd-address: "localhost:24224"
+        # Connect to fluent-bit asynchronously and buffer: without this, docker BLOCKS the
+        # container's start until :24224 is reachable, so a `docker compose up` that recreates
+        # fluent-bit alongside its dependents deadlocks (each waits on a fluent-bit that is briefly
+        # down). It also prevents a running container from stalling on stdout if fluent-bit restarts.
+        fluentd-async: "true"
+        tag: "docker.traefik"
+    depends_on:
+      - fluent-bit
+    ports:
+      - "443:8443"
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik.yml:/traefik.yml:ro
+      - ./traefik-dynamic.yml:/etc/traefik/dynamic.yml:ro
+      - ./certs:/certs:ro
+    networks:
+      - web
+      - jupyter
+    environment:
+      - AWS_REGION=${aws_region}
+  fluent-bit:
+    image: fluent/fluent-bit:latest
+    container_name: fluent-bit
+    restart: unless-stopped
+    mem_limit: "128M"
+    mem_reservation: "64M"
+    ports:
+      - "24224:24224"
+      - "24224:24224/udp"
+    volumes:
+      - /var/log/services:/logs
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
+      - ./parsers.conf:/fluent-bit/etc/parsers.conf:ro
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - web
+  log-rotator:
+    build:
+      context: .
+      dockerfile: dockerfile.logrotator
+    container_name: log-rotator
+    restart: unless-stopped
+    mem_limit: "128M"
+    mem_reservation: "64M"
+    logging:
+      driver: "fluentd"
+      options:
+        fluentd-address: "localhost:24224"
+        # Connect to fluent-bit asynchronously and buffer: without this, docker BLOCKS the
+        # container's start until :24224 is reachable, so a `docker compose up` that recreates
+        # fluent-bit alongside its dependents deadlocks (each waits on a fluent-bit that is briefly
+        # down). It also prevents a running container from stalling on stdout if fluent-bit restarts.
+        fluentd-async: "true"
+        tag: "docker.log-rotator"
+    depends_on:
+      - fluent-bit
+    volumes:
+      - /var/log/services:/var/log/services
+      - /var/log/jupyter-deploy:/var/log/jupyter-deploy
+    networks:
+      - web
+    environment:
+      - TZ=UTC
+%{ if bedrock_enabled ~}
+  bedrock-sidecar:
+    build:
+      context: ./bedrock-sidecar
+      dockerfile: Dockerfile
+    container_name: bedrock-sidecar
+    restart: unless-stopped
+    mem_limit: "256M"
+    mem_reservation: "64M"
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: "fluentd"
+      options:
+        fluentd-address: "localhost:24224"
+        # Connect to fluent-bit asynchronously and buffer: without this, docker BLOCKS the
+        # container's start until :24224 is reachable, so a `docker compose up` that recreates
+        # fluent-bit alongside its dependents deadlocks (each waits on a fluent-bit that is briefly
+        # down). It also prevents a running container from stalling on stdout if fluent-bit restarts.
+        fluentd-async: "true"
+        tag: "docker.bedrock-sidecar"
+    depends_on:
+      - fluent-bit
+    healthcheck:
+      # Healthy iff the published credentials expire more than 5 min out; the loop refreshes every
+      # 15 min, so a stuck loop turns unhealthy about five minutes before the hour-long session ends.
+      test: ["CMD", "/refresh.sh", "-healthcheck"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+      - web
+    environment:
+      - BEDROCK_APP_ROLE_ARN=${bedrock_app_role_arn}
+      - AWS_REGION=${aws_region}
+    volumes:
+      - bedrock-creds:/creds
+# The sidecar publishes the app role's credentials here; jupyter mounts it read-only.
+volumes:
+  bedrock-creds:
+%{ endif ~}
+networks:
+  web:
+    name: web
+    driver: bridge
+  # Fixed subnet so jupyter can hold the fixed address that the host firewall rule in
+  # docker-startup.sh matches. Traefik shares this network to route to jupyter, but keeps its
+  # own address on it, so the rule leaves its IMDS traffic alone.
+  jupyter:
+    name: jupyter
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.250.0/24

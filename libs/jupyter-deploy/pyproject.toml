@@ -1,13 +1,15 @@
 [project]
 name = "jupyter-deploy"
-version = "0.6.6"
+version = "0.8.4"
 description = "CLI based tool to deploy Jupyter applications that integrates with infrastructure as code frameworks."
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [
     { name = "Jonathan Guinegagne", email = "jggg@amazon.com" },
     { name = "Michael Chin", email = "chnmch@amazon.com" },
-    { name = "Brian Granger", email = "brgrange@amazon.com" }
+    { name = "Brian Granger", email = "ellisonbg@gmail.com" },
+    { name = "Gaurav Bhanderi", email = "bgrv@amazon.com" },
+    { name = "Andrii Ieroshenko", email = "aieroshe@amazon.com" }
 ]
 requires-python = ">=3.12"
 dependencies = [
@@ -22,6 +24,7 @@ dependencies = [
     "types-pyyaml>=6.0.12.20250516",
     "pathspec>=0.12.1",
     "certifi>=2024.0.0",
+    "psutil>=5.9.0",
 ]
 
 [project.scripts]
@@ -33,16 +36,20 @@ deploy = "jupyter_deploy.cli.app:main"
 
 [project.optional-dependencies]
 aws = [
-    "boto3>=1.38.23",
+    # 1.42.85 is the first release with the s3files client.
+    "boto3>=1.42.85",
     "boto3-stubs>=1.38.23",
     "mypy-boto3-ec2>=1.40.4",
     "mypy-boto3-ecr>=1.38.0",
+    "mypy-boto3-efs>=1.38.0",
     "mypy-boto3-eks>=1.38.0",
     "mypy-boto3-elbv2>=1.38.0",
+    "mypy-boto3-fsx>=1.38.0",
     "mypy-boto3-inspector2>=1.38.0",
     "mypy-boto3-resourcegroupstaggingapi>=1.38.0",
     "mypy-boto3-ssm>=1.38.5",
     "mypy-boto3-s3>=1.38.0",
+    "mypy-boto3-s3files>=1.42.85",
     "mypy-boto3-dynamodb>=1.38.0",
     "mypy-boto3-sts>=1.38.0",
     "mypy-boto3-secretsmanager>=1.38.0",
@@ -50,10 +57,16 @@ aws = [
 k8s = [
     "kubernetes>=31.0.0",
 ]
+# Local proxy for the aws:ec2:jupyterlab template. `jd` shells out to the
+# `jupyter-deploy-client-proxy` console script; it is never imported.
+proxy = [
+    "jupyter-deploy-client-proxy>=0.1.1",
+]
 
 [tool.uv.sources]
 jupyter-deploy-tf-aws-ec2-base = { workspace = true }
 jupyter-infra-tf-aws-iam-ci = { workspace = true }
+jupyter-deploy-client-proxy = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]
@@ -85,9 +98,16 @@ mypy_path = ["."]
 packages = ["jupyter_deploy"]
 plugins = ["pydantic.mypy"]
 
-# kubernetes package ships without py.typed and no maintained stubs exist (kubernetes-stubs stuck at v22)
+# kubernetes < 37 ships without py.typed and no maintained stubs exist (kubernetes-stubs stuck at v22);
+# v37+ is typed, so this override only applies to older supported versions
 [[tool.mypy.overrides]]
 module = "kubernetes.*"
+ignore_missing_imports = true
+follow_untyped_imports = true
+
+# psutil ships without py.typed; used for PID-identity checks in cmd_utils
+[[tool.mypy.overrides]]
+module = ["psutil", "psutil.*"]
 ignore_missing_imports = true
 follow_untyped_imports = true
 
@@ -121,6 +141,7 @@ ignore = [
 "tests/e2e/test_bare_installation.py" = ["PLC0415"]
 "tests/e2e/test_aws_installation.py" = ["PLC0415"]
 "tests/e2e/test_k8s_installation.py" = ["PLC0415"]
+"tests/e2e/test_proxy_installation.py" = ["PLC0415"]
 
 [tool.ruff.format]
 quote-style = "double"

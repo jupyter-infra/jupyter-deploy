@@ -20,6 +20,7 @@ When you navigate to the application URL in your web browser, you connect to the
 prerequisites
 user-guide
 architecture
+bedrock-integration
 details
 ```
 

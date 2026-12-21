@@ -1,0 +1,38 @@
+{{- /* With no rule, an Egress policy denies every connection: an empty list is refused. */}}
+{{- if not .Values.egressTcpPorts }}
+{{- fail "egressTcpPorts must list at least one port range" }}
+{{- end }}
+{{- range $ns := .Values.workspaceNamespaces }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: workspace-egress
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/managed-by: jupyter-deploy
+spec:
+  # Keeps workspace processes off the shared file servers: a client speaking Lustre or NFS
+  # itself, rather than through the node's mount, asserts whatever uid it likes. The nodes
+  # mount from the host network, which no NetworkPolicy selects.
+  podSelector:
+    matchLabels:
+      workspace.jupyter.org/component: workspace
+  policyTypes:
+    - Egress
+  egress:
+    # Any destination, on every TCP port but the file servers' (egressTcpPorts).
+    - ports:
+        {{- range $.Values.egressTcpPorts }}
+        - port: {{ .port }}
+          {{- with .endPort }}
+          endPort: {{ . }}
+          {{- end }}
+          protocol: TCP
+        {{- end }}
+    # Any destination, every UDP port (DNS among them): neither file server serves UDP.
+    - ports:
+        - port: 1
+          endPort: 65535
+          protocol: UDP
+{{- end }}

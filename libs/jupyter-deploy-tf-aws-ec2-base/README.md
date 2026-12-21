@@ -32,21 +32,20 @@ If you do not own a domain yet, you can buy one through Amazon Route 53 using th
 
 ### Setup a GitHub OAuth app
 
-The template gates access to your **JupyterLab** application with GitHub identities. You will need to create a GitHub OAuth app for this purpose.
+The template gates access to your **JupyterLab** application with GitHub identities. Log on to GitHub in your web browser, then create a new OAuth app using [this link](https://github.com/settings/applications/new). See the GitHub [documentation](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app) for details.
 
-First, log on to GitHub on your web browser, then use [this link](https://github.com/settings/applications/new) to create a new OAuth app.
+Next, configure the OAuth app:
 
-You can choose any name for the application; for example `jupyter-deploy-aws-base`.
+| Field | Value |
+|---|---|
+| Application name | any, e.g. `jupyter-deploy-aws-base` |
+| Homepage URL | `https://<subdomain>.<domain>` |
+| Authorization callback URL | `https://<subdomain>.<domain>/oauth2/callback` |
 
-Set `Homepage URL` to: `https://<subdomain>.<domain>`; for example `https://jupyterlab-app.<domain>`.
-`<domain>` corresponds to the domain above. You can choose any `<subdomain>` you like, but it must be a valid domain part (lowercase letters, digits, or hyphens).
+> **Note:** `<domain>` is your registered domain from above. Choose any `<subdomain>`, using lowercase letters, digits, or hyphens;
+> the callback URL must match both exactly.
 
-Set `Authorization callback URL` to: `https://<subdomain>.<domain>/oauth2/callback`.
-Make sure it matches the `<domain>` and `<subdomain>` exactly.
-
-In the next page, write down and save your app client ID. Generate an app client secret, and write it down as well.
-
-Refer to GitHub [documentation](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app) for more details.
+Finally, save the **client ID**, generate a **client secret**, and save that too. You will need them to run `jd config`.
 
 ## Usage
 This terraform project is meant to be used with the [jupyter-deploy](https://github.com/jupyter-infra/jupyter-deploy/tree/main/libs/jupyter-deploy) CLI.
@@ -71,8 +70,6 @@ cd my-jupyter-deployment
 
 jd init . -E terraform -P aws -I ec2 -T base
 ```
-
-Consider making `my-jupyter-deployment` a git repository.
 
 ### Configure and create the infrastructure
 ```bash
@@ -123,6 +120,13 @@ jd server status
 
 ### Manage your EC2 instance
 ```bash
+# show your host's details
+jd host show
+
+# show your server's details (docker inspect of the jupyter container, or pick one with --service)
+jd server show
+jd server show --service traefik
+
 # connect to your host
 jd host connect
 
@@ -155,7 +159,7 @@ On first visit, Traefik forwards the request to OAuth2 Proxy, which redirects th
 
 ### Networking
 
-The template places the EC2 instance in the first subnet of the default VPC in the selected AWS region. The template assigns an Elastic IP (EIP) to the instance to keep its public IP address stable across stop/start cycles.
+The template places the EC2 instance in the first subnet of the default VPC in the selected AWS region, or optionally in the subnet mapping to the zone you select with the `availability_zone` variable. The template assigns an Elastic IP (EIP) to the instance to keep its public IP address stable across stop/start cycles.
 
 Amazon Route 53 manages DNS. The template references a Hosted Zone for your domain (which must already exist) and adds a DNS record pointing your subdomain to the instance's Elastic IP.
 
@@ -175,6 +179,8 @@ The instance has two volumes. The root volume inherits its size and settings fro
 
 You can optionally attach additional EBS volumes or EFS file systems and mount them into the Jupyter home directory.
 
+EBS volumes cannot cross availability zones, so changing `availability_zone` on a live deployment replaces them. Back them up with `jd volume backup` and restore them with `jd config --restore-volumes` first — see the `AGENT.md` in your project directory for the full sequence. EFS file systems are regional and need none of this.
+
 ### TLS
 
 [Let's Encrypt](https://letsencrypt.org/) provides TLS certificates using the [ACME](https://datatracker.ietf.org/doc/html/rfc8555) protocol. Traefik acts as the ACME client and proves domain ownership via a [DNS-01 challenge](https://letsencrypt.org/docs/challenge-types/#dns-01-challenge): it creates a temporary TXT record in the Route 53 Hosted Zone, Let's Encrypt verifies it, and issues the certificate. Traefik stores the certificate in `acme.json` and renews it automatically. The template also backs the certificate up to AWS Secrets Manager so it persists across instance replacements.
@@ -182,6 +188,21 @@ You can optionally attach additional EBS volumes or EFS file systems and mount t
 ### IAM and Secrets
 
 The template creates an IAM role for the EC2 instance with permissions for SSM, Route 53, S3, and (optionally) EFS access.
+
+With `bedrock_enabled` set to `true` (the default), the template also creates a `bedrock-app` IAM
+role carrying only the Bedrock inference policy: it may invoke the models matching
+`bedrock_model_patterns` through the inference profiles that `bedrock_inference_scope` selects, and
+only the instance role may assume it. A `bedrock-sidecar` container assumes it every 15 minutes and
+publishes the credentials to a file that the Jupyter container mounts read-only. The Jupyter
+container holds a fixed address on its own docker network, and a host firewall rule cuts that
+address off from the instance metadata service, so the default AWS SDK credential chain in the
+container (the agents, `boto3`) resolves to the `bedrock-app` credentials and not the instance
+role's. The instance requires IMDSv2
+with a hop limit of 2 so that the sidecar and Traefik (Route 53 ACME), one docker-bridge hop away,
+can read the instance role credentials: Traefik shares the Jupyter network to route to it but
+keeps its own address there, which the rule does not match. The Jupyter container still mounts `/var/run/docker.sock`,
+through which a user can reach the host and therefore the instance role; removing that mount is
+tracked separately.
 
 The template creates two AWS Secrets Manager secrets:
 - One to store the OAuth App client secret
@@ -205,6 +226,12 @@ The template creates an SSM startup document that orchestrates instance configur
 | `jupyter-reset.sh` | Fallback if Jupyter fails to start |
 | `pyproject.jupyter.toml` | Python dependencies for the Jupyter environment |
 | `jupyter_server_config.py` | Jupyter server settings |
+| `claude-managed-settings.json` | Claude Code system settings (Bedrock, no auto-update) |
+| `codex-config.toml` | Codex system configuration (Bedrock provider and model) |
+| `pick-codex-model.py` | Picks the Codex model from the Codex release's catalog at image build |
+| `bedrock-sidecar/Dockerfile` | Bedrock credential sidecar image (AWS CLI) |
+| `bedrock-sidecar/refresh.sh` | Assumes the `bedrock-app` role every 15 minutes and publishes its credentials |
+| `aws-config` | AWS config of the Jupyter container: reads the published credentials through `credential_process` |
 | `dockerfile.logrotator` | Log rotation sidecar container |
 | `logrotator-start.sh.tftpl` | Logrotate configuration |
 | `fluent-bit.conf` | Fluent-bit log collection configuration |
@@ -238,15 +265,15 @@ The template provides two variable presets:
 - **`defaults-base.tfvars`** — minimal preset that prompts for instance type and volume size
 
 ## Requirements
-| Name | Version |
-|---|---|
-| terraform | >= 1.0 |
-| aws | >= 4.66 |
 
-## Providers
 | Name | Version |
 |---|---|
-| aws | >= 4.66 |
+| terraform | >= 1.5.7 |
+| aws | >= 5.84 |
+| local | >= 2.0 |
+| null | >= 3.0 |
+| random | >= 3.0 |
+| time | >= 0.9 |
 
 ## Modules
 | Name | Location |
@@ -289,6 +316,7 @@ The template provides two variable presets:
 | [aws_s3_bucket_public_access_block](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3_bucket_public_access_block) | resource |
 | [aws_s3_object](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3_object) | resource |
 | [aws_subnets](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/subnets) | data source |
+| [aws_ec2_instance_type_offerings](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/ec2_instance_type_offerings) | data source |
 | [aws_subnet](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/subnet) | data source |
 | [aws_ami](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/ami) | data source |
 | [aws_route53_zone](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/route53_zone) | data source |
@@ -302,9 +330,11 @@ The template provides two variable presets:
 | Name | Type | Default | Description |
 |---|---|---|---|
 | region | `string` | `us-west-2` | The AWS region where to create the resources |
+| jupyter_package_manager | `string` | `uv` | The package manager for the Jupyter environment (`uv` or `pixi`) |
 | instance_type | `string` | `t3.medium` | The type of instance to start |
 | key_pair_name | `string` | `null` | The name of key pair |
 | ami_id | `string` | `null` | The ID of the AMI to use for the instance |
+| availability_zone | `string` | `any` | The availability zone for the instance and its EBS volumes; `any` uses the first subnet of the VPC |
 | min_root_volume_size_gb | `number` | `30` | The minimum size in gigabytes of the root EBS volume for the EC2 instance (will use AMI snapshot size if larger) |
 | volume_size_gb | `number` | `30` | The size in GB of the EBS volume the Jupyter Server has access to |
 | volume_type | `string` | `gp3` | The type of EBS volume the Jupyter Server will has access to |
@@ -327,12 +357,18 @@ The template provides two variable presets:
 | custom_tags | `map(string)` | `{}` | The custom tags to add to all the resources |
 | additional_ebs_mounts | `list(map(string))` | `[]` | Elastic block stores to mount on the notebook home directory |
 | additional_efs_mounts | `list(map(string))` | `[]` | Elastic file systems to mount on the notebook home directory |
+| ebs_snapshot_ids | `map(string)` | `{}` | Map of volume name to the EBS snapshot to create it from; written by `jd config --restore-volumes` |
+| claude_code_version | `string` | `2.1.325` | The Claude Code version installed in the Jupyter image |
+| codex_version | `string` | `0.169.0` | The Codex CLI version installed in the Jupyter image |
+| bedrock_enabled | `bool` | `true` | Whether Claude Code and Codex may call Amazon Bedrock, through the `bedrock-app` role |
+| bedrock_inference_scope | `string` | `geo` | The Bedrock inference profiles to use: `geo` (the region's geography) or `global` |
+| bedrock_model_patterns | `list(string)` | `["anthropic.claude-*", "openai.gpt-*"]` | The Bedrock model IDs the `bedrock-app` role may invoke, as IAM wildcards without the inference profile prefix |
 
 ## Outputs
 | Name | Description |
 |---|---|
 | `jupyter_url` | The URL to access your notebook app |
-| `auth_url` | The URL for the OAuth callback - do not use directly |
+| `auth_callback_url` | The URL for the OAuth callback - do not use directly |
 | `instance_id` | The ID of the EC2 instance |
 | `ami_id` | The Amazon Machine Image ID used by the EC2 instance |
 | `jupyter_server_public_ip` | The public IP assigned to the EC2 instance |
@@ -347,15 +383,19 @@ The template provides two variable presets:
 | `server_status_check_document` | Name of the SSM document to verify if the server is ready to serve traffic |
 | `server_update_document` | Name of the SSM document to control server container operations |
 | `server_logs_document` | Name of the SSM document to print server logs to terminal |
+| `server_show_document` | Name of the SSM document to inspect a server container |
 | `server_exec_document` | Name of the SSM document to execute commands inside server containers |
 | `server_connect_document` | Name of the SSM document to start interactive shell sessions inside server containers (jupyter or traefik) |
-| `auth_org_unset_document` | Name of the SSM document to remove the allowlisted organization |
 | `auth_check_document` | Name of the SSM document to view authorized users, teams and organization |
 | `auth_users_update_document` | Name of the SSM document to change the authorized users |
 | `auth_teams_update_document` | Name of the SSM document to change the authorized teams |
 | `auth_org_set_document` | Name of the SSM document to allowlist an organization |
 | `auth_org_unset_document` | Name of the SSM document to remove the allowlisted organization |
 | `persisting_resources` | List of identifiers of resources that should not be destroyed |
+| `availability_zone` | The availability zone the instance and its EBS volumes are placed in |
+| `jupyter_data_volume_id` | The ID of the EBS volume mounted on the notebook home directory |
+| `additional_ebs_volumes` | JSON-encoded inventory of the configured additional EBS mounts, consumed by `jd volume` |
+| `additional_efs_volumes` | JSON-encoded inventory of the configured additional EFS mounts, consumed by `jd volume` |
 
 ## License
 

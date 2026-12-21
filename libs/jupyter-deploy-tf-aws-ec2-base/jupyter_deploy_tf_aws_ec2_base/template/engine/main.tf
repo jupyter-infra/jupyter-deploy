@@ -1,6 +1,32 @@
 # Terraform provider configuration
 terraform {
-  required_providers {}
+  # 1.5+: the engine uses `check` blocks (bedrock.tf).
+  required_version = ">= 1.5.7"
+
+  required_providers {
+    aws = {
+      # 5.84+, not 5.0: `neuron_devices` on the aws_ec2_instance_type data source (modules/ami_al2023)
+      # first ships in 5.84.0; older versions fail validation on an unknown attribute.
+      source  = "hashicorp/aws"
+      version = ">= 5.84"
+    }
+    local = {
+      source  = "hashicorp/local"
+      version = ">= 2.0"
+    }
+    null = {
+      source  = "hashicorp/null"
+      version = ">= 3.0"
+    }
+    random = {
+      source  = "hashicorp/random"
+      version = ">= 3.0"
+    }
+    time = {
+      source  = "hashicorp/time"
+      version = ">= 0.9"
+    }
+  }
 }
 
 provider "aws" {
@@ -9,13 +35,14 @@ provider "aws" {
 
 data "aws_region" "current" {}
 data "aws_partition" "current" {}
+data "aws_caller_identity" "current" {}
 resource "random_id" "postfix" {
   byte_length = 4
 }
 
 locals {
   template_name    = "tf-aws-ec2-base"
-  template_version = "0.5.3"
+  template_version = "0.7.2"
 
   default_tags = {
     Source       = "jupyter-deploy"
@@ -82,7 +109,9 @@ module "ec2_instance" {
   source                  = "./modules/ec2_instance"
   ami_id                  = coalesce(var.ami_id, module.ami_al2023.ami_id)
   instance_type           = var.instance_type
-  subnet_id               = module.network.subnet_ids[0]
+  vpc_id                  = module.network.vpc_id
+  subnet_ids              = module.network.subnet_ids
+  availability_zone       = var.availability_zone
   security_group_id       = module.network.security_group_id
   key_pair_name           = var.key_pair_name
   combined_tags           = local.combined_tags
@@ -93,12 +122,11 @@ module "ec2_instance" {
   eip_allocation_id       = module.network.eip_allocation_id
 }
 
-# Query the selected subnet to get its AZ (known at plan time, avoids EBS volume replacement)
-data "aws_subnet" "selected" {
-  id = module.ec2_instance.subnet_id
-}
-
 # Volumes module for EBS/EFS volumes
+#
+# The zone and subnet both come from the instance module, which owns placement: it resolves
+# var.availability_zone to a subnet and reads the zone back from that subnet, so the EBS volumes
+# land in the same zone as the instance and the EFS mount targets in the same subnet.
 module "volumes" {
   source                = "./modules/volumes"
   region                = var.region
@@ -108,7 +136,9 @@ module "volumes" {
   volume_type           = var.volume_type
   additional_ebs_mounts = var.additional_ebs_mounts
   additional_efs_mounts = var.additional_efs_mounts
-  availability_zone     = data.aws_subnet.selected.availability_zone
+  ebs_snapshot_ids      = var.ebs_snapshot_ids
+  availability_zone     = module.ec2_instance.availability_zone
+  subnet_id             = module.ec2_instance.subnet_id
   instance_id           = module.ec2_instance.id
   efs_security_group_id = module.network.efs_security_group_id
 }

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from pytest_jupyter_deploy.cli import JDCliError
 from pytest_jupyter_deploy.deployment import EndToEndDeployment
+from pytest_jupyter_deploy.plugin import skip_if_testvars_not_set
 
 
 def _get_manifest_components(e2e_deployment: EndToEndDeployment) -> dict:
@@ -230,7 +231,7 @@ def test_helmrelease_component_status_deployed(e2e_deployment: EndToEndDeploymen
 
 @pytest.mark.usefixtures("kubernetes_cluster_login")
 def test_daemonset_component_status_ready(e2e_deployment: EndToEndDeployment) -> None:
-    """Verify DaemonSet components (aws-node, kube-proxy) report Ready (#298)."""
+    """Verify DaemonSet components (aws-node, kube-proxy, efs-csi-node) report Ready (#298)."""
     e2e_deployment.ensure_deployed()
 
     daemonset_names = _get_daemonset_names(e2e_deployment)
@@ -238,8 +239,34 @@ def test_daemonset_component_status_ready(e2e_deployment: EndToEndDeployment) ->
     assert "kube-proxy" in daemonset_names, f"Expected kube-proxy DaemonSet component, got: {daemonset_names}"
 
     # Core add-on DaemonSets are always present; fluent-bit only when logging is enabled.
-    for name in ("aws-node", "kube-proxy"):
+    for name in ("aws-node", "kube-proxy", "efs-csi-node"):
         _poll_component_status(e2e_deployment, name, "Ready")
+
+
+@skip_if_testvars_not_set(["JD_E2E_GPU_ENABLED"])
+@pytest.mark.usefixtures("kubernetes_cluster_login")
+@pytest.mark.usefixtures("gpu_pool_required")
+def test_nvidia_device_plugin_daemonset_when_gpu_enabled(e2e_deployment: EndToEndDeployment) -> None:
+    """The device-plugin DaemonSet exists when a GPU pool is configured.
+
+    Checked via kubectl rather than jd component: the GPU pieces are
+    deliberately absent from the manifest (components have no conditional
+    mechanism, and a declared-but-absent component reads as degraded on
+    non-GPU deployments).
+    """
+    e2e_deployment.ensure_deployed()
+
+    # check=False: with check=True an absent daemonset dies as CalledProcessError
+    # before the assertion below can surface stdout/stderr in the test report.
+    result = subprocess.run(
+        ["kubectl", "get", "daemonset", "nvidia-device-plugin", "-n", "kube-system", "-o", "jsonpath={.metadata.name}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.stdout.strip() == "nvidia-device-plugin", (
+        f"device plugin daemonset missing: {result.stdout} {result.stderr}"
+    )
 
 
 @pytest.mark.usefixtures("kubernetes_cluster_login")
@@ -325,6 +352,19 @@ def test_component_show_custom_resource(e2e_deployment: EndToEndDeployment) -> N
     data = json.loads(result.stdout)
     assert "name" in data, f"Expected 'name' in JSON response, got: {list(data.keys())}"
     assert "resource" in data, f"Expected 'resource' in JSON response, got: {list(data.keys())}"
+
+
+@pytest.mark.usefixtures("kubernetes_cluster_login")
+def test_jupyterlab_template_component_reads_default_namespace(e2e_deployment: EndToEndDeployment) -> None:
+    """Single-namespace mode: the jupyterlab-template component reads the template in default."""
+    e2e_deployment.ensure_deployed()
+    if e2e_deployment.get_list_of_maps_variable_value("workspace_namespaces"):
+        pytest.skip("workspace_namespaces is set; test_workspace_namespaces covers the multi-namespace rule")
+
+    result = e2e_deployment.cli.run_command(
+        ["jupyter-deploy", "component", "show", "--name", "jupyterlab-template", "--json"]
+    )
+    assert json.loads(result.stdout)["resource"]["metadata"]["namespace"] == "default"
 
 
 @pytest.mark.usefixtures("kubernetes_cluster_login")
@@ -526,13 +566,6 @@ _DEFAULT_TEMPLATE_LABEL = "workspace.jupyter.org/default-template"
 _PATCHES_DIR = Path(__file__).parent / "patches"
 
 
-def _resolve_component_namespace(e2e_deployment: EndToEndDeployment, name: str) -> str:
-    """Resolve a component's namespace from its manifest scope output."""
-    comp = _get_manifest_components(e2e_deployment)[name]
-    result = e2e_deployment.cli.run_command(["jupyter-deploy", "show", "--output", comp.scope, "--text"])
-    return result.stdout.strip()
-
-
 def _kubectl_get_label(kind: str, name: str, namespace: str, label: str) -> str | None:
     """Return the value of a label on a resource, or None if the label is absent."""
     jsonpath = "{.metadata.labels." + label.replace(".", "\\.") + "}"
@@ -578,7 +611,9 @@ def test_component_reconcile_noop_on_no_drift(e2e_deployment: EndToEndDeployment
 
 
 @pytest.mark.usefixtures("kubernetes_cluster_login")
-def test_component_reconcile_add_back_missing_label(e2e_deployment: EndToEndDeployment) -> None:
+def test_component_reconcile_add_back_missing_label(
+    e2e_deployment: EndToEndDeployment, default_workspace_namespace: str
+) -> None:
     """Verify reconcile re-asserts a chart-managed field removed out-of-band.
 
     Removes the `default-template` label from the jupyterlab WorkspaceTemplate (a
@@ -587,7 +622,8 @@ def test_component_reconcile_add_back_missing_label(e2e_deployment: EndToEndDepl
     """
     e2e_deployment.ensure_deployed()
 
-    namespace = _resolve_component_namespace(e2e_deployment, _RECONCILE_RELEASE_COMPONENT)
+    # The release lives in the shared namespace; its templates in each workspace namespace.
+    namespace = default_workspace_namespace
 
     original = _kubectl_get_label(_DEFAULT_TEMPLATE_KIND, _DEFAULT_TEMPLATE_NAME, namespace, _DEFAULT_TEMPLATE_LABEL)
     assert original is not None, (

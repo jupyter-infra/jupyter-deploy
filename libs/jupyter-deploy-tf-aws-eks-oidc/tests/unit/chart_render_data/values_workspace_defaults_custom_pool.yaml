@@ -1,0 +1,113 @@
+# Custom GPU pool scenario: jupyterlab plus the binding the workspaces.tf
+# workspace_pool_templates derivation emits for a hand-written config
+#   workspace_templates = [{ name = "jupyterlab-gpu-p", gpus = "1",
+#     cpu = "7500m", memory = "55Gi", idle_minutes = "20" }]
+# referenced by the entry
+#   { name = "workspace-gpu-p", accelerator = "nvidia",
+#     role = "workspaces-gpu-p", templates = "jupyterlab-gpu-p" }
+# displayName and description take the derivation defaults; dummy image as in
+# the other fixtures.
+workspaceTemplates:
+  - name: jupyterlab
+    namespace: default
+    isDefault: "true"
+    displayName: JupyterLab
+    description: "JupyterLab workspace with persistent EBS storage"
+    imageUri: docker.io/test/jupyterlab:latest
+    appType: jupyterlab
+    accessStrategy: oauth-access-strategy
+    accessType: OwnerOnly
+    ownershipType: OwnerOnly
+    storageClassName: ebs-sc
+    defaultResources:
+      requests:
+        cpu: "500m"
+        memory: "1Gi"
+      limits:
+        cpu: "2"
+        memory: "4Gi"
+    resourceBounds:
+      cpu:
+        min: "100m"
+        max: "8"
+      memory:
+        min: "256Mi"
+        max: "32Gi"
+    nodeSelector:
+      jupyter-deploy/role: workspaces
+    tolerations:
+      - key: jupyter-deploy/role
+        operator: Equal
+        value: workspaces
+        effect: NoSchedule
+    readinessProbe:
+      port: 8888
+      initialDelaySeconds: 2
+      periodSeconds: 3
+      failureThreshold: 30
+    idleShutdown:
+      enabled: true
+      timeoutMinutes: 60
+      minTimeoutMinutes: 15
+      maxTimeoutMinutes: 480
+      detection:
+        path: /api/status
+        port: 8888
+        responseBodyPath: last_activity
+        format: RFC3339
+  - name: jupyterlab-gpu-p
+    namespace: default
+    isDefault: "false"
+    displayName: jupyterlab-gpu-p
+    description: "JupyterLab workspace on the workspace-gpu-p pool"
+    imageUri: docker.io/test/jupyterlab:latest
+    appType: jupyterlab
+    accessStrategy: oauth-access-strategy
+    accessType: OwnerOnly
+    ownershipType: OwnerOnly
+    storageClassName: ebs-sc
+    defaultResources:
+      requests:
+        cpu: "7500m"
+        memory: "55Gi"
+        nvidia.com/gpu: "1"
+      limits:
+        cpu: "7500m"
+        memory: "55Gi"
+        nvidia.com/gpu: "1"
+    resourceBounds:
+      cpu:
+        min: "7500m"
+        max: "7500m"
+      memory:
+        min: "55Gi"
+        max: "55Gi"
+      nvidia.com/gpu:
+        min: "1"
+        max: "1"
+    nodeSelector:
+      jupyter-deploy/role: workspaces-gpu-p
+    tolerations:
+      - key: jupyter-deploy/role
+        operator: Equal
+        value: workspaces-gpu-p
+        effect: NoSchedule
+    readinessProbe:
+      port: 8888
+      initialDelaySeconds: 2
+      periodSeconds: 3
+      failureThreshold: 30
+    idleShutdown:
+      enabled: true
+      timeoutMinutes: 20
+      minTimeoutMinutes: 15
+      maxTimeoutMinutes: 480
+      detection:
+        path: /api/status
+        port: 8888
+        responseBodyPath: last_activity
+        format: RFC3339
+networkPolicy:
+  routerPodLabels:
+    app: traefik
+    component: router

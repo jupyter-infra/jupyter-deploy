@@ -12,6 +12,7 @@ from playwright.sync_api import Page
 from pytest_jupyter_deploy import constants
 from pytest_jupyter_deploy.constants import DEPLOY_TIMEOUT_SECONDS, DESTROY_TIMEOUT_SECONDS
 from pytest_jupyter_deploy.deployment import EndToEndDeployment
+from pytest_jupyter_deploy.local_proxy import LocalProxyApplication
 from pytest_jupyter_deploy.oauth2_proxy.ci_credentials import fetch_ci_credentials
 from pytest_jupyter_deploy.oauth2_proxy.dex import DexGitHubOAuth2ProxyApplication
 from pytest_jupyter_deploy.oauth2_proxy.github import GitHubOAuth2ProxyApplication
@@ -39,7 +40,20 @@ def pytest_configure(config: Any) -> None:
     )
     config.addinivalue_line(
         "markers",
+        "gpu: mark test as requiring GPU capacity (paid quota); selected by the dedicated GPU CI job",
+    )
+    config.addinivalue_line(
+        "markers",
         "full_deployment: mark test as requiring full deployment from scratch",
+    )
+    # Not to be confused with `cli`: `cli` selects the subset that runs in the slim CLI image
+    # for install-variant validation — against a restored, already deployed project.
+    # `no_deploy` means the test never calls ensure_deployed() at all (it owns an isolated
+    # `undeployed_project()`), so it can run with AWS credentials and no deployment.
+    # A test may carry both.
+    config.addinivalue_line(
+        "markers",
+        "no_deploy: mark test as needing no deployment (uses an isolated undeployed project)",
     )
 
 
@@ -91,6 +105,15 @@ def pytest_addoption(parser: Any) -> None:
         help="Path to existing jupyter-deploy project (skips deployment, uses existing infrastructure)",
     )
     add_option_if_not_exists(
+        "--e2e-project-dir",
+        action="store",
+        default=None,
+        help=(
+            "Directory to deploy INTO when deploying from scratch (default: sandbox-e2e). "
+            "Must match the directory mounted into the test container."
+        ),
+    )
+    add_option_if_not_exists(
         "--deploy-timeout-seconds",
         action="store",
         type=int,
@@ -130,6 +153,30 @@ def pytest_addoption(parser: Any) -> None:
     )
 
 
+def _reject_cli_mutating(items: list) -> None:
+    """Fail collection if any test carries both the `cli` and `mutating` markers.
+
+    The two markers make opposite promises. `cli` means "safe for the release-validation pass":
+    read-only, fast, leaves the deployment as it found it. `mutating` means it changes the deployment
+    and only runs when explicitly requested. A test with both would mutate live infrastructure during
+    release validation — the one thing that pass must never do.
+
+    Enforced here rather than in each template's conftest because every suite loads this plugin, and
+    this hook already owns what `mutating` means. Fails collection rather than skipping: a mis-marked
+    test is an authoring mistake, and the two decorators sit one line apart in a stack, so it is both
+    easy to make and invisible in review.
+
+    Raises:
+        pytest.UsageError: If any test is marked both `cli` and `mutating`.
+    """
+    both = [item.nodeid for item in items if {"cli", "mutating"} <= set(item.keywords)]
+    if both:
+        raise pytest.UsageError(
+            "These tests are marked both 'cli' and 'mutating'; a cli test must not change the "
+            "deployment:\n  " + "\n  ".join(both)
+        )
+
+
 def pytest_collection_modifyitems(config: Any, items: list) -> None:
     """Skip full_deployment and mutating tests when appropriate.
 
@@ -142,10 +189,17 @@ def pytest_collection_modifyitems(config: Any, items: list) -> None:
     - Deploying from scratch (no --e2e-existing-project), OR
     - Explicitly requested with --with-mutating-cases flag
 
+    Also refuses a `cli` + `mutating` combination outright.
+
     Args:
         config: Pytest config object
         items: List of collected test items
+
+    Raises:
+        pytest.UsageError: If any test is marked both `cli` and `mutating`.
     """
+    _reject_cli_mutating(items)
+
     existing_project = config.getoption("--e2e-existing-project")
     with_mutating_cases = config.getoption("--with-mutating-cases")
     with_full_deployment = config.getoption("--with-full-deployment")
@@ -194,9 +248,15 @@ def e2e_config(e2e_suite_dir: Path, request: pytest.FixtureRequest) -> SuiteConf
         SuiteConfig instance with loaded configuration
     """
     existing_project = request.config.getoption("--e2e-existing-project")
+    fresh_project = request.config.getoption("--e2e-project-dir")
 
     existing_project_dir = Path(existing_project) if isinstance(existing_project, str) and existing_project else None
-    return SuiteConfig(suite_dir=e2e_suite_dir, existing_project_dir=existing_project_dir)
+    fresh_project_dir = Path(fresh_project).absolute() if isinstance(fresh_project, str) and fresh_project else None
+    return SuiteConfig(
+        suite_dir=e2e_suite_dir,
+        existing_project_dir=existing_project_dir,
+        fresh_project_dir=fresh_project_dir,
+    )
 
 
 @pytest.fixture(scope="session")
@@ -338,6 +398,41 @@ def github_oauth_app(
 
 
 @pytest.fixture(scope="function")
+def client_proxy_app(page: Page, e2e_deployment: EndToEndDeployment) -> Generator[LocalProxyApplication, None, None]:
+    """Local client-proxy application helper (templates with no public OAuth URL).
+
+    For templates that reach JupyterLab through the ``jupyter-deploy`` client proxy over
+    pinned TLS + STS-identity auth (e.g. aws-ec2-jupyterlab). Ensures the project is deployed,
+    starts the local proxy, and yields a :class:`LocalProxyApplication` pointed at the
+    loopback URL. Stops the proxy on teardown.
+
+    Deliberately calls ``ensure_deployed()`` and *not* ``ensure_server_running()``, mirroring
+    ``github_oauth_app``: the latter runs ``jd server restart`` whenever the server does not
+    report available, which would silently heal exactly the failure the
+    ``full_deployment`` "app answers the instant ``jd up`` returns" test exists to detect.
+    Tests that need a running server (rather than asserting one) call
+    ``ensure_server_running()`` themselves.
+
+    Unlike ``github_oauth_app`` this needs no bot credentials / ``--ci-dir`` — there is no
+    browser sign-in; the proxy injects the identity token itself.
+
+    Note: function-scoped to match the ``page`` fixture from pytest-playwright.
+    """
+    e2e_deployment.ensure_deployed()
+    app = LocalProxyApplication(page=page, deployment=e2e_deployment)
+    # `jd proxy start` refuses to replace a running proxy, so clear any leaked by an
+    # interrupted prior run first — otherwise start() errors at setup for every test here.
+    with contextlib.suppress(Exception):
+        e2e_deployment.cli.stop_proxy()
+    app.start()
+    try:
+        yield app
+    finally:
+        with contextlib.suppress(Exception):
+            app.stop()
+
+
+@pytest.fixture(scope="function")
 def dex_oauth_app(
     page: Page, e2e_deployment: EndToEndDeployment, request: pytest.FixtureRequest
 ) -> DexGitHubOAuth2ProxyApplication:
@@ -388,7 +483,7 @@ def kubernetes_cluster_login(e2e_deployment: EndToEndDeployment) -> None:
     e2e_deployment.cli.run_command(["jupyter-deploy", "cluster", "login"])
 
 
-@pytest.fixture(scope="function")
+@pytest.fixture(scope="module")
 def fast_idle_operator(kubernetes_cluster_login: None) -> Generator[None, None, None]:
     """Speed up the jupyter-k8s operator's idle-check interval for a test.
 
@@ -404,3 +499,34 @@ def fast_idle_operator(kubernetes_cluster_login: None) -> Generator[None, None, 
         yield
     finally:
         set_operator_args(original_args)
+
+
+@pytest.fixture(scope="module")
+def stopped_host(e2e_deployment: EndToEndDeployment) -> Generator[None, None, None]:
+    """Stop the host, yield WHILE it is stopped, then start it again.
+
+    For operations that are only valid against a quiesced disk — `jd volume backup` refuses to run
+    otherwise, because a snapshot of a live volume is crash-consistent and can restore corrupt.
+
+    Yields while stopped, unlike a stop/start cycle fixture that observes a transition and hands back
+    a running host: the point here is to run commands against a stopped host.
+
+    Module-scoped, so every test in a file shares one ~4-minute cycle. Two consequences worth knowing:
+
+    - Everything ordered AFTER the first test that requests it runs against a stopped host too. That
+      is usually fine (control-plane commands do not care), but anything needing `jd server exec` will
+      fail.
+    - It is therefore set up by whichever test requests it FIRST. A file that also needs work done on
+      a running host must express that ordering itself — compose this with the running-host fixture in
+      one module-scoped fixture rather than relying on each test's parameter order.
+    """
+    e2e_deployment.ensure_server_running()
+    e2e_deployment.cli.run_command(["jupyter-deploy", "host", "stop"])
+    try:
+        yield
+    finally:
+        # Best-effort: an earlier failure must not be masked by a teardown error, and a test that
+        # legitimately replaced the instance (a zone swap) leaves it already running.
+        with contextlib.suppress(Exception):
+            e2e_deployment.ensure_host_running()
+            e2e_deployment.ensure_server_running(wait_after_restart=True)

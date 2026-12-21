@@ -1,0 +1,54 @@
+{{- /*
+Static claims of the shared volumes (EFS, S3 Files, FSx, S3 buckets): in each workspace
+namespace, one claim per volume its cards mount, bound to the volume's source (csi: the
+driver, handle and attributes the template computes) through a PersistentVolume reserved
+for it (claimRef), so no other claim binds it. The PersistentVolume is named
+<claim>.<namespace>: neither part holds a dot, so no two claims share a name.
+Retain: removing a claim, a namespace, or this release keeps the files.
+*/}}
+{{- $storage := .Values.sharedStorage }}
+{{- range $storage.claims }}
+{{- $ns := .namespace }}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: {{ printf "%s.%s" .claim $ns }}
+  labels:
+    workspace.jupyter.org/shared-storage: {{ .claim }}
+    # Read by the template's guard: a volume never changes its sharing mode.
+    workspace.jupyter.org/shared-storage-sharing: {{ .sharing }}
+spec:
+  capacity:
+    # The value only satisfies the API: no driver here reads it.
+    storage: 1Pi
+  accessModes:
+    - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  {{- with .mountOptions }}
+  mountOptions:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  claimRef:
+    namespace: {{ $ns }}
+    name: {{ .claim }}
+  csi:
+    {{- toYaml .csi | nindent 4 }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .claim }}
+  namespace: {{ $ns }}
+  labels:
+    workspace.jupyter.org/shared-storage: {{ .claim }}
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: ""
+  volumeName: {{ printf "%s.%s" .claim $ns }}
+  resources:
+    requests:
+      storage: 1Pi
+{{- end }}

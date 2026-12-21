@@ -1,71 +1,159 @@
+{{- range .Values.workspaceTemplates }}
+{{- $card := . }}
+---
 apiVersion: workspace.jupyter.org/v1alpha1
 kind: WorkspaceTemplate
 metadata:
-  name: {{ .Values.workspaceTemplate.name }}
-  namespace: {{ .Values.sharedNamespace }}
+  name: {{ .name | quote }}
+  namespace: {{ required "workspaceTemplates[].namespace is required" .namespace }}
   labels:
-    workspace.jupyter.org/default-template: {{ .Values.workspaceTemplate.isDefault | quote }}
+    workspace.jupyter.org/default-template: {{ .isDefault | quote }}
 spec:
-  displayName: {{ .Values.workspaceTemplate.displayName }}
-  description: {{ .Values.workspaceTemplate.description }}
-  defaultImage: {{ .Values.workspaceTemplate.imageUri }}
-  appType: {{ .Values.workspaceTemplate.appType }}
-  defaultAccessType: {{ .Values.workspaceTemplate.accessType }}
-  defaultOwnershipType: {{ .Values.workspaceTemplate.ownershipType }}
+  displayName: {{ .displayName | quote }}
+  description: {{ .description | quote }}
+  defaultImage: {{ .imageUri }}
+  appType: {{ .appType }}
+  # Every card pins its sharing types and security contexts: a workspace can neither
+  # change who reaches it nor run with a security context of its own (e.g. privileged).
+  defaultAccessType: {{ .accessType }}
+  defaultOwnershipType: {{ .ownershipType }}
+  allowCustomAccessType: false
+  allowCustomOwnershipType: false
   defaultAccessStrategy:
-    name: {{ .Values.accessStrategy.name }}
-    namespace: {{ .Values.sharedNamespace }}
+    name: {{ .accessStrategy | default $.Values.accessStrategy.name }}
+    namespace: {{ $.Values.sharedNamespace }}
   defaultResources:
-    requests:
-      cpu: "500m"
-      memory: "1Gi"
-    limits:
-      cpu: "2"
-      memory: "4Gi"
+    {{- .defaultResources | toYaml | nindent 4 }}
   resourceBounds:
     resources:
-      cpu:
-        min: "100m"
-        max: "8"
-      memory:
-        min: "256Mi"
-        max: "32Gi"
+      {{- .resourceBounds | toYaml | nindent 6 }}
   primaryStorage:
     defaultSize: "10Gi"
     minSize: "1Gi"
     maxSize: "100Gi"
-    defaultStorageClassName: {{ .Values.workspaceTemplate.storageClassName }}
+    defaultStorageClassName: {{ .storageClassName }}
     defaultMountPath: "/home/jovyan"
   # Gate workspace readiness on the app actually accepting connections, so the
   # operator does not flip status.condition[Available]=True before the server is
   # up. Complements the access-strategy startupProbe.
   defaultReadinessProbe:
+    {{- if .readinessProbe.command }}
+    exec:
+      command:
+        {{- .readinessProbe.command | toYaml | nindent 8 }}
+    {{- else }}
     tcpSocket:
-      port: {{ .Values.workspaceTemplate.readinessProbe.port }}
-    initialDelaySeconds: {{ .Values.workspaceTemplate.readinessProbe.initialDelaySeconds }}
-    periodSeconds: {{ .Values.workspaceTemplate.readinessProbe.periodSeconds }}
-    failureThreshold: {{ .Values.workspaceTemplate.readinessProbe.failureThreshold }}
+      port: {{ .readinessProbe.port }}
+    {{- end }}
+    initialDelaySeconds: {{ .readinessProbe.initialDelaySeconds }}
+    periodSeconds: {{ .readinessProbe.periodSeconds }}
+    failureThreshold: {{ .readinessProbe.failureThreshold }}
+  # Private cards run as their owner, with the namespace gid as a supplemental group;
+  # shared (Public) cards run as the namespace. The operator allocates each user's uid
+  # and resolves these templates on every workspace create and update. The identity sits
+  # on the pod, so the init container runs as it too; the VS Code ws-proxy sidecar sets
+  # its own uid and mounts no volume.
   defaultPodSecurityContext:
-    fsGroup: 1000
+    runAsNonRoot: true
+    supplementalGroupsPolicy: Strict
+    fsGroupChangePolicy: OnRootMismatch
+    {{- if eq .accessType "Public" }}
+    runAsUser: {{ "{{ .Namespace.Gid }}" | quote }}
+    runAsGroup: {{ "{{ .Namespace.Gid }}" | quote }}
+    fsGroup: {{ "{{ .Namespace.Gid }}" | quote }}
+    {{- else }}
+    runAsUser: {{ "{{ .User.Uid }}" | quote }}
+    runAsGroup: {{ "{{ .User.Gid }}" | quote }}
+    fsGroup: {{ "{{ .User.Gid }}" | quote }}
+    supplementalGroups:
+      - {{ "{{ .Namespace.Gid }}" | quote }}
+    {{- end }}
+    # Restores the kernel default containerd lifts: no process of the pod binds a port
+    # below 1024, which the Lustre file servers require of a client (FSx volumes).
+    sysctls:
+      - name: net.ipv4.ip_unprivileged_port_start
+        value: "1024"
+  defaultContainerSecurityContext:
+    runAsNonRoot: true
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
+  podSecurityContextOverrides:
+    allow: false
+  containerSecurityContextOverrides:
+    allow: false
+  # Workspaces mount the card's volumes and nothing else, and run no init container of
+  # their own: either could reach a claim outside the card's directories.
+  allowSecondaryStorages: false
+  allowCustomInitContainers: false
+  {{- with .volumes }}
+  defaultVolumes:
+    {{- toYaml . | nindent 4 }}
+  volumeOverrides:
+    allow: false
+  {{- end }}
+  {{- with .userVolumes }}
+  # A user volume mounts the owner's directory only (subPath <uid>). Before the workspace
+  # container starts, this init container, the one place that mounts the volume's root,
+  # creates that directory as the owner and refuses an entry that is not the owner's own
+  # directory. Locked like every init container (allowCustomInitContainers: false). It runs
+  # the card's own image, which the node pulls for the workspace container anyway.
+  defaultInitContainers:
+    - name: user-directories
+      image: {{ $card.imageUri }}
+      command:
+        - /bin/bash
+        - -c
+        - {{ $.Files.Get "files/user-directories.sh" | quote }}
+        - user-directories
+        - {{ $.Values.userVolumesRoot }}
+      terminationMessagePolicy: FallbackToLogsOnError
+      securityContext:
+        runAsNonRoot: true
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          cpu: 100m
+          memory: 64Mi
+      volumeMounts:
+        {{- range . }}
+        - name: {{ . }}
+          mountPath: {{ printf "%s/%s" $.Values.userVolumesRoot . }}
+        {{- end }}
+  {{- end }}
+  {{- with .baseEnv }}
+  baseEnv:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .envRequirements }}
+  envRequirements:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   defaultNodeSelector:
-    jupyter-deploy/role: workspaces
+    {{- .nodeSelector | toYaml | nindent 4 }}
   defaultTolerations:
-    - key: jupyter-deploy/role
-      operator: Equal
-      value: workspaces
-      effect: NoSchedule
+    {{- .tolerations | toYaml | nindent 4 }}
+  {{- with .idleShutdown }}
   defaultIdleShutdown:
-    enabled: {{ .Values.workspaceTemplate.idleShutdown.enabled }}
-    idleTimeoutInMinutes: {{ .Values.workspaceTemplate.idleShutdown.timeoutMinutes }}
+    enabled: {{ .enabled }}
+    idleTimeoutInMinutes: {{ .timeoutMinutes }}
     detection:
       httpGet:
-        path: /api/status
-        port: 8888
+        path: {{ .detection.path }}
+        port: {{ .detection.port }}
         transport: network
         lastActivityTimestamp:
-          responseBodyPath: last_activity
-          format: RFC3339
+          responseBodyPath: {{ .detection.responseBodyPath }}
+          format: {{ .detection.format }}
   idleShutdownOverrides:
     allow: true
-    minIdleTimeoutInMinutes: {{ .Values.workspaceTemplate.idleShutdown.minTimeoutMinutes }}
-    maxIdleTimeoutInMinutes: {{ .Values.workspaceTemplate.idleShutdown.maxTimeoutMinutes }}
+    minIdleTimeoutInMinutes: {{ .minTimeoutMinutes }}
+    maxIdleTimeoutInMinutes: {{ .maxTimeoutMinutes }}
+  {{- end }}
+{{- end }}

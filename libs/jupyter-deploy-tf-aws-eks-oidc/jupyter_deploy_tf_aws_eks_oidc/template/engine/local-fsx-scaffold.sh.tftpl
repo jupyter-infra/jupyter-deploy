@@ -1,0 +1,176 @@
+# Creates the FSx volume roots (workspace_storage_fsx.tf): installs the fsx-scaffold chart
+# (a one-off Job on a platform node), waits for its Job, then uninstalls it. Mode "root"
+# exempts that node alone from root squash for the Job's duration and always removes the
+# exemption, whatever happens; mode "teams" needs none.
+#
+# Why a script:
+# - FSx for Lustre has no access points, so nothing creates the volume roots (/users.<vol>,
+#   /namespaces.<vol>) with the right owner and mode the way EFS and S3 Files do.
+# - Root squash is always on, so no client can create root-owned directories. The only
+#   way is to exempt one node (NoSquashNids) for a moment, which Terraform cannot do: it
+#   declares lasting state, not "on for one Job, then off", and the provider never sends
+#   the empty list that removes it. So this script adds the exemption, runs the Job, and
+#   removes it.
+# - The Job runs from a Helm release, installed and then uninstalled here, rather than from
+#   a Terraform helm_release: it is a one-off, not something to keep on the cluster.
+# - An exempted node can act as root on every file of every namespace, so the exemption must
+#   never outlive the run: every external call is time-bounded (deadline below), the EXIT
+#   trap removes the exemption before anything else, and the next run removes one a killed
+#   run left. It runs on the deployer's laptop, so it sticks to macOS's bash 3.2.
+set -euo pipefail
+
+fs_id="${file_system_id}"
+mode="${mode}"
+ns="${namespace}"
+release="jd-fsx-scaffold-$mode"
+work=$(mktemp -d)
+exempted=""
+
+fsx_wait() {
+  # Lifecycle AVAILABLE, and no update still pending or running.
+  for _ in $(seq 1 120); do
+    state=$(a fsx describe-file-systems --region "${region}" --file-system-ids "$fs_id" \
+      --query 'FileSystems[0].[Lifecycle, length(AdministrativeActions[?Status==`PENDING` || Status==`IN_PROGRESS`] || `[]`)]' \
+      --output text)
+    read -r lifecycle pending <<<"$state"
+    if [ "$lifecycle" = "AVAILABLE" ] && [ "$pending" = "0" ]; then return 0; fi
+    sleep 15
+  done
+  echo "FSx $fs_id is still updating after 30 minutes" >&2
+  return 1
+}
+
+fsx_no_squash_nids() {
+  a fsx update-file-system --region "${region}" --file-system-id "$fs_id" \
+    --lustre-configuration "{\"RootSquashConfiguration\":{\"RootSquash\":\"${root_squash}\",\"NoSquashNids\":$1}}" >/dev/null
+  fsx_wait
+}
+
+# Exempted clients now, space-separated (empty when none).
+fsx_exempted() {
+  a fsx describe-file-systems --region "${region}" --file-system-ids "$fs_id" \
+    --query 'FileSystems[0].LustreConfiguration.RootSquashConfiguration.NoSquashNids' \
+    --output text | sed 's/^None$//'
+}
+
+# Runs the rest of the arguments for at most $1 seconds, then kills it (TERM, then KILL 10s
+# later, as helm can block on a request it does not cancel): helm's --timeout only bounds its
+# waits, and macOS ships no timeout(1). The watchdog's stdio is closed, so a left sleep never
+# holds the apply's output open.
+deadline() {
+  local secs=$1 pid watchdog rc=0
+  shift
+  "$@" &
+  pid=$!
+  (sleep "$secs" && kill -TERM "$pid" && sleep 10 && kill -KILL "$pid") </dev/null >/dev/null 2>&1 &
+  watchdog=$!
+  wait "$pid" || rc=$?
+  pkill -P "$watchdog" 2>/dev/null || true
+  kill "$watchdog" 2>/dev/null || true
+  wait "$watchdog" 2>/dev/null || true
+  return $rc
+}
+
+# Every cluster and AWS call is bounded as a whole: --request-timeout does not cover the
+# credential step (aws eks get-token, a credential process), which can stall.
+k() { deadline 60 kubectl --request-timeout=30s "$@"; }
+a() { deadline 120 aws "$@"; }
+
+# Bounded: a claim held by a pod on a lost node must not hang the apply.
+uninstall() {
+  if deadline 60 helm status "$release" -n "$ns" >/dev/null 2>&1; then
+    deadline 240 helm uninstall "$release" -n "$ns" --wait --timeout 180s >/dev/null 2>&1 || true
+  fi
+}
+
+job_logs() {
+  k logs "job/$release" -n "$ns" --all-containers --prefix 2>/dev/null || true
+}
+
+cleanup() {
+  status=$?
+  # The exemption goes first: nothing below may keep the node unsquashed.
+  if [ -n "$exempted" ]; then
+    echo "Restoring root squash on every client of $fs_id"
+    if ! fsx_no_squash_nids '[]' || [ -n "$(fsx_exempted)" ]; then
+      echo "ERROR: $exempted may still be exempt from root squash on $fs_id: rerun jd up, which removes it first" >&2
+      status=1
+    fi
+  fi
+  if [ -n "$${KUBECONFIG:-}" ]; then uninstall; fi
+  rm -rf "$work"
+  exit $status
+}
+trap cleanup EXIT
+
+a eks update-kubeconfig --name "${cluster_name}" --region "${region}" --kubeconfig "$work/kubeconfig" >/dev/null
+export KUBECONFIG="$work/kubeconfig"
+
+# Chart values, as JSON (valid YAML).
+cat >"$work/values.json" <<'VALUES'
+${values}
+VALUES
+
+# A run that failed or was killed leaves its resource tainted, so the next apply reruns
+# it: remove any exemption it left behind here, in either mode, before anything else.
+fsx_wait
+leftover=$(fsx_exempted)
+if [ -n "$leftover" ]; then
+  echo "Removing the root squash exemption a previous run left on $fs_id: $leftover"
+  fsx_no_squash_nids '[]'
+fi
+
+# A release an interrupted run left would keep the new one from installing.
+uninstall
+
+# The FSx add-on installs the Lustre client (an init container of its node plugin) only
+# while an FSx volume is declared, so the apply declaring the first one rolls the plugin
+# out: wait until it runs, with the client, on every Ready platform node, where the Jobs
+# run. Other nodes are not waited on: a lost workspace node must not hang the apply.
+lustre_ready() {
+  local nodes pods n
+  nodes=$(k get nodes -l "${node_selector}" --no-headers | awk '$2 == "Ready" { print $1 }')
+  [ -n "$nodes" ] || return 1
+  pods=$(k get pods -n kube-system -l app=fsx-csi-node \
+    -o jsonpath='{range .items[*]}{.spec.nodeName}{" "}{.spec.initContainers[*].name}{" "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' |
+    awk '/lustre-client-installer/ && $NF == "True" { print $1 }')
+  for n in $nodes; do
+    echo "$pods" | grep -qx "$n" || return 1
+  done
+}
+waited=0
+until lustre_ready; do
+  if [ "$waited" -ge 600 ]; then
+    k get pods -n kube-system -l app=fsx-csi-node -o wide >&2 || true
+    echo "the FSx CSI node plugin did not run with the Lustre client on every Ready platform node (${node_selector}) within 10 minutes" >&2
+    exit 1
+  fi
+  [ "$waited" -gt 0 ] || echo "Waiting for the FSx CSI node plugin to run with the Lustre client on the platform nodes"
+  sleep 10
+  waited=$((waited + 10))
+done
+
+# nodeName is set (empty in mode teams) so the chart pins the root Job to the one node
+# that is exempt; bash 3.2 cannot expand an empty array under set -u, so no optional args.
+node=""
+if [ "$mode" = "root" ]; then
+  node=$(k get nodes -l "${node_selector}" --no-headers | awk '$2 == "Ready" { print $1; exit }')
+  if [ -z "$node" ]; then
+    echo "no Ready platform node (${node_selector}) to run the FSx scaffold Job on" >&2
+    exit 1
+  fi
+  ip=$(k get node "$node" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')
+  echo "Exempting $node ($ip) from root squash on $fs_id for the scaffold Job"
+  exempted="$ip@tcp"
+  fsx_no_squash_nids "[\"$exempted\"]"
+fi
+
+# --wait-for-jobs fails the install when the Job fails, or after 10 minutes.
+if ! deadline 720 helm upgrade --install "$release" "${chart}" -n "$ns" -f "$work/values.json" --set-string "nodeName=$node" \
+  --wait --wait-for-jobs --timeout 10m >/dev/null; then
+  job_logs >&2
+  k describe job "$release" -n "$ns" >&2 || true
+  echo "the FSx scaffold Job ($mode) failed or did not finish in 10 minutes" >&2
+  exit 1
+fi
+job_logs

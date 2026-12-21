@@ -8,3 +8,6 @@ spec:
   desiredStatus: Running
   ownershipType: Public
   accessType: Public
+  # Public workspaces come from the shared card: every other card pins OwnerOnly.
+  templateRef:
+    name: jupyterlab-shared

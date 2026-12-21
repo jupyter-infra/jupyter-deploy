@@ -21,3 +21,6 @@ spec:
         lastActivityTimestamp:
           responseBodyPath: last_activity
           format: RFC3339
+  # Public workspaces come from the shared card: every other card pins OwnerOnly.
+  templateRef:
+    name: jupyterlab-shared

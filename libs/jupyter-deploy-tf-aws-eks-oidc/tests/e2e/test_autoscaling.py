@@ -2,21 +2,29 @@
 
 import subprocess
 import time
-from collections.abc import Callable
 
 import pytest
 from pytest_jupyter_deploy.deployment import EndToEndDeployment
-from pytest_jupyter_deploy.kubernetes.ballast import ballast_deployment
-from pytest_jupyter_deploy.kubernetes.nodes import get_node_allocatable_cpu_millicores, get_node_names
+from pytest_jupyter_deploy.kubernetes.ballast import ballast_deployment, connection_ballast_deployment
+from pytest_jupyter_deploy.kubernetes.kubectl import run_kubectl
+from pytest_jupyter_deploy.kubernetes.nodes import (
+    get_node_allocatable_cpu_millicores,
+    get_node_names,
+)
+from pytest_jupyter_deploy.polling import poll
 from pytest_jupyter_deploy.workspaces.kubectl import (
     kubectl_apply_workspace,
     kubectl_delete_workspace,
 )
 
-from .conftest import WORKSPACES_DIR
+from .constants import WORKSPACE_NAMESPACE, WORKSPACES_DIR
+
+
+def _kubectl_stdout(*args: str) -> str:
+    return run_kubectl(*args, check=True).stdout.strip()
+
 
 ROUTER_NAMESPACE = "jupyter-k8s-router"
-WORKSPACE_NAMESPACE = "default"
 KARPENTER_NAMESPACE = "karpenter"
 
 # Routing nodes are tainted with jupyter-deploy/role=routing:NoSchedule so ballast
@@ -30,19 +38,23 @@ BALLAST_IMAGE = "public.ecr.aws/docker/library/busybox:1.36"
 # Workspace used to trigger Karpenter workspace node provisioning.
 _SCALE_WORKSPACE = "e2e-autoscaling-workspace"
 
+# ── KEDA connection-load ballast ──────────────────────────────────────────────
+# All three routing ScaledObjects trigger on the same Prometheus metric,
+# sum(traefik_open_connections{entrypoint="websecure"}), divided per pod
+# (AverageValue). Per-pod thresholds from the aws-oidc chart values: traefik
+# 100, authmiddleware 150, web-app 200; each tier's minReplicaCount is 2. So
+# 3 pods x 200 held connections = 600 total moves every tier above its floor:
+# desired replicas 6 / 4 / 3.
+KEDA_SCALED_DEPLOYMENTS = ("traefik", "authmiddleware", "web-app")
+_CONN_BALLAST_NAME = "keda-conn-ballast"
+_CONN_BALLAST_PODS = 3
+_CONN_BALLAST_CONNECTIONS_PER_POD = 200
+_TRAEFIK_IN_CLUSTER_HOST = f"traefik.{ROUTER_NAMESPACE}.svc.cluster.local"
+_PYTHON_IMAGE = "public.ecr.aws/docker/library/python:3.12-alpine"
 
-def _kubectl(*args: str) -> str:
-    result = subprocess.run(["kubectl", *args], capture_output=True, text=True, check=True)
-    return result.stdout.strip()
 
-
-def _poll(condition: "Callable[[], bool]", timeout_s: int, interval_s: int = 5, msg: str = "") -> None:
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        if condition():
-            return
-        time.sleep(interval_s)
-    raise TimeoutError(f"Condition not met within {timeout_s}s: {msg}")
+def _routing_deployment_replicas(name: str) -> int:
+    return int(_kubectl_stdout("get", "deployment", name, "-n", ROUTER_NAMESPACE, "-o", "jsonpath={.spec.replicas}"))
 
 
 # ── KEDA HPAs ────────────────────────────────────────────────────────────────
@@ -53,7 +65,9 @@ def test_keda_hpas_exist(e2e_deployment: EndToEndDeployment) -> None:
     """KEDA must create HPAs for traefik, authmiddleware, and web-app."""
     e2e_deployment.ensure_deployed()
 
-    output = _kubectl("get", "hpa", "-n", ROUTER_NAMESPACE, "--no-headers", "-o", "custom-columns=NAME:.metadata.name")
+    output = _kubectl_stdout(
+        "get", "hpa", "-n", ROUTER_NAMESPACE, "--no-headers", "-o", "custom-columns=NAME:.metadata.name"
+    )
     hpa_names = set(output.splitlines())
 
     assert "keda-hpa-traefik" in hpa_names, f"Expected keda-hpa-traefik HPA, got: {hpa_names}"
@@ -72,7 +86,7 @@ def test_keda_hpas_reference_correct_deployments(e2e_deployment: EndToEndDeploym
         "keda-hpa-web-app": "web-app",
     }
     for hpa_name, deployment_name in expected.items():
-        ref = _kubectl(
+        ref = _kubectl_stdout(
             "get",
             "hpa",
             hpa_name,
@@ -118,16 +132,35 @@ def test_routing_deployments_have_no_hardcoded_replicas(e2e_deployment: EndToEnd
 # ── Karpenter workspace node provisioning ────────────────────────────────────
 
 
-def _workspaces_node_count() -> int:
-    output = _kubectl(
+def _workspaces_nodes() -> set[str]:
+    """Return the set of node names currently labeled as workspaces-role nodes."""
+    output = _kubectl_stdout(
         "get",
         "nodes",
         "-l",
         "jupyter-deploy/role=workspaces",
         "--no-headers",
         "--ignore-not-found",
+        "-o",
+        "custom-columns=NAME:.metadata.name",
     )
-    return len([line for line in output.splitlines() if line.strip()])
+    return {line.strip() for line in output.splitlines() if line.strip()}
+
+
+def _workspace_pod_node() -> str:
+    """Return the node hosting the _SCALE_WORKSPACE pod, or '' if none is scheduled yet."""
+    return _kubectl_stdout(
+        "get",
+        "pods",
+        "-n",
+        WORKSPACE_NAMESPACE,
+        "-l",
+        f"workspace.jupyter.org/workspace-name={_SCALE_WORKSPACE}",
+        "-o",
+        # Wildcard index (not [0]) so an empty item list yields '' instead of a
+        # jsonpath "array index out of bounds" error (exit 1) when no pod matches.
+        "jsonpath={.items[*].spec.nodeName}",
+    )
 
 
 @pytest.mark.mutating
@@ -135,57 +168,65 @@ def _workspaces_node_count() -> int:
 def test_karpenter_workspace_provisioning_and_scale_to_zero(e2e_deployment: EndToEndDeployment) -> None:
     """Full Karpenter workspace lifecycle: provision on create, scale-to-zero on delete.
 
-    1. Create workspace → Karpenter provisions a workspaces-role node
-    2. Verify pod lands on that node
-    3. Delete workspace → Karpenter scales node count back to zero
+    1. Create workspace → Karpenter provisions a new workspaces-role node
+    2. Verify the pod lands on a workspaces / workspace-cpu node
+    3. Delete workspace → Karpenter terminates the node(s) it added for it
+
+    Scoped to the nodes THIS test causes Karpenter to add (the post-create set
+    minus a pre-create baseline), never the global workspaces-node count: the
+    cluster may host other long-lived workspaces pinning unrelated workspaces
+    nodes, so a count-to-zero assertion is unsound. If the pod co-locates onto a
+    pre-existing workspaces node and Karpenter adds nothing, scale-to-zero is not
+    observable and the test skips (on a fresh CI cluster a new node always appears).
     """
     e2e_deployment.ensure_deployed()
 
-    # Clean up any leftover workspace from a previous test run.
+    # Clean up any leftover workspace from a previous test run, and wait for its
+    # pod to be gone so its node isn't misattributed to this run.
     try:
         kubectl_delete_workspace(_SCALE_WORKSPACE)
-        _poll(
-            lambda: _workspaces_node_count() == 0,
+        poll(
+            lambda: _workspace_pod_node() == "",
             timeout_s=300,
-            msg="pre-test cleanup: workspaces node did not terminate",
+            msg="pre-test cleanup: leftover workspace pod did not terminate",
         )
     except Exception:
         pass
+
+    baseline_nodes = _workspaces_nodes()
 
     kubectl_apply_workspace(_SCALE_WORKSPACE, WORKSPACES_DIR)
     try:
         e2e_deployment.cli.poll_scoped_server_status(_SCALE_WORKSPACE, "Running", timeout_s=300)
 
-        # Verify a workspaces node was provisioned.
-        assert _workspaces_node_count() > 0, "Expected at least one workspaces node after workspace creation"
-
-        # Verify the workspace pod landed on a Karpenter workspaces node.
-        pod_node = _kubectl(
-            "get",
-            "pods",
-            "-n",
-            WORKSPACE_NAMESPACE,
-            "-l",
-            f"workspace.jupyter.org/workspace-name={_SCALE_WORKSPACE}",
-            "-o",
-            "jsonpath={.items[0].spec.nodeName}",
-        )
+        # Verify the workspace pod landed on a workspaces / workspace-cpu node.
+        pod_node = _workspace_pod_node()
         assert pod_node, f"Could not find pod node for workspace {_SCALE_WORKSPACE}"
 
-        node_role = _kubectl("get", "node", pod_node, "-o", "jsonpath={.metadata.labels.jupyter-deploy/role}")
+        node_role = _kubectl_stdout("get", "node", pod_node, "-o", "jsonpath={.metadata.labels.jupyter-deploy/role}")
         assert node_role == "workspaces", f"Workspace pod landed on node with role '{node_role}', expected 'workspaces'"
 
-        nodepool = _kubectl("get", "node", pod_node, "-o", r"jsonpath={.metadata.labels.karpenter\.sh/nodepool}")
+        nodepool = _kubectl_stdout("get", "node", pod_node, "-o", r"jsonpath={.metadata.labels.karpenter\.sh/nodepool}")
         assert nodepool == "workspace-cpu", f"Workspace pod node has nodepool '{nodepool}', expected 'workspace-cpu'"
+
+        # Nodes Karpenter provisioned for this workspace (excludes any pre-existing
+        # workspaces node the pod may have co-located onto).
+        new_nodes = _workspaces_nodes() - baseline_nodes
     finally:
         kubectl_delete_workspace(_SCALE_WORKSPACE)
 
-    # After deletion Karpenter should terminate the node (scale-to-zero).
-    # Karpenter's default consolidation window is ~30s; allow up to 10 minutes.
-    _poll(
-        lambda: _workspaces_node_count() == 0,
+    if not new_nodes:
+        pytest.skip(
+            "Workspace pod co-located onto a pre-existing workspaces node; "
+            "Karpenter added no node, so scale-to-zero is not observable here."
+        )
+
+    # After deletion Karpenter should terminate the node(s) it added for this
+    # workspace (consolidateAfter is 60s; allow up to 10 minutes for drain + delete).
+    poll(
+        lambda: _workspaces_nodes().isdisjoint(new_nodes),
         timeout_s=600,
-        msg="workspaces NodePool did not scale to zero after workspace deletion",
+        msg=f"nodes {new_nodes} were not terminated after workspace deletion",
     )
 
 
@@ -194,13 +235,18 @@ def test_karpenter_workspace_provisioning_and_scale_to_zero(e2e_deployment: EndT
 
 @pytest.mark.mutating
 @pytest.mark.usefixtures("kubernetes_cluster_login")
-def test_karpenter_routing_nodepool_scales_up_and_down(e2e_deployment: EndToEndDeployment) -> None:
-    """Routing NodePool scales up when pods can't fit, and consolidates after ballast removal.
+def test_karpenter_routing_nodepool_scales_up(e2e_deployment: EndToEndDeployment) -> None:
+    """Routing NodePool scales up when pods can't fit on the existing routing nodes.
 
     A ballast Deployment of sleep pods (one per node, each ~60% of a node's allocatable
     CPU) is sized to one more than the current routing node count. The surplus pod goes
-    Pending — Karpenter must provision a new routing node. On ballast deletion, Karpenter's
-    consolidation loop terminates the now-empty node.
+    Pending — Karpenter must provision a new routing node.
+
+    Scope: scale-UP only. We do NOT assert consolidation back down after ballast deletion:
+    the routing Deployments carry (soft) hostname anti-affinity, so once their replicas
+    spread across the scaled-up nodes they stay spread and Karpenter cannot re-pack them to
+    a fixed floor — the post-deletion node count is non-deterministic. Re-add a consolidation
+    assertion once jupyter-k8s-aws#81 exposes a required spread and pins the floor.
 
     Marked `mutating` — provisions a real EC2 instance; self-reverts via the ballast
     context manager's finally block.
@@ -236,7 +282,7 @@ def test_karpenter_routing_nodepool_scales_up_and_down(e2e_deployment: EndToEndD
             time.sleep(10)
 
         if not scaled_up:
-            karpenter_logs = _kubectl(
+            karpenter_logs = _kubectl_stdout(
                 "logs",
                 "-n",
                 KARPENTER_NAMESPACE,
@@ -251,10 +297,47 @@ def test_karpenter_routing_nodepool_scales_up_and_down(e2e_deployment: EndToEndD
                 f"--- Karpenter logs ---\n{karpenter_logs}"
             )
 
-    # After ballast deletion Karpenter consolidation should remove the extra node.
-    # Allow up to 10 minutes: consolidateAfter=120s + node drain + termination.
-    _poll(
-        lambda: len(get_node_names(ROUTING_LABEL_SELECTOR)) <= start_count,
-        timeout_s=600,
-        msg=f"Routing node count did not return to {start_count} after ballast deletion",
+
+# ── KEDA load-driven replica scaling ─────────────────────────────────────────
+
+
+@pytest.mark.mutating
+@pytest.mark.usefixtures("kubernetes_cluster_login")
+def test_keda_scales_routing_tier_under_connection_load(e2e_deployment: EndToEndDeployment) -> None:
+    """Held connections drive every KEDA-scaled Deployment above its floor, then back.
+
+    On an idle deployment the pre-load replica counts are the minReplicaCount
+    floors, so the scale-down check is exact equality. Asserts spec.replicas
+    (the HPA decision), not pod readiness: extra pods may wait on a Karpenter
+    routing node. Node consolidation after scale-down is not asserted
+    (jupyter-k8s-aws#81).
+    """
+    e2e_deployment.ensure_deployed()
+
+    baselines = {name: _routing_deployment_replicas(name) for name in KEDA_SCALED_DEPLOYMENTS}
+
+    with connection_ballast_deployment(
+        name=_CONN_BALLAST_NAME,
+        namespace=ROUTER_NAMESPACE,
+        image=_PYTHON_IMAGE,
+        replicas=_CONN_BALLAST_PODS,
+        target_host=_TRAEFIK_IN_CLUSTER_HOST,
+        connections_per_pod=_CONN_BALLAST_CONNECTIONS_PER_POD,
+        node_selector={"jupyter-deploy/role": "platform"},
+    ):
+        # Metric path: prometheus scrape + KEDA poll (30s) + HPA sync. Allow 7 minutes.
+        poll(
+            lambda: all(_routing_deployment_replicas(name) > baselines[name] for name in KEDA_SCALED_DEPLOYMENTS),
+            timeout_s=420,
+            interval_s=10,
+            msg=f"KEDA did not scale all of {KEDA_SCALED_DEPLOYMENTS} above their pre-load replica counts",
+        )
+
+    # HPA scale-down waits out its stabilization window (300s) after the
+    # connections drop; allow 15 minutes for every tier to settle back.
+    poll(
+        lambda: all(_routing_deployment_replicas(name) == baselines[name] for name in KEDA_SCALED_DEPLOYMENTS),
+        timeout_s=900,
+        interval_s=15,
+        msg=f"routing Deployments did not settle back to pre-load replica counts {baselines}",
     )
