@@ -17,7 +17,9 @@ services:
         - CODEX_MODEL_PATTERNS=${codex_model_patterns}
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8888/lab/favicon.ico"]
+      # The kernel API and a file from the server's /static/ handler: /lab/favicon.ico has its own
+      # handler and kept answering while tornado 6.5.9 broke every /static/ asset (#377).
+      test: ["CMD-SHELL", "curl -sf http://localhost:8888/api/kernelspecs >/dev/null && curl -sf http://localhost:8888/static/favicon.ico >/dev/null"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -49,7 +51,7 @@ services:
       - "traefik.http.routers.jupyter.entrypoints=websecure"
       - "traefik.http.routers.jupyter.tls.certresolver=letsencrypt"
       - "traefik.http.services.jupyter.loadbalancer.server.port=8888"
-      - "traefik.http.services.jupyter.loadbalancer.healthcheck.path=/lab/favicon.ico"
+      - "traefik.http.services.jupyter.loadbalancer.healthcheck.path=/api/kernelspecs"
       - "traefik.http.services.jupyter.loadbalancer.healthcheck.interval=30s"
       - "traefik.http.services.jupyter.loadbalancer.healthcheck.timeout=10s"
       # gzip/br the responses before they cross the wire: the whole JupyterLab frontend

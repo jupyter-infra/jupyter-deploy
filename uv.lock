@@ -1192,6 +1192,7 @@ dev = [
     { name = "jupyter-deploy-tf-aws-eks-oidc" },
     { name = "jupyter-infra-tf-aws-iam-ci" },
     { name = "mypy" },
+    { name = "mypy-boto3-fsx" },
     { name = "myst-parser" },
     { name = "parameterized" },
     { name = "pytest" },
@@ -1226,6 +1227,7 @@ dev = [
     { name = "jupyter-deploy-tf-aws-eks-oidc", editable = "libs/jupyter-deploy-tf-aws-eks-oidc" },
     { name = "jupyter-infra-tf-aws-iam-ci", editable = "libs/jupyter-infra-tf-aws-iam-ci" },
     { name = "mypy", specifier = ">=1.15.0" },
+    { name = "mypy-boto3-fsx" },
     { name = "myst-parser", specifier = ">=4.0.0" },
     { name = "parameterized", specifier = ">=0.9.0" },
     { name = "pytest", specifier = ">=8.3.5" },
@@ -1992,6 +1994,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/b2/53/6056b23a27667b0a8f80d50455ba22c9446d1d9bd48edd82af7a8f894c56/mypy_boto3_elbv2-1.43.88.tar.gz", hash = "sha256:830188d35c1e307888166bd62fb00ce03bdae90bb6934a358c00f2ef532f29c4", size = 37865, upload-time = "2026-09-03T19:52:00.343Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/bb/c5/48d36d3f1156ee873a87c9f11a6bc2b5cbb63e1629d0339b46a10cab59ea/mypy_boto3_elbv2-1.43.88-py3-none-any.whl", hash = "sha256:193725a2c1fee443da28685fb56c665614ff027ea31408046fad6092413866b1", size = 44544, upload-time = "2026-09-03T19:51:58.131Z" },
+]
+
+[[package]]
+name = "mypy-boto3-fsx"
+version = "1.45.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/ac/6f/6262548626f668a0141ef392c68a3fde8a7cb4decd7b712faad70be0fe2f/mypy_boto3_fsx-1.45.0.tar.gz", hash = "sha256:ff0245eeef0ac30801b78f0b1ea199765fc9753a92d19311aee46b9eba71f96c", size = 49731, upload-time = "2026-12-14T22:04:27.63Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/62/3a/897b23285cba573eabb9d419b5383cb1fac0ee12b14bc439a24929779a66/mypy_boto3_fsx-1.45.0-py3-none-any.whl", hash = "sha256:d6ab411f6a458500ff80909d25de93ce9a9b42ba7f264fe9ac7aa3f01b67e78d", size = 56804, upload-time = "2026-12-14T22:04:25.615Z" },
 ]
 
 [[package]]

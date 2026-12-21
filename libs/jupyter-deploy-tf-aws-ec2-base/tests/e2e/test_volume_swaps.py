@@ -55,6 +55,7 @@ from .constants import (
     HOME_VOLUME,
     ORDER_MUTATING_VOLUME_SWAPS,
 )
+from .tls import served_certificate, verify_same_certificate_served
 
 _APPLY_TIMEOUT_SECONDS = 3600
 _BACKUP_TIMEOUT_SECONDS = 1800
@@ -149,8 +150,14 @@ def markers_uploaded(e2e_deployment: EndToEndDeployment, volumes_provisioned: No
 
 
 @pytest.fixture(scope="module")
-def quiesced_with_markers(markers_uploaded: None, stopped_host: None) -> Iterator[None]:
-    """Markers on disk, host stopped — the ordering, expressed once.
+def certificate_before_stop(e2e_deployment: EndToEndDeployment) -> str:
+    """The TLS certificate the app served before this module stopped the host for its swaps."""
+    return served_certificate(e2e_deployment)
+
+
+@pytest.fixture(scope="module")
+def quiesced_with_markers(markers_uploaded: None, certificate_before_stop: str, stopped_host: None) -> Iterator[None]:
+    """Markers on disk, certificate recorded, host stopped — the ordering, expressed once.
 
     The fixture order in this signature is the whole content of this fixture. `stopped_host` is
     module-scoped and generic (it lives in the plugin), so whichever test requests it first stops the
@@ -390,6 +397,7 @@ def test_a_backup_older_than_the_last_session_is_refused(
 def test_zone_swap_with_a_restore_preserves_volume_data(
     e2e_deployment: EndToEndDeployment,
     quiesced_with_markers: None,
+    certificate_before_stop: str,
     alt_availability_zone: str,
 ) -> None:
     """The full backup-restore-swap cycle: every volume's data survives a change of zone.
@@ -452,6 +460,8 @@ def test_zone_swap_with_a_restore_preserves_volume_data(
     assert e2e_deployment.cli.get_str_output("instance_id") != instance_id_before, (
         "The instance was not replaced, but it cannot attach a volume in another zone"
     )
+    # The swap that hung on a certificate in the 2026-12-13 canary (#525).
+    verify_same_certificate_served(e2e_deployment, certificate_before_stop)
 
     # --- and the data came with it ----------------------------------------------------------------
     for path in (_HOME_MARKER, _EBS_MARKER, _EFS_MARKER):

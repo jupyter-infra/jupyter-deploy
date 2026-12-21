@@ -56,6 +56,10 @@ if CERTS_JSON=$(aws secretsmanager get-secret-value \
     printf "%s" "$CERTS_JSON" > /opt/docker/acme.json
     chmod 600 /opt/docker/acme.json
     chown service-user:service-user /opt/docker/acme.json
+    # Mark the restored copy as already saved, so check-status-internal.sh does not re-upload it.
+    # Best effort (|| true): under set -e a failed write would abort the boot, yet all it costs
+    # is one redundant upload on the next status check.
+    sha256sum /opt/docker/acme.json | cut -d' ' -f1 > /opt/docker/acme-uploaded.sha256 || true
     log_message "Successfully restored certificates from secret"
 else
     log_message "No existing certificates found in secret (this is normal on first deployment)"

@@ -740,11 +740,23 @@ ci-e2e-base-push oauth_app_num extra_tag="" ci_dir="sandbox-ci":
 
     echo "Pushing to $ECR_URL..."
     {{container-tool}} tag jupyter-deploy-e2e-base:latest "$ECR_URL:latest"
-    {{container-tool}} push "$ECR_URL:latest"
+    # Retried: one transient ECR network error otherwise fails the whole E2E run (#511, #505).
+    for i in 1 2 3; do
+        {{container-tool}} push "$ECR_URL:latest" && break
+        [ "$i" = 3 ] && exit 1
+        echo "Push failed (attempt $i/3), retrying in 30s..."
+        sleep 30
+    done
 
     if [ -n "{{extra_tag}}" ]; then
         {{container-tool}} tag jupyter-deploy-e2e-base:latest "$ECR_URL:{{extra_tag}}"
-        {{container-tool}} push "$ECR_URL:{{extra_tag}}"
+        # Retried: one transient ECR network error otherwise fails the whole E2E run (#511, #505).
+        for i in 1 2 3; do
+            {{container-tool}} push "$ECR_URL:{{extra_tag}}" && break
+            [ "$i" = 3 ] && exit 1
+            echo "Push failed (attempt $i/3), retrying in 30s..."
+            sleep 30
+        done
         echo "✓ Pushed $ECR_URL:latest and $ECR_URL:{{extra_tag}}"
     else
         echo "✓ Pushed $ECR_URL:latest"
@@ -765,7 +777,13 @@ ci-e2e-base-pull oauth_app_num tag="latest" ci_dir="sandbox-ci":
         | {{container-tool}} login --username AWS --password-stdin "$ECR_REGISTRY"
 
     echo "Pulling $ECR_URL:{{tag}}..."
-    {{container-tool}} pull "$ECR_URL:{{tag}}"
+    # Retried: one transient ECR network error otherwise fails the whole E2E run (#511, #505).
+    for i in 1 2 3; do
+        {{container-tool}} pull "$ECR_URL:{{tag}}" && break
+        [ "$i" = 3 ] && exit 1
+        echo "Pull failed (attempt $i/3), retrying in 30s..."
+        sleep 30
+    done
     {{container-tool}} tag "$ECR_URL:{{tag}}" jupyter-deploy-e2e-base:latest
     echo "✓ Pulled and tagged as jupyter-deploy-e2e-base:latest"
 
@@ -784,7 +802,13 @@ ci-e2e-eks-pull oauth_app_num tag="latest" ci_dir="sandbox-ci":
         | {{container-tool}} login --username AWS --password-stdin "$ECR_REGISTRY"
 
     echo "Pulling $ECR_URL:{{tag}}..."
-    {{container-tool}} pull "$ECR_URL:{{tag}}"
+    # Retried: one transient ECR network error otherwise fails the whole E2E run (#511, #505).
+    for i in 1 2 3; do
+        {{container-tool}} pull "$ECR_URL:{{tag}}" && break
+        [ "$i" = 3 ] && exit 1
+        echo "Pull failed (attempt $i/3), retrying in 30s..."
+        sleep 30
+    done
     {{container-tool}} tag "$ECR_URL:{{tag}}" jupyter-deploy-e2e-base:latest
     echo "✓ Pulled and tagged as jupyter-deploy-e2e-base:latest"
 
@@ -980,7 +1004,13 @@ ci-e2e-cli-push variant ci_dir="sandbox-ci":
 
     echo "Pushing to $ECR_URL:$TAG..."
     {{container-tool}} tag jupyter-deploy-e2e-cli:latest "$ECR_URL:$TAG"
-    {{container-tool}} push "$ECR_URL:$TAG"
+    # Retried: one transient ECR network error otherwise fails the whole E2E run (#511, #505).
+    for i in 1 2 3; do
+        {{container-tool}} push "$ECR_URL:$TAG" && break
+        [ "$i" = 3 ] && exit 1
+        echo "Push failed (attempt $i/3), retrying in 30s..."
+        sleep 30
+    done
     echo "✓ Pushed $ECR_URL:$TAG"
 
 # Pull a CLI E2E image from ECR and tag as jupyter-deploy-e2e-cli:latest
@@ -1001,7 +1031,13 @@ ci-e2e-cli-pull variant ci_dir="sandbox-ci":
         | {{container-tool}} login --username AWS --password-stdin "$ECR_REGISTRY"
 
     echo "Pulling $ECR_URL:$TAG..."
-    {{container-tool}} pull "$ECR_URL:$TAG"
+    # Retried: one transient ECR network error otherwise fails the whole E2E run (#511, #505).
+    for i in 1 2 3; do
+        {{container-tool}} pull "$ECR_URL:$TAG" && break
+        [ "$i" = 3 ] && exit 1
+        echo "Pull failed (attempt $i/3), retrying in 30s..."
+        sleep 30
+    done
     {{container-tool}} tag "$ECR_URL:$TAG" jupyter-deploy-e2e-cli:latest
     echo "✓ Pulled and tagged as jupyter-deploy-e2e-cli:latest"
 
