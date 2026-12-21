@@ -65,7 +65,8 @@ def test_health_all_pass_after_deployment(e2e_deployment: EndToEndDeployment) ->
     cronjob_names = {n for n, c in manifest_components.items() if c.type == "CronJob"}
 
     for entry in layers:
-        if entry["name"] in daemonset_names:
+        # A skipped row is a layer with nothing to check (no storage declared), not a resource.
+        if entry["name"] in daemonset_names or entry["skipped"]:
             continue
         if entry["name"] in cronjob_names:
             assert entry["status_category"] in ("healthy", "in-progress"), (
