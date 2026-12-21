@@ -610,6 +610,45 @@ class TestDescribeVolumes(unittest.TestCase):
         self.assertNotIn("used", self._run([{"VolumeId": "vol-1", "Size": 30}]))
 
 
+class TestDescribeSubnets(unittest.TestCase):
+    @patch("boto3.client")
+    def test_maps_each_subnet_to_its_zone(self, mock_boto: Mock) -> None:
+        runner = AwsEc2Runner(NullDisplay(), region_name="us-west-2")
+        describe: Mock = Mock(
+            return_value=[
+                {"SubnetId": "subnet-1", "AvailabilityZone": "us-west-2a"},
+                {"SubnetId": "subnet-2", "AvailabilityZone": "us-west-2b"},
+            ]
+        )
+        with patch("jupyter_deploy.api.aws.ec2.ec2_subnet.describe_subnets", describe):
+            results = runner.execute_instruction(
+                instruction_name=AwsEc2Instruction.DESCRIBE_SUBNETS,
+                resolved_arguments={
+                    "vpc_id": StrResolvedInstructionArgument(argument_name="vpc_id", value="vpc-1"),
+                    "subnet_ids": StrResolvedInstructionArgument(
+                        argument_name="subnet_ids", value="subnet-1, subnet-2"
+                    ),
+                },
+            )
+
+        describe.assert_called_once_with(runner.client, "vpc-1", ["subnet-1", "subnet-2"])
+        self.assertEqual(json.loads(results["SubnetZones"].value), {"subnet-1": "us-west-2a", "subnet-2": "us-west-2b"})
+
+    @patch("boto3.client")
+    def test_no_subnet_is_an_empty_map(self, mock_boto: Mock) -> None:
+        runner = AwsEc2Runner(NullDisplay(), region_name="us-west-2")
+        with patch("jupyter_deploy.api.aws.ec2.ec2_subnet.describe_subnets", Mock(return_value=[])):
+            results = runner.execute_instruction(
+                instruction_name=AwsEc2Instruction.DESCRIBE_SUBNETS,
+                resolved_arguments={
+                    "vpc_id": StrResolvedInstructionArgument(argument_name="vpc_id", value="vpc-1"),
+                    "subnet_ids": StrResolvedInstructionArgument(argument_name="subnet_ids", value=""),
+                },
+            )
+
+        self.assertEqual(json.loads(results["SubnetZones"].value), {})
+
+
 class TestDescribeInstance(unittest.TestCase):
     """The instance id is the host name; the resource is a summary, not the raw payload."""
 
@@ -684,6 +723,7 @@ class TestExecuteInstructions(unittest.TestCase):
             patch.object(runner, "_describe_snapshots", return_value={}),
             patch.object(runner, "_delete_snapshot", return_value={}),
             patch.object(runner, "_describe_volumes", return_value={}),
+            patch.object(runner, "_describe_subnets", return_value={}),
             patch.object(runner, "_verify_instance_stopped_since", return_value={}),
         ]
 
@@ -702,6 +742,7 @@ class TestExecuteInstructions(unittest.TestCase):
             AwsEc2Instruction.DESCRIBE_SNAPSHOTS: "_describe_snapshots",
             AwsEc2Instruction.DELETE_SNAPSHOT: "_delete_snapshot",
             AwsEc2Instruction.DESCRIBE_VOLUMES: "_describe_volumes",
+            AwsEc2Instruction.DESCRIBE_SUBNETS: "_describe_subnets",
             AwsEc2Instruction.VERIFY_INSTANCE_STOPPED_SINCE: "_verify_instance_stopped_since",
         }
 

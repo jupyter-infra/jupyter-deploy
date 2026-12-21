@@ -217,12 +217,51 @@ output "workspace_s3_owned_bucket_names" {
   value       = jsonencode({ for claim, src in local.workspace_s3_sources : claim => src.bucket_name if startswith(claim, "s3own-") })
 }
 
+output "workspace_s3_bucket_owners" {
+  description = "JSON-encoded map of each bucket the S3 volumes mount to the account that must own it."
+  # Several volumes may share a bucket, and so its owner: group by bucket, then keep one.
+  value = jsonencode({
+    for bucket, owners in { for src in values(local.workspace_s3_sources) : src.bucket_name => src.owner... } : bucket => owners[0]
+  })
+}
+
 output "workspace_fsx_file_system_id" {
   description = "ID of the FSx for Lustre file system holding the workspace_volumes_fsx volumes; empty when the list is empty."
   value       = try(module.workspace_fsx[0].id, "")
 }
 
+output "workspace_fsx_subnet_ids" {
+  description = "Comma-separated subnet IDs of the FSx for Lustre file system, for resolving its zone; empty when the list is empty."
+  value       = local.workspace_fsx_enabled ? module.vpc.private_subnet_ids[0] : ""
+}
+
 output "workspace_namespace_gids" {
   description = "JSON-encoded map of workspace namespace to its POSIX gid, which owns its shared files and runs its shared workspaces."
   value       = jsonencode(local.workspace_ns_gids)
+}
+
+# The volume inventory (workspace_storage.tf), one JSON list per kind of storage.
+output "workspace_storage_efs_inventory" {
+  description = "JSON-encoded list of the workspace_volumes_efs volumes, with the EFS file system holding them."
+  value       = jsonencode(local.workspace_storage_fs_inventory["efs"])
+}
+
+output "workspace_storage_fsx_inventory" {
+  description = "JSON-encoded list of the workspace_volumes_fsx volumes, with the FSx for Lustre file system holding them."
+  value       = jsonencode(local.workspace_storage_fs_inventory["fsx"])
+}
+
+output "workspace_storage_s3files_inventory" {
+  description = "JSON-encoded list of the workspace_volumes_s3files volumes, with the S3 Files file system holding them."
+  value       = jsonencode(local.workspace_storage_fs_inventory["s3files"])
+}
+
+output "workspace_storage_s3_inventory" {
+  description = "JSON-encoded list of the workspace_volumes_s3_owned and workspace_volumes_s3_external volumes, with the bucket holding each."
+  value       = jsonencode(local.workspace_storage_s3_inventory)
+}
+
+output "workspace_storage_inventory" {
+  description = "JSON-encoded list of the file systems and buckets holding the workspace_volumes_* volumes, with the volumes each holds."
+  value       = jsonencode(local.workspace_storage_inventory)
 }

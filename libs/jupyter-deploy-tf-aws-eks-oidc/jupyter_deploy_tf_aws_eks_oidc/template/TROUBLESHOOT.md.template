@@ -257,25 +257,51 @@ retries the init container.
 ## Fix files on a shared file system
 
 Root is squashed for workspaces. To delete a leaked secret, `chown -R` after a uid conflict or clear
-a full directory, mount the file system as an `admin_role_names` role or `admin_user_names` user,
-from an instance in a private subnet with the cluster security group:
+a full directory, mount the file system as root from a short-lived instance in the cluster's VPC,
+with the cluster security group, reached through Session Manager (its instance profile needs
+`AmazonSSMManagedInstanceCore`):
 
 ```bash
-sudo mount -t efs -o tls,iam,awsprofile=<admin-profile> \
-  $(jd show -o workspace_efs_file_system_id --text):/ /mnt/efs
+CLUSTER=$(jd show -o cluster_name --text)
+SG=$(aws eks describe-cluster --name "$CLUSTER" --query cluster.resourcesVpcConfig.clusterSecurityGroupId --output text)
+SUBNET=$(aws ec2 describe-subnets --filters Name=tag:karpenter.sh/discovery,Values="$CLUSTER" --query 'Subnets[0].SubnetId' --output text)
+aws ec2 run-instances --instance-type t3.medium --subnet-id "$SUBNET" --security-group-ids "$SG" \
+  --image-id resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 \
+  --iam-instance-profile Name=<ssm-instance-profile> --query 'Instances[0].InstanceId' --output text
+aws ssm start-session --target <instance-id>
+```
+
+On the instance, mount EFS with the credentials of an `admin_role_names` role or `admin_user_names`
+user (the only principals with root access), configured as `<admin-profile>`:
+
+```bash
+sudo dnf install -y amazon-efs-utils
+sudo mount -t efs -o tls,iam,awsprofile=<admin-profile> <workspace_efs_file_system_id>:/ /mnt/efs
 ```
 
 Namespace volumes live under `/ns.<name>.<namespace>`, user volumes under
-`/users.<name>/<uid>`. Find a user's uid with `kubectl get posixidentities`; never delete one
-while files carry its uid.
+`/users.<name>/<uid>`. Find a user's uid with `kubectl get posixidentities`: each is named
+`uid-<uid>`, immutable, and never to be deleted while files carry its uid.
 
-S3 Files mounts the same way with `-t s3files` and `jd show -o workspace_s3files_file_system_id`;
-its files are also objects of `jd show -o workspace_s3files_bucket_name`, so `aws s3 rm` (with
-object versions, for a secret) is often faster. On FSx, root is squashed for every client: add the
-instance's IP (`<ip>@tcp`) to the file system's `NoSquashNids`
+On S3 Files, delete files through the S3 API instead: each file is an object of
+`jd show -o workspace_s3files_bucket_name` under the same path (`ns.<name>.<namespace>/`,
+`users.<name>/<uid>/`), and deletions reach every mount within about a minute. Clear a directory
+with `aws s3 rm s3://<bucket>/<path>/ --recursive`; the bucket is versioned, so for a leaked secret
+also delete the object's versions (`aws s3api list-object-versions`, then `delete-object
+--version-id`).
+
+On FSx, root is squashed for every client: install `lustre-client`, add the instance's IP (`<ip>@tcp`) to the file system's `NoSquashNids`
 (`aws fsx update-file-system --lustre-configuration RootSquashConfiguration=...`), mount
 `<dns name>@tcp:/<mount name>`, and remove it afterwards. Namespace directories are
-`/namespaces.<name>/<gid>`, owned by uid 1343225856, the deployment's own.
+`/namespaces.<name>/<gid>`, owned by uid 1343225856, the deployment's own. Terminate the instance
+when done.
+
+## A shared volume is degraded in `jd health`
+
+`jd health --storage` reports each file system and bucket workspaces mount; `jd volume show
+--name <name>` shows its state. EFS and S3 Files report `available` once their mount targets are
+up; an S3 Files file system in `misconfigured` or `error` lost access to its bucket. A bucket
+reports `missing` when the deployment can no longer reach it.
 
 ## An FSx volume does not mount, or jd up fails creating its directories
 

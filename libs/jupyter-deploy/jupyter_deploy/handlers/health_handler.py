@@ -13,6 +13,8 @@ from jupyter_deploy.handlers.project.open_handler import OpenHandler
 from jupyter_deploy.handlers.resource.cluster_handler import ClusterHandler
 from jupyter_deploy.handlers.resource.component_handler import ComponentHandler
 from jupyter_deploy.handlers.resource.image_handler import ImageHandler
+from jupyter_deploy.handlers.resource.storage_handler import StorageHandler
+from jupyter_deploy.manifest import STORAGE_STATUS_COMMAND
 
 # A CRITICAL/HIGH CVE counts toward the health badge when its EPSS probability meets this
 # threshold, or when EPSS is unavailable (e.g. basic registry scanning, which cannot filter).
@@ -26,6 +28,7 @@ class HealthHandler(BaseProjectHandler):
     _component_handler: ComponentHandler | None
     _image_handler: ImageHandler | None
     _open_handler: OpenHandler | None
+    _storage_handler: StorageHandler | None
 
     def __init__(self, display_manager: DisplayManager) -> None:
         super().__init__(display_manager=display_manager)
@@ -56,6 +59,12 @@ class HealthHandler(BaseProjectHandler):
         else:
             self._image_handler = None
 
+        # Storage is checked only when the template declares its storage and reports their live state.
+        if self.project_manifest.storage and self.project_manifest.has_command(STORAGE_STATUS_COMMAND):
+            self._storage_handler = StorageHandler(display_manager=display_manager)
+        else:
+            self._storage_handler = None
+
         if any(v.name == "open_url" for v in (self.project_manifest.values or [])):
             self._open_handler = OpenHandler()
         else:
@@ -66,6 +75,7 @@ class HealthHandler(BaseProjectHandler):
         results: list[HealthLayerResult] = []
         results.append(self._check_cluster())
         results.append(self._check_load_balancer())
+        results.extend(self._check_storage())
         results.extend(self._check_components())
         results.extend(self._check_images())
         connection = self._check_connection()
@@ -81,6 +91,8 @@ class HealthHandler(BaseProjectHandler):
             return self._check_components()
         elif layer == HealthLayer.IMAGES:
             return self._check_images()
+        elif layer == HealthLayer.STORAGE:
+            return self._check_storage()
         valid = ", ".join(h.value for h in HealthLayer)
         raise ValueError(f"Unknown health layer: '{layer}'. Valid layers: {valid}")
 
@@ -226,6 +238,21 @@ class HealthHandler(BaseProjectHandler):
         if not critical and not high:
             return ""
         return f"{critical} critical, {high} high"
+
+    def _check_storage(self) -> list[HealthLayerResult]:
+        if not self._storage_handler:
+            return [
+                HealthLayerResult(
+                    layer=HealthLayer.STORAGE,
+                    name="",
+                    status_category=StatusCategory.HEALTHY,
+                    status_text="",
+                    detail="",
+                    skipped=True,
+                )
+            ]
+
+        return self._storage_handler.health()
 
     def _check_load_balancer(self) -> HealthLayerResult:
         if not self._cluster_handler or not self.project_manifest.has_command("cluster.loadbalancer.health"):

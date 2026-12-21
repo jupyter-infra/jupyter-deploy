@@ -38,6 +38,64 @@ values:
 - name: server_default_scope
   source: output
   source-key: server_default_scope
+- name: workspace_storage_efs_inventory
+  source: output
+  source-key: workspace_storage_efs_inventory
+- name: workspace_storage_fsx_inventory
+  source: output
+  source-key: workspace_storage_fsx_inventory
+- name: workspace_storage_s3files_inventory
+  source: output
+  source-key: workspace_storage_s3files_inventory
+- name: workspace_storage_s3_inventory
+  source: output
+  source-key: workspace_storage_s3_inventory
+- name: workspace_storage_inventory
+  source: output
+  source-key: workspace_storage_inventory
+volumes:
+  # The volumes that outlive their workspaces, one per workspace_volumes_* entry, named by the claim
+  # cards mount it by. Each points at the file system or bucket holding it (`storage:` below). Only FSx
+  # volumes can be backed up (`jd volume backup`), and a backup covers the whole file system; nothing is
+  # restored from a backup yet.
+  dynamic:
+  - group: efs
+    type: efs
+    inventory-value: workspace_storage_efs_inventory
+    name-path: .name
+    volume-id-path: .volume_id
+    mount-point-path: .mount_point
+    description-path: .description
+  - group: fsx
+    type: fsx
+    inventory-value: workspace_storage_fsx_inventory
+    name-path: .name
+    volume-id-path: .volume_id
+    mount-point-path: .mount_point
+    description-path: .description
+    backup: true
+  - group: s3files
+    type: s3files
+    inventory-value: workspace_storage_s3files_inventory
+    name-path: .name
+    volume-id-path: .volume_id
+    mount-point-path: .mount_point
+    description-path: .description
+  - group: s3
+    type: s3
+    inventory-value: workspace_storage_s3_inventory
+    name-path: .name
+    volume-id-path: .volume_id
+    mount-point-path: .mount_point
+    description-path: .description
+storage:
+  # The file systems and buckets holding the volumes above, one `jd health --storage` row each.
+  inventory-value: workspace_storage_inventory
+  name-path: .name
+  detail-path: .detail
+  storage-id-path: .storage_id
+  type-path: .type
+  volumes-path: .volumes
 project-store:
   store-type: s3-only
 multi-host: true
@@ -1207,6 +1265,361 @@ commands:
   - result-name: image.vulnerabilities.scanner_type
     source: result
     source-key: '[0].ScannerType'
+- cmd: volume.show
+  # Backs `jd volume show`; the same sequence as volume.status, which one call per kind answers.
+  # One sequence for every kind of storage: the caller passes the `type` of the volumes it asks about,
+  # and only the matching branch runs.
+  flags:
+  - name: is-efs
+    conditions:
+    - left:
+        source: cli
+        source-key: volume_type
+      operator: equals
+      right:
+        source: literal
+        value: efs
+  - name: is-fsx
+    conditions:
+    - left:
+        source: cli
+        source-key: volume_type
+      operator: equals
+      right:
+        source: literal
+        value: fsx
+  - name: is-s3files
+    conditions:
+    - left:
+        source: cli
+        source-key: volume_type
+      operator: equals
+      right:
+        source: literal
+        value: s3files
+  - name: is-s3
+    conditions:
+    - left:
+        source: cli
+        source-key: volume_type
+      operator: equals
+      right:
+        source: literal
+        value: s3
+  sequence:
+  - api-name: aws.efs.describe-file-systems       # [0]
+    when: is-efs
+    arguments:
+    - api-attribute: file_system_ids
+      source: cli
+      source-key: volume_ids
+  - api-name: aws.ec2.describe-subnets           # [1] FSx reports subnets, not its zone
+    when: is-fsx
+    arguments:
+    - api-attribute: vpc_id
+      source: output
+      source-key: vpc_id
+    - api-attribute: subnet_ids
+      source: output
+      source-key: workspace_fsx_subnet_ids
+  - api-name: aws.fsx.describe-file-systems       # [2]
+    when: is-fsx
+    arguments:
+    - api-attribute: file_system_ids
+      source: cli
+      source-key: volume_ids
+    - api-attribute: subnet_zones
+      source: result
+      source-key: '[1].SubnetZones'
+  - api-name: aws.s3files.describe-file-systems   # [3]
+    when: is-s3files
+    arguments:
+    - api-attribute: file_system_ids
+      source: cli
+      source-key: volume_ids
+  - api-name: aws.s3.describe-buckets             # [4]
+    when: is-s3
+    arguments:
+    - api-attribute: bucket_names
+      source: cli
+      source-key: volume_ids
+    - api-attribute: bucket_owners
+      source: output
+      source-key: workspace_s3_bucket_owners
+  - api-name: core.coalesce-str                   # [5] whichever branch ran
+    arguments:
+    - api-attribute: value_1
+      source: result
+      source-key: '[0].FileSystems'
+    - api-attribute: value_2
+      source: result
+      source-key: '[2].FileSystems'
+    - api-attribute: value_3
+      source: result
+      source-key: '[3].FileSystems'
+    - api-attribute: value_4
+      source: result
+      source-key: '[4].Buckets'
+  results:
+  - result-name: volume.show.volumes
+    source: result
+    source-key: '[5].Value'
+- cmd: volume.status
+  # Backs `jd volume status`.
+  # One sequence for every kind of storage: the caller passes the `type` of the volumes it asks about,
+  # and only the matching branch runs.
+  flags:
+  - name: is-efs
+    conditions:
+    - left:
+        source: cli
+        source-key: volume_type
+      operator: equals
+      right:
+        source: literal
+        value: efs
+  - name: is-fsx
+    conditions:
+    - left:
+        source: cli
+        source-key: volume_type
+      operator: equals
+      right:
+        source: literal
+        value: fsx
+  - name: is-s3files
+    conditions:
+    - left:
+        source: cli
+        source-key: volume_type
+      operator: equals
+      right:
+        source: literal
+        value: s3files
+  - name: is-s3
+    conditions:
+    - left:
+        source: cli
+        source-key: volume_type
+      operator: equals
+      right:
+        source: literal
+        value: s3
+  sequence:
+  - api-name: aws.efs.describe-file-systems       # [0]
+    when: is-efs
+    arguments:
+    - api-attribute: file_system_ids
+      source: cli
+      source-key: volume_ids
+  - api-name: aws.ec2.describe-subnets           # [1] FSx reports subnets, not its zone
+    when: is-fsx
+    arguments:
+    - api-attribute: vpc_id
+      source: output
+      source-key: vpc_id
+    - api-attribute: subnet_ids
+      source: output
+      source-key: workspace_fsx_subnet_ids
+  - api-name: aws.fsx.describe-file-systems       # [2]
+    when: is-fsx
+    arguments:
+    - api-attribute: file_system_ids
+      source: cli
+      source-key: volume_ids
+    - api-attribute: subnet_zones
+      source: result
+      source-key: '[1].SubnetZones'
+  - api-name: aws.s3files.describe-file-systems   # [3]
+    when: is-s3files
+    arguments:
+    - api-attribute: file_system_ids
+      source: cli
+      source-key: volume_ids
+  - api-name: aws.s3.describe-buckets             # [4]
+    when: is-s3
+    arguments:
+    - api-attribute: bucket_names
+      source: cli
+      source-key: volume_ids
+    - api-attribute: bucket_owners
+      source: output
+      source-key: workspace_s3_bucket_owners
+  - api-name: core.coalesce-str                   # [5] whichever branch ran
+    arguments:
+    - api-attribute: value_1
+      source: result
+      source-key: '[0].FileSystems'
+    - api-attribute: value_2
+      source: result
+      source-key: '[2].FileSystems'
+    - api-attribute: value_3
+      source: result
+      source-key: '[3].FileSystems'
+    - api-attribute: value_4
+      source: result
+      source-key: '[4].Buckets'
+  results:
+  - result-name: volume.status.volumes
+    source: result
+    source-key: '[5].Value'
+- cmd: storage.status
+  # Backs the storage layer of `jd health`: the state of each file system or bucket, asked once
+  # for each. The same calls as volume.status, which asks on behalf of a volume.
+  flags:
+  - name: is-efs
+    conditions:
+    - left:
+        source: cli
+        source-key: storage_type
+      operator: equals
+      right:
+        source: literal
+        value: efs
+  - name: is-fsx
+    conditions:
+    - left:
+        source: cli
+        source-key: storage_type
+      operator: equals
+      right:
+        source: literal
+        value: fsx
+  - name: is-s3files
+    conditions:
+    - left:
+        source: cli
+        source-key: storage_type
+      operator: equals
+      right:
+        source: literal
+        value: s3files
+  - name: is-s3
+    conditions:
+    - left:
+        source: cli
+        source-key: storage_type
+      operator: equals
+      right:
+        source: literal
+        value: s3
+  sequence:
+  - api-name: aws.efs.describe-file-systems       # [0]
+    when: is-efs
+    arguments:
+    - api-attribute: file_system_ids
+      source: cli
+      source-key: storage_ids
+  - api-name: aws.ec2.describe-subnets           # [1] FSx reports subnets, not its zone
+    when: is-fsx
+    arguments:
+    - api-attribute: vpc_id
+      source: output
+      source-key: vpc_id
+    - api-attribute: subnet_ids
+      source: output
+      source-key: workspace_fsx_subnet_ids
+  - api-name: aws.fsx.describe-file-systems       # [2]
+    when: is-fsx
+    arguments:
+    - api-attribute: file_system_ids
+      source: cli
+      source-key: storage_ids
+    - api-attribute: subnet_zones
+      source: result
+      source-key: '[1].SubnetZones'
+  - api-name: aws.s3files.describe-file-systems   # [3]
+    when: is-s3files
+    arguments:
+    - api-attribute: file_system_ids
+      source: cli
+      source-key: storage_ids
+  - api-name: aws.s3.describe-buckets             # [4]
+    when: is-s3
+    arguments:
+    - api-attribute: bucket_names
+      source: cli
+      source-key: storage_ids
+    - api-attribute: bucket_owners
+      source: output
+      source-key: workspace_s3_bucket_owners
+  - api-name: core.coalesce-str                   # [5] whichever branch ran
+    arguments:
+    - api-attribute: value_1
+      source: result
+      source-key: '[0].FileSystems'
+    - api-attribute: value_2
+      source: result
+      source-key: '[2].FileSystems'
+    - api-attribute: value_3
+      source: result
+      source-key: '[3].FileSystems'
+    - api-attribute: value_4
+      source: result
+      source-key: '[4].Buckets'
+  results:
+  - result-name: storage.status.states
+    source: result
+    source-key: '[5].Value'
+- cmd: volume.backups
+  # User-initiated FSx backups of this deployment that `jd volume backup` took (they carry a volume
+  # identity tag, which FSx's automatic and final backups never do).
+  sequence:
+  - api-name: aws.fsx.describe-backups
+    arguments:
+    - api-attribute: filter_DeploymentId
+      source: output
+      source-key: deployment_id
+  results:
+  - result-name: volume.backups.backups
+    source: result
+    source-key: '[0].Backups'
+- cmd: volume.backup
+  # Taken while workspaces write to the file system: an FSx backup is consistent across it. No restore
+  # reads these yet. `jd down` deletes them (null_resource.reap_fsx_volume_backups); FSx keeps its own
+  # final backup of a deleted file system.
+  sequence:
+  - api-name: aws.fsx.create-backup
+    arguments:
+    - api-attribute: file_system_id
+      source: cli
+      source-key: volume_id
+    - api-attribute: volume_name
+      source: cli
+      source-key: volume_name
+    - api-attribute: tag_Source
+      source: literal
+      value: jupyter-deploy
+    - api-attribute: tag_Template
+      source: literal
+      value: tf-aws-eks-oidc
+    - api-attribute: tag_DeploymentId
+      source: output
+      source-key: deployment_id
+  # The caller deletes the backup this one supersedes only once it is available.
+  - api-name: aws.fsx.wait-backup-available
+    arguments:
+    - api-attribute: backup_id
+      source: result
+      source-key: '[0].BackupId'
+  results:
+  - result-name: volume.backup.backup_id
+    source: result
+    source-key: '[1].BackupId'
+  - result-name: volume.backup.state
+    source: result
+    source-key: '[1].State'
+- cmd: volume.delete-backup
+  sequence:
+  - api-name: aws.fsx.delete-backup
+    arguments:
+    - api-attribute: backup_id
+      source: cli
+      source-key: backup_id
+  results:
+  - result-name: volume.delete-backup.backup_id
+    source: result
+    source-key: '[0].BackupId'
 components:
   aws-node:
     type: DaemonSet

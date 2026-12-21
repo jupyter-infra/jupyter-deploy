@@ -51,6 +51,14 @@ class TestHealthApp(unittest.TestCase):
                     detail="2/2 targets healthy",
                 ),
                 HealthLayerResult(
+                    layer=HealthLayer.STORAGE,
+                    name="AWS FSx",
+                    status_category=StatusCategory.HEALTHY,
+                    status_text="available",
+                    detail="Lustre file system",
+                    sub_component="fsx-home",
+                ),
+                HealthLayerResult(
                     layer=HealthLayer.COMPONENTS,
                     name="traefik",
                     status_category=StatusCategory.HEALTHY,
@@ -71,7 +79,10 @@ class TestHealthApp(unittest.TestCase):
         self.assertEqual(result.exit_code, 0)
         self.assertIn("cluster", result.stdout)
         self.assertIn("load-balancer", result.stdout)
+        self.assertIn("storage", result.stdout)
         self.assertIn("components", result.stdout)
+        self.assertLess(result.stdout.index("load-balancer"), result.stdout.index("storage"))
+        self.assertLess(result.stdout.index("storage"), result.stdout.index("components"))
         self.assertIn("EKS", result.stdout)
         self.assertIn("Active", result.stdout)
         self.assertIn("Connection active", result.stdout)
@@ -209,6 +220,53 @@ class TestHealthApp(unittest.TestCase):
         self.assertEqual(result.exit_code, 0)
         mock_handler.check_layer.assert_called_once_with(HealthLayer.LOAD_BALANCER)
         self.assertIn("load-balancer", result.stdout)
+
+    @patch("jupyter_deploy.handlers.health_handler.HealthHandler")
+    @patch("jupyter_deploy.cmd_utils.project_dir")
+    def test_health_storage_flag(self, mock_project_dir: Mock, mock_handler_class: Mock) -> None:
+        mock_project_dir.return_value.__enter__ = Mock(return_value=None)
+        mock_project_dir.return_value.__exit__ = Mock(return_value=None)
+        mock_handler: Mock = Mock()
+        mock_handler.check_layer.return_value = [
+            HealthLayerResult(
+                layer=HealthLayer.STORAGE,
+                name="AWS FSx",
+                status_category=StatusCategory.HEALTHY,
+                status_text="available",
+                detail="Lustre file system",
+                sub_component="fsx-home, fsx-team",
+            )
+        ]
+        mock_handler_class.return_value = mock_handler
+
+        runner = CliRunner()
+        result = runner.invoke(health_app, ["--storage"])
+
+        self.assertEqual(result.exit_code, 0)
+        mock_handler.check_layer.assert_called_once_with(HealthLayer.STORAGE)
+        mock_handler.check_all.assert_not_called()
+        self.assertIn("storage", result.stdout)
+        self.assertIn("fsx-home, fsx-team", result.stdout)
+
+    @patch("jupyter_deploy.handlers.health_handler.HealthHandler")
+    @patch("jupyter_deploy.cmd_utils.project_dir")
+    def test_health_storage_flag_follows_the_load_balancer(
+        self, mock_project_dir: Mock, mock_handler_class: Mock
+    ) -> None:
+        mock_project_dir.return_value.__enter__ = Mock(return_value=None)
+        mock_project_dir.return_value.__exit__ = Mock(return_value=None)
+        mock_handler: Mock = Mock()
+        mock_handler.check_layer.return_value = []
+        mock_handler_class.return_value = mock_handler
+
+        runner = CliRunner()
+        result = runner.invoke(health_app, ["--components", "--storage", "--load-balancer"])
+
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(
+            [c.args[0] for c in mock_handler.check_layer.call_args_list],
+            [HealthLayer.LOAD_BALANCER, HealthLayer.STORAGE, HealthLayer.COMPONENTS],
+        )
 
     @patch("jupyter_deploy.handlers.health_handler.HealthHandler")
     @patch("jupyter_deploy.cmd_utils.project_dir")

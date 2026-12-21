@@ -14,7 +14,9 @@ Set JD_E2E_STORAGE_TYPES (e.g. "fsx") to run a subset of the series, without the
 """
 
 import contextlib
+import json
 import os
+import re
 from collections.abc import Generator
 from typing import Any
 
@@ -136,6 +138,14 @@ def _write_from_jupyterlab(
 def storages() -> list[PosixStorageType]:
     """The types whose series run: every type unless JD_E2E_STORAGE_TYPES names a subset."""
     return selected_storage_types()
+
+
+def _show(e2e_deployment: EndToEndDeployment, claim: str) -> dict[str, Any]:
+    """`jd volume show --json` for one volume."""
+    shown: dict[str, Any] = json.loads(
+        e2e_deployment.cli.run_command(["jupyter-deploy", "volume", "show", "--name", claim, "--json"]).stdout
+    )
+    return shown
 
 
 @pytest.fixture(scope="module")
@@ -720,6 +730,78 @@ class TestSharedStorage:
             assert text == "secret-alice"
 
         each_series(storages, series)
+
+    @pytest.mark.order(ORDER_SHARED_STORAGE + 7)
+    def test_jd_health_storage_finds_each_file_system(
+        self, e2e_deployment: EndToEndDeployment, storages: list[PosixStorageType]
+    ) -> None:
+        """`jd health --storage` shows one healthy row for each file system."""
+        rows = json.loads(e2e_deployment.cli.run_command(["jupyter-deploy", "health", "--storage", "--json"]).stdout)[
+            "layers"
+        ]
+        for storage in storages:
+            matching = [r for r in rows if r["name"] == storage.health_name]
+            assert len(matching) == 1, rows
+            assert matching[0]["status_category"] == "healthy", matching
+
+    @pytest.mark.order(ORDER_SHARED_STORAGE + 7)
+    def test_jd_volume_list_finds_each_volume(
+        self, e2e_deployment: EndToEndDeployment, storages: list[PosixStorageType]
+    ) -> None:
+        """`jd volume list` lists each declared volume by its claim, with its type."""
+        listed = json.loads(e2e_deployment.cli.run_command(["jupyter-deploy", "volume", "list", "--json"]).stdout)
+        classes = {v["name"]: v["volume_class"] for v in listed}
+        for storage in storages:
+            for volume in STORAGE_VOLUMES:
+                claim = f"{storage.name}-{volume['name']}"
+                assert classes.get(claim) == storage.name, listed
+
+    @pytest.mark.order(ORDER_SHARED_STORAGE + 7)
+    def test_jd_volume_show_describes_each_volume(
+        self, e2e_deployment: EndToEndDeployment, storages: list[PosixStorageType]
+    ) -> None:
+        """`jd volume show` gives each volume's file system and default mount point."""
+
+        def series(storage: PosixStorageType) -> None:
+            file_system_id = e2e_deployment.cli.get_str_output(storage.file_system_output)
+            for volume in STORAGE_VOLUMES:
+                shown = _show(e2e_deployment, f"{storage.name}-{volume['name']}")
+                assert shown["volume_id"] == file_system_id, shown
+                assert shown["volume_class"] == storage.name, shown
+                assert shown["mount_point"] == f"~/{volume['default_mount_point']}", shown
+
+        each_series(storages, series)
+
+    @pytest.mark.order(ORDER_SHARED_STORAGE + 7)
+    def test_jd_volume_status_reports_each_volume_available(
+        self, e2e_deployment: EndToEndDeployment, storages: list[PosixStorageType]
+    ) -> None:
+        """`jd volume status` reports each volume's file system as available."""
+
+        def series(storage: PosixStorageType) -> None:
+            for volume in STORAGE_VOLUMES:
+                claim = f"{storage.name}-{volume['name']}"
+                status = e2e_deployment.cli.run_command(["jupyter-deploy", "volume", "status", "--name", claim])
+                assert status.stdout.strip() == "Volume status: available", f"{claim}: {status.stdout}"
+
+        each_series(storages, series)
+
+    @pytest.mark.order(ORDER_SHARED_STORAGE + 7)
+    def test_jd_volume_backup_shows_in_jd_volume_show(
+        self, e2e_deployment: EndToEndDeployment, storages: list[PosixStorageType]
+    ) -> None:
+        """`jd volume backup` backs a volume up while workspaces use it; `jd volume show` then displays it."""
+
+        def series(storage: PosixStorageType) -> None:
+            claim = f"{storage.name}-{STORAGE_VOLUMES[0]['name']}"
+            out = e2e_deployment.cli.run_command(["jupyter-deploy", "volume", "backup", "--name", claim]).stdout
+            backed_up = re.search(r"to '([^']+)'", out)
+            assert backed_up, out
+            shown = _show(e2e_deployment, claim)
+            assert shown["backup_id"] == backed_up.group(1), shown
+            assert shown["backup_state"] == "completed", shown
+
+        each_series([s for s in storages if s.backup], series)
 
     @pytest.mark.order(ORDER_SHARED_STORAGE + 8)
     def test_disable_is_refused_while_workspaces_mount_the_storage(

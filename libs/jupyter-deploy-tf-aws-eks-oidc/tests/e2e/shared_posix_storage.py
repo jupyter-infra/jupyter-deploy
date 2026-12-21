@@ -111,6 +111,10 @@ class PosixStorageType(StorageSeries):
     server_port: int
     # The output naming the bucket files sync to, for a file system backed by one (S3 Files).
     bucket_output: str = ""
+    # Whether `jd volume backup` backs its volumes up (FSx).
+    backup: bool = False
+    # Its row in `jd health --storage`.
+    health_name: str = ""
 
     @property
     def variable(self) -> str:
@@ -129,14 +133,17 @@ class PosixStorageType(StorageSeries):
         return f"{self.name}-{STORAGE_NAMESPACE_VOLUME}"
 
 
-EFS = PosixStorageType(name="efs", namespace_root_owner="0", hard_links=True, server_port=2049)
-FSX = PosixStorageType(name="fsx", namespace_root_owner=JD_UID, hard_links=True, server_port=988)
+EFS = PosixStorageType(name="efs", namespace_root_owner="0", hard_links=True, server_port=2049, health_name="AWS EFS")
+FSX = PosixStorageType(
+    name="fsx", namespace_root_owner=JD_UID, hard_links=True, server_port=988, backup=True, health_name="AWS FSx"
+)
 S3FILES = PosixStorageType(
     name="s3files",
     namespace_root_owner="0",
     hard_links=False,
     server_port=2049,
     bucket_output="workspace_s3files_bucket_name",
+    health_name="S3Files Bucket",
 )
 STORAGE_TYPES = [EFS, FSX, S3FILES]
 # The series hosting the cases of the card that mounts every type: EFS, the fastest series, so

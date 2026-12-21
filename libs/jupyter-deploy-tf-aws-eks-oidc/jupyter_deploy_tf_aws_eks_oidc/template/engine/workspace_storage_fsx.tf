@@ -251,3 +251,46 @@ data "aws_resourcegroupstaggingapi_resources" "workspace_fsx" {
     }
   }
 }
+
+# ── Backups ───────────────────────────────────────────────────────────────────
+# Destroy-time: delete the FSx backups `jd volume backup` took, as `jd down` deletes the EBS
+# snapshots. FSx keeps a user-initiated backup after its file system is gone, and nothing else
+# would delete it. The file system's final backup stays: FSx copies the file system's tags onto
+# it, but only `jd volume backup` adds the VolumeName tag the query below requires.
+#
+# Not count-gated on FSx volumes, so that removing them never deletes the backups. The tag keys
+# are literals rather than triggers: a changed trigger replaces this resource, which runs the
+# reaper mid-apply. A failed list or delete fails the destroy; an already-deleted backup counts
+# as success, so re-running `jd down` converges.
+resource "null_resource" "reap_fsx_volume_backups" {
+  triggers = {
+    deployment_id = random_id.postfix.hex
+    region        = var.region
+  }
+
+  provisioner "local-exec" {
+    when        = destroy
+    interpreter = ["/bin/bash", "-c"]
+    command     = <<-EOT
+      set -euo pipefail
+      region="${self.triggers.region}"
+
+      echo "Reaping FSx volume backups of deployment ${self.triggers.deployment_id}..."
+      backups=$(aws fsx describe-backups --region "$region" \
+        --filters "Name=backup-type,Values=USER_INITIATED" \
+        --query "Backups[?Tags[?Key=='DeploymentId' && Value=='${self.triggers.deployment_id}'] && Tags[?Key=='VolumeName']].BackupId" \
+        --output text)
+      for backup in $backups; do
+        if out=$(aws fsx delete-backup --region "$region" --backup-id "$backup" 2>&1); then
+          echo "  Deleted backup: $backup"
+        elif grep -q "BackupNotFound" <<<"$out"; then
+          echo "  Already deleted: $backup"
+        else
+          echo "ERROR: failed to delete backup $backup: $out" >&2
+          exit 1
+        fi
+      done
+      echo "  FSx volume backup reaping complete."
+    EOT
+  }
+}

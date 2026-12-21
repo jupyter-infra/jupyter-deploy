@@ -3,10 +3,11 @@
 One window. The first case declares two workspace_volumes_s3_owned volumes on the deployment's
 default bucket, each under its own key prefix, a private card mounting both and a shared card
 mounting the first, offered by namespace a (jd config + jd up). It seeds objects under each prefix
-and outside both, out of band. Two users' private workspaces and a shared one then read them; the
-last case restores the deployment's values, deleting the bucket. The window fixture restores them
-if a case leaves the window open. The external buckets (workspace_volumes_s3_external) have no
-case yet: they need a bucket the deployment does not own.
+and outside both, out of band. Two users' private workspaces and a shared one then read them. A
+second apply moves the second volume from the private card to the shared one; the last case
+restores the deployment's values, deleting the bucket. The window fixture restores them if a case
+leaves the window open. The external buckets (workspace_volumes_s3_external) have no case yet:
+they need a bucket the deployment does not own.
 """
 
 import contextlib
@@ -17,6 +18,7 @@ from typing import Any
 import boto3
 import pytest
 from botocore.exceptions import ClientError
+from pytest_jupyter_deploy.cli import JDCliError
 from pytest_jupyter_deploy.deployment import EndToEndDeployment
 from pytest_jupyter_deploy.kubernetes.kubectl import run_kubectl
 from pytest_jupyter_deploy.plugin import skip_if_testvars_not_set
@@ -71,15 +73,23 @@ SEEDED = {
 OUT_OF_BAND_TIMEOUT_S = 120
 # The window's namespaces go with their claims once the last apply removes them.
 CLAIMS_GONE_TIMEOUT_S = 300
+# A refilled workspace restarts with its card's volumes.
+RESTART_TIMEOUT_S = 600
 
 
-def _cards(e2e_deployment: EndToEndDeployment, mounts: bool = True) -> list[dict[str, str]]:
-    """The deployment's cards, followed by the window's private and shared ones (mounting nothing unless mounts)."""
+def _cards(
+    e2e_deployment: EndToEndDeployment, mounts: bool = True, features_on_shared: bool = False
+) -> list[dict[str, str]]:
+    """The deployment's cards, followed by the window's private and shared ones (mounting nothing unless mounts).
+
+    The private card mounts both volumes and the shared one the first, unless features_on_shared
+    moves the second to the shared card.
+    """
     private = {"name": S3OWN.private_card, "display_name": "E2E S3 (private)"}
     shared = {"name": S3OWN.shared_card, "access": "shared", "display_name": "E2E S3 (shared)"}
     if mounts:
-        private["volumes"] = ",".join(CLAIMS)
-        shared["volumes"] = CLAIMS[0]
+        private["volumes"] = CLAIMS[0] if features_on_shared else ",".join(CLAIMS)
+        shared["volumes"] = ",".join(CLAIMS) if features_on_shared else CLAIMS[0]
     names = {private["name"], shared["name"]}
     deployed = [
         c for c in e2e_deployment.get_list_of_maps_variable_value("workspace_templates") if c["name"] not in names
@@ -111,6 +121,32 @@ def _claims_left() -> list[str]:
         check=True,
     ).stdout.split()
     return [key for key in listing if key.split("/")[1] in CLAIMS]
+
+
+def _refill_volumes(name: str) -> None:
+    """Have the operator copy the card's volumes again, which restarts the workspace with them."""
+    workspace, namespace = S3OWN.ref(name)
+    run_kubectl(
+        "patch",
+        "workspace",
+        workspace,
+        "-n",
+        namespace,
+        "--type",
+        "json",
+        "-p",
+        '[{"op":"remove","path":"/spec/volumes"}]',
+        check=True,
+    )
+
+
+def _mount_settles(e2e_deployment: EndToEndDeployment, name: str, path: str, mounted: bool) -> bool:
+    """Whether the workspace mounts the path as expected, counting a failed exec mid-restart as not yet."""
+    try:
+        found = bool(run(e2e_deployment, S3OWN, name, f'grep " {path} " /proc/mounts || true'))
+    except JDCliError:
+        return False
+    return found == mounted
 
 
 def _close(e2e_deployment: EndToEndDeployment, overrides: dict[str, Any]) -> None:
@@ -199,6 +235,46 @@ class TestS3Mounts:
         listed = _s3(e2e_deployment).list_objects_v2(Bucket=_bucket(e2e_deployment)).get("Contents", [])
         assert sorted(o["Key"] for o in listed) == sorted(SEEDED)
 
+    @pytest.mark.order(ORDER_S3_MOUNTS + 1)
+    def test_jd_health_storage_finds_the_bucket(self, e2e_deployment: EndToEndDeployment) -> None:
+        """`jd health --storage` shows the bucket once for both volumes, healthy and read-only."""
+        rows = json.loads(e2e_deployment.cli.run_command(["jupyter-deploy", "health", "--storage", "--json"]).stdout)[
+            "layers"
+        ]
+        matching = [r for r in rows if set(r["sub_component"].split(", ")) == set(CLAIMS)]
+        assert len(matching) == 1, rows
+        assert matching[0]["name"] == "S3 Bucket", matching
+        assert matching[0]["detail"] == "read-only", matching
+        assert matching[0]["status_category"] == "healthy", matching
+
+    @pytest.mark.order(ORDER_S3_MOUNTS + 1)
+    def test_jd_volume_list_finds_each_volume(self, e2e_deployment: EndToEndDeployment) -> None:
+        """`jd volume list` lists each S3 volume by its claim, with its type."""
+        listed = json.loads(e2e_deployment.cli.run_command(["jupyter-deploy", "volume", "list", "--json"]).stdout)
+        classes = {v["name"]: v["volume_class"] for v in listed}
+        for claim in CLAIMS:
+            assert classes.get(claim) == "s3", listed
+
+    @pytest.mark.order(ORDER_S3_MOUNTS + 1)
+    def test_jd_volume_show_describes_each_volume(self, e2e_deployment: EndToEndDeployment) -> None:
+        """`jd volume show` gives each volume's bucket and default mount point."""
+        bucket = _bucket(e2e_deployment)
+        for volume in S3_OWNED_VOLUMES:
+            claim = f"s3own-{volume['name']}"
+            shown = json.loads(
+                e2e_deployment.cli.run_command(["jupyter-deploy", "volume", "show", "--name", claim, "--json"]).stdout
+            )
+            assert shown["volume_id"] == bucket, shown
+            assert shown["volume_class"] == "s3", shown
+            assert shown["mount_point"] == f"~/{volume.get('default_mount_point', volume['name'])}", shown
+
+    @pytest.mark.order(ORDER_S3_MOUNTS + 1)
+    def test_jd_volume_status_reports_each_volume_available(self, e2e_deployment: EndToEndDeployment) -> None:
+        """`jd volume status` reports each volume's bucket as available."""
+        for claim in CLAIMS:
+            status = e2e_deployment.cli.run_command(["jupyter-deploy", "volume", "status", "--name", claim])
+            assert status.stdout.strip() == "Volume status: available", f"{claim}: {status.stdout}"
+
     @pytest.mark.order(ORDER_S3_MOUNTS + 2)
     def test_objects_written_out_of_band_show_up(self, e2e_deployment: EndToEndDeployment) -> None:
         _s3(e2e_deployment).put_object(Bucket=_bucket(e2e_deployment), Key="models/late.txt", Body=b"late\n")
@@ -210,6 +286,29 @@ class TestS3Mounts:
             poll(shows_up, timeout_s=OUT_OF_BAND_TIMEOUT_S, msg=f"models/late.txt never showed up in {name}")
 
     @pytest.mark.order(ORDER_S3_MOUNTS + 3)
+    def test_moving_a_volume_to_another_card(self, e2e_deployment: EndToEndDeployment) -> None:
+        """Moving the second volume from the private card to the shared one, then refilling both workspaces."""
+        e2e_deployment.ensure_deployed_with_overrides(
+            {"workspace_templates": _cards(e2e_deployment, features_on_shared=True)}
+        )
+        for name in (STORAGE_WORKSPACE_A, STORAGE_WORKSPACE_SHARED_A):
+            _refill_volumes(name)
+
+        poll(
+            lambda: _mount_settles(e2e_deployment, STORAGE_WORKSPACE_A, S3_MOUNT_FEATURES, mounted=False),
+            timeout_s=RESTART_TIMEOUT_S,
+            msg=f"{STORAGE_WORKSPACE_A} still mounts {S3_MOUNT_FEATURES}",
+        )
+        poll(
+            lambda: _mount_settles(e2e_deployment, STORAGE_WORKSPACE_SHARED_A, S3_MOUNT_FEATURES, mounted=True),
+            timeout_s=RESTART_TIMEOUT_S,
+            msg=f"{STORAGE_WORKSPACE_SHARED_A} never mounted {S3_MOUNT_FEATURES}",
+        )
+        await_running(e2e_deployment, S3OWN, STORAGE_WORKSPACE_SHARED_A)
+        listing = run(e2e_deployment, S3OWN, STORAGE_WORKSPACE_SHARED_A, f"ls -A {S3_MOUNT_FEATURES}").split()
+        assert listing == ["f.txt"], listing
+
+    @pytest.mark.order(ORDER_S3_MOUNTS + 4)
     def test_disable_s3_mounts(self, e2e_deployment: EndToEndDeployment, s3_mounts_window: dict[str, Any]) -> None:
         """Removing the volumes is refused while the termination protection is on; lifted, it deletes the bucket."""
         bucket = _bucket(e2e_deployment)

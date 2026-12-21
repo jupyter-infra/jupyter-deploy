@@ -8,7 +8,10 @@ from jupyter_deploy.provider.aws.aws_efs_runner import AwsEfsRunner
 from jupyter_deploy.provider.aws.aws_eks_runner import AwsEksRunner
 from jupyter_deploy.provider.aws.aws_elbv2_runner import AwsElbv2Runner
 from jupyter_deploy.provider.aws.aws_error_handler import aws_error_context_manager
+from jupyter_deploy.provider.aws.aws_fsx_runner import AwsFsxRunner
 from jupyter_deploy.provider.aws.aws_inspector_runner import AwsInspectorRunner
+from jupyter_deploy.provider.aws.aws_s3_runner import AwsS3Runner
+from jupyter_deploy.provider.aws.aws_s3files_runner import AwsS3FilesRunner
 from jupyter_deploy.provider.aws.aws_secretsmanager_runner import AwsSecretsManagerRunner
 from jupyter_deploy.provider.aws.aws_ssm_runner import AwsSsmRunner
 from jupyter_deploy.provider.aws.aws_sts_runner import AwsStsRunner
@@ -25,7 +28,10 @@ class AwsService(str, Enum):
     EFS = "efs"
     EKS = "eks"
     ELBV2 = "elbv2"
+    FSX = "fsx"
     INSPECTOR2 = "inspector2"
+    S3 = "s3"
+    S3FILES = "s3files"
     SECRETSMANAGER = "secretsmanager"
     SSM = "ssm"
     STS = "sts"
@@ -84,6 +90,18 @@ class AwsApiRunner(InstructionRunner):
             return service_runner
         elif service_name == AwsService.ELBV2:
             service_runner = AwsElbv2Runner(self.display_manager, region_name=self.region_name)
+            self.service_runners[service_name] = service_runner
+            return service_runner
+        elif service_name == AwsService.FSX:
+            service_runner = AwsFsxRunner(self.display_manager, region_name=self.region_name)
+            self.service_runners[service_name] = service_runner
+            return service_runner
+        elif service_name == AwsService.S3:
+            service_runner = AwsS3Runner(self.display_manager, region_name=self.region_name)
+            self.service_runners[service_name] = service_runner
+            return service_runner
+        elif service_name == AwsService.S3FILES:
+            service_runner = AwsS3FilesRunner(self.display_manager, region_name=self.region_name)
             self.service_runners[service_name] = service_runner
             return service_runner
         elif service_name == AwsService.INSPECTOR2:

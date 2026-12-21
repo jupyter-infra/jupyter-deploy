@@ -1,3 +1,4 @@
+import json
 import unittest
 from dataclasses import replace
 from typing import Any
@@ -13,6 +14,7 @@ from jupyter_deploy.exceptions import (
 )
 from jupyter_deploy.handlers.payloads import ResolvedVolume
 from jupyter_deploy.handlers.resource.volume_handler import VolumeHandler
+from jupyter_deploy.manifest import JupyterDeployDynamicVolumeV1
 
 _BACKUPS_MAP = "volume_backup_ids"
 
@@ -48,6 +50,17 @@ _SHARED_EFS = ResolvedVolume(
     volume_class="efs",
 )
 
+# A file system declared `backup: true`: backed up by `jd volume backup`, restored by nothing.
+_FSX = ResolvedVolume(
+    name="fsx",
+    volume_id="fs-0abc",
+    mount_point="",
+    description="FSx for Lustre file system",
+    backups_map="",
+    volume_class="fsx",
+    backup=True,
+)
+
 _HOME_BACKUP = {
     "backup_id": "snap-home",
     "volume_id": "vol-home",
@@ -81,6 +94,14 @@ class TestBackupEligibility(unittest.TestCase):
 
     def test_kind_without_a_backups_map_is_not_eligible(self) -> None:
         self.assertFalse(_SHARED_EFS.backup_eligible)
+
+    def test_backup_flag_makes_a_volume_eligible_without_a_backups_map(self) -> None:
+        self.assertTrue(_FSX.backup_eligible)
+
+    def test_only_a_backups_map_makes_a_volume_restorable(self) -> None:
+        self.assertTrue(_HOME.restore_eligible)
+        self.assertFalse(_FSX.restore_eligible)
+        self.assertFalse(_REFERENCED.restore_eligible)
 
 
 class TestVolumeHandlerList(unittest.TestCase):
@@ -282,6 +303,21 @@ class TestVolumeHandlerShow(unittest.TestCase):
 
         self.assertEqual(ctx.exception.valid_volumes, ["home"])
 
+    def test_the_storage_id_of_a_named_volume_is_not_a_name(self) -> None:
+        """Two volumes may share a storage resource, so its id would not say which one."""
+        handler = _build_handler()
+        with (
+            patch.object(handler, "_inventory", Mock(return_value=[_FSX])),
+            self.assertRaises(VolumeNotFoundError),
+        ):
+            handler._find(_FSX.volume_id)
+
+    def test_a_volume_without_identity_is_found_by_its_provider_id(self) -> None:
+        """The name `jd volume list` shows for it."""
+        handler = _build_handler()
+        with patch.object(handler, "_inventory", Mock(return_value=[_HOME, _REFERENCED])):
+            self.assertIs(handler._find("vol-ref"), _REFERENCED)
+
 
 class TestVolumeHandlerStatus(unittest.TestCase):
     """One volume, one word. Not a summary, and not every volume at once."""
@@ -394,6 +430,27 @@ class TestVolumeHandlerBackup(unittest.TestCase):
 
         self.assertNotIn("volume.delete-backup", [c.args[0] for c in run.call_args_list])
 
+    def test_backup_of_a_backup_only_volume_supersedes_its_previous_backup(self) -> None:
+        handler = _build_handler()
+        previous = {**_HOME_BACKUP, "backup_id": "backup-old", "volume_id": "fs-0abc", "volume_name": "fsx"}
+        run: Mock = Mock(
+            side_effect=lambda cmd_name, **_: (
+                {"backup_id": "backup-new", "state": "completed"} if cmd_name == "volume.backup" else {}
+            )
+        )
+
+        with (
+            patch.object(handler, "_inventory", Mock(return_value=[_FSX])),
+            patch.object(handler, "_describe_backups", Mock(return_value=[previous])),
+            patch.object(handler, "_ids_named_by_backups_map", Mock(return_value=set())),
+            patch.object(handler, "_run", run),
+        ):
+            result = handler.backup_volume("fsx")
+
+        self.assertEqual(result.backup_id, "backup-new")
+        self.assertEqual(result.superseded_backup_ids, ["backup-old"])
+        run.assert_any_call("volume.backup", volume_id="fs-0abc", volume_name="fsx")
+
     def test_backup_refuses_a_referenced_volume(self) -> None:
         handler = _build_handler()
         with (
@@ -482,6 +539,26 @@ class TestResolveBackupIds(unittest.TestCase):
 
         self.assertEqual(resolved, {"home": "snap-home"})
 
+    def test_resolve_ignores_backup_only_volumes(self) -> None:
+        """A `backup: true` volume has backups but no restore path, so it never joins a restore."""
+        handler = _build_handler()
+        fsx_backup = {**_HOME_BACKUP, "backup_id": "backup-fsx", "volume_name": "fsx"}
+        with (
+            patch.object(handler, "_inventory", Mock(return_value=[_HOME, _FSX])),
+            patch.object(handler, "_describe_backups", Mock(return_value=[_HOME_BACKUP, fsx_backup])),
+        ):
+            _, resolved = handler.resolve_backup_ids()
+
+        self.assertEqual(resolved, {"home": "snap-home"})
+
+    def test_resolve_refuses_when_only_backup_only_volumes_exist(self) -> None:
+        handler = _build_handler()
+        with (
+            patch.object(handler, "_inventory", Mock(return_value=[_FSX])),
+            self.assertRaises(BackupsNotReadyError),
+        ):
+            handler.resolve_backup_ids()
+
     def test_resolve_raises_when_nothing_is_eligible(self) -> None:
         handler = _build_handler()
         with (
@@ -560,6 +637,17 @@ class TestLiveStateGrouping(unittest.TestCase):
         )
         self.assertEqual(live["fs-123"]["capacity"], "elastic")
         self.assertEqual(live["vol-home"]["state"], "attached")
+
+    def test_asks_for_a_storage_once_for_all_its_volumes(self) -> None:
+        """Volumes sharing a storage resource pass its id once."""
+        handler = self._handler_with_state_command()
+        team = replace(_FSX, name="fsx-team")
+        run: Mock = Mock(return_value={"volumes": [{"volume_id": _FSX.volume_id, "state": "available"}]})
+        with patch.object(handler, "_run", run):
+            live = handler._live_state([_FSX, team], "volume.status")
+
+        run.assert_called_once_with("volume.status", volume_type="fsx", volume_ids=_FSX.volume_id)
+        self.assertEqual(live[_FSX.volume_id]["state"], "available")
 
     def test_efs_ids_are_passed_to_the_command(self) -> None:
         """EFS has no tag filter, so the ids must reach the command alongside the type."""
@@ -799,3 +887,31 @@ class TestSupersedeRespectsTheBackupsMap(unittest.TestCase):
 
         self.assertEqual(result.superseded_backup_ids, ["snap-home"])
         self.assertIn("volume.delete-backup", [c.args[0] for c in run.call_args_list])
+
+
+class TestResolveDynamic(unittest.TestCase):
+    _DECLARED = JupyterDeployDynamicVolumeV1.model_validate(
+        {
+            "group": "fsx",
+            "type": "fsx",
+            "inventory-value": "inventory",
+            "name-path": ".name",
+            "volume-id-path": ".volume_id",
+            "mount-point-path": ".mount_point",
+        }
+    )
+
+    def test_reads_each_entry_of_the_group(self) -> None:
+        handler = _build_handler()
+        entries = [
+            {"name": "fsx-home", "volume_id": "fs-1", "mount_point": "~/private"},
+            {"name": "fsx-team", "volume_id": "fs-1"},
+        ]
+        with patch.object(handler, "_resolve_value", Mock(return_value=json.dumps(entries))):
+            volumes = handler._resolve_dynamic(self._DECLARED)
+
+        self.assertEqual(
+            [(v.name, v.volume_id, v.mount_point) for v in volumes],
+            [("fsx-home", "fs-1", "~/private"), ("fsx-team", "fs-1", "")],
+        )
+        self.assertEqual({v.volume_class for v in volumes}, {"fsx"})

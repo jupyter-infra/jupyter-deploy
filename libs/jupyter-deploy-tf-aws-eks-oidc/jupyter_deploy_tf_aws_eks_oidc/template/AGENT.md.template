@@ -217,6 +217,20 @@ Removing the `DeploymentId` tag (`aws ec2 delete-tags --resources <snapshot-id> 
 also spares it from `jd down`, but DLM's retention rule still deletes it until the policy is gone, so
 only do it right before the teardown.
 
+### Shared storage volumes
+
+`jd volume list` lists the `workspace_volumes_*` volumes, named as cards mount them (`fsx-home`,
+`s3own-models`). `jd volume show --name <name>` and `jd volume status --name <name>` read the live
+state of the file system or bucket holding one, and `jd health --storage` checks each of those once,
+listing its volumes.
+
+`jd volume backup --name fsx-<name>` backs up the whole FSx file system, and so every FSx volume, while
+workspaces use it, waits until the backup is available, then deletes the one it supersedes. Each
+volume keeps its own backup, so backing up two FSx volumes keeps two full backups of the file system. Nothing
+restores from it yet: restore with `aws fsx create-file-system-from-backup`. IMPORTANT: `jd down`
+deletes these backups; FSx keeps its own final backup of the file system it deletes. EFS keeps AWS
+Backup's daily backups for 35 days.
+
 ### View the full terraform logs
 
 {{ history-logs-instructions }}

@@ -50,14 +50,20 @@ def find_buckets_by_tag(
     return matched
 
 
-def bucket_exists(s3_client: S3Client, bucket_name: str) -> bool:
+def bucket_exists(s3_client: S3Client, bucket_name: str, expected_owner: str = "") -> bool:
     """Return True if the S3 bucket exists and is accessible.
+
+    With `expected_owner`, a bucket of that name in any other account counts as missing: bucket names are
+    global, so a deleted bucket's name may be taken elsewhere.
 
     Raises:
         botocore.exceptions.ClientError on unexpected AWS API errors (not 404/403).
     """
     try:
-        s3_client.head_bucket(Bucket=bucket_name)
+        if expected_owner:
+            s3_client.head_bucket(Bucket=bucket_name, ExpectedBucketOwner=expected_owner)
+        else:
+            s3_client.head_bucket(Bucket=bucket_name)
         return True
     except s3_client.exceptions.ClientError as e:
         error_code = e.response.get("Error", {}).get("Code", "")

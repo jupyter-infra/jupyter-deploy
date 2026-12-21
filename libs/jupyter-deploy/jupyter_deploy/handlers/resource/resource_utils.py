@@ -121,6 +121,11 @@ def resolve_path(resource: dict[str, Any], path: str) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def resolve_str_or_empty(resource: dict[str, Any], path: str) -> str:
+    """Resolve an optional manifest path to a string: "" when no path is declared or nothing is there."""
+    return str(resolve_node(resource, path) or "") if path else ""
+
+
 def evaluate_status_rules(resource_json: str, rules: list[JupyterDeployStatusRuleV1]) -> str:
     try:
         resource = json.loads(resource_json)
