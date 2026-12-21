@@ -34,6 +34,7 @@ from pytest_jupyter_deploy.oauth2_proxy.github import GitHubOAuth2ProxyApplicati
 from pytest_jupyter_deploy.plugin import skip_if_testvars_not_set
 
 from .constants import EBS_FLAG, EBS_MOUNT, EFS_FLAG, EFS_MOUNT, HOME_FLAG, ORDER_MUTATING_GPU_PIXI
+from .tls import served_certificate, verify_same_certificate_served
 
 # A GPU instance swap provisions a DLAMI and can exceed the default deploy timeout.
 _GPU_APPLY_TIMEOUT_SECONDS = 3600
@@ -60,6 +61,9 @@ def test_switch_to_gpu_pixi_with_external_volumes(
     - the deployment id does NOT (it suffixes every SSM document name, so a swap that regenerated
       it would break every `jd host`/`jd server` command at once),
     - the home-volume flag file is still there (the data volume reattached and remounted),
+    - the same TLS certificate is served (restored from the certs secret, not re-requested from
+      Let's Encrypt; this is the first swap after the fresh deploy, so it is where a deploy that
+      never saved its certificate shows up),
     - the app answers over HTTPS again,
     - the external volumes are mounted.
 
@@ -73,6 +77,7 @@ def test_switch_to_gpu_pixi_with_external_volumes(
     instance_id_before = e2e_deployment.cli.get_str_output("instance_id")
     deployment_id_before = e2e_deployment.cli.get_str_output("deployment_id")
     e2e_deployment.cli.run_command(["jupyter-deploy", "server", "exec", "--", "touch", HOME_FLAG])
+    certificate_before = served_certificate(e2e_deployment)
 
     # Set one variable through variables.yaml and the rest through injected CLI flags, so both
     # configuration surfaces are exercised by the same apply.
@@ -106,6 +111,7 @@ def test_switch_to_gpu_pixi_with_external_volumes(
     )
 
     verify_file_exists_on_server(e2e_deployment, HOME_FLAG)
+    verify_same_certificate_served(e2e_deployment, certificate_before)
 
     github_oauth_app.ensure_authenticated()
     github_oauth_app.verify_jupyterlab_accessible()

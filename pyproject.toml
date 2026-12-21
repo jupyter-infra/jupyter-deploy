@@ -64,6 +64,7 @@ dev-dependencies = [
     "types-aiofiles>=24.1.0",
     "types-pexpect>=4.9.0",
     "types-requests>=2.32.0",
+    "mypy-boto3-fsx",
     "myst-parser>=4.0.0",
     "shibuya>=2025.1.1",
     "sphinx-copybutton>=0.5.0",

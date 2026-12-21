@@ -8,24 +8,10 @@ REQUIRED_CONTAINERS=("jupyter" "traefik" "auth-sidecar")
 grep -qs '^BEDROCK_ENABLED=true$' /opt/docker/.env && REQUIRED_CONTAINERS+=("bedrock-sidecar")
 CERT_FILE="/opt/docker/certs/cert.pem"
 STARTED_FLAG="/opt/docker/started.txt"
-STATUS_STATE_FILE="/var/run/check-status-state"
 
 log_message() {
   local timestamp=$(date +"%Y-%m-%d %H:%M:%S")
   echo "[$timestamp] $*"
-}
-
-get_previous_state() {
-  if [ -f "$STATUS_STATE_FILE" ]; then
-    cat "$STATUS_STATE_FILE"
-  else
-    echo ""
-  fi
-}
-
-save_current_state() {
-  local state=$1
-  echo "$state" > "$STATUS_STATE_FILE"
 }
 
 check_started_flag() {
@@ -97,8 +83,10 @@ check_certs() {
 }
 
 check_jupyter_ready() {
-  # Try to reach a JupyterLab resource to verify it's functional
-  if docker exec jupyter curl -sf "http://localhost:8888/lab/favicon.ico" >/dev/null 2>&1; then
+  # Same probe as the jupyter container's healthcheck: the kernel API, and a file from the
+  # server's /static/ handler, which tornado 6.5.9 broke while /lab/favicon.ico kept answering.
+  if docker exec jupyter curl -sf "http://localhost:8888/api/kernelspecs" >/dev/null 2>&1 \
+    && docker exec jupyter curl -sf "http://localhost:8888/static/favicon.ico" >/dev/null 2>&1; then
     return 0
   else
     log_message "Containers running but Jupyter not ready yet"
@@ -111,12 +99,10 @@ main() {
   set +e
 
   if ! check_started_flag; then
-    save_current_state "INITIALIZING"
     exit 10 # INITIALIZING
   fi
 
   if ! check_docker_running; then
-    save_current_state "STOPPED"
     exit 20 # STOPPED
   fi
 
@@ -128,26 +114,20 @@ main() {
   set -e
 
   if [ "$container_status" -eq 2 ]; then
-    save_current_state "STOPPED"
     exit 20 # STOPPED
   elif [ "$cert_status" -eq 1 ]; then
-    save_current_state "FETCHING_CERTIFICATES"
     exit 30 # FETCHING_CERTIFICATES
   elif [ "$container_status" -eq 0 ] && [ "$cert_status" -eq 0 ]; then
     # Containers are running and certs are available, check if Jupyter is ready
-    check_jupyter_ready
-    jupyter_status=$?
-
-    if [ "$jupyter_status" -eq 0 ]; then
+    # Called as an `if` condition: a bare call that fails would end the script under set -e,
+    # exiting 1 (reported as UNKNOWN) instead of 40 (STARTING).
+    if check_jupyter_ready; then
       log_message "In-service: containers running, cert available, Jupyter responding"
-      save_current_state "IN_SERVICE"
       exit 0 # IN_SERVICE
     else
-      save_current_state "STARTING"
       exit 40 # STARTING (containers up but Jupyter not ready)
     fi
   else
-    save_current_state "OUT_OF_SERVICE"
     exit 50 # OUT_OF_SERVICE
   fi
 }
