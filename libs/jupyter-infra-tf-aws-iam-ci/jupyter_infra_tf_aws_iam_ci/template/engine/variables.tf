@@ -444,7 +444,7 @@ variable "review_trust_workflow_refs" {
     review_repos allowlist; onboarding a repo then needs no terraform change.
     Used only when create_review_resources is true.
 
-    Example: ["jupyter-infra/jupyter-deploy/.github/workflows/roborev-review.yml@refs/heads/main"]
+    Example: ["jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@refs/heads/main"]
   EOT
   type        = list(string)
 }

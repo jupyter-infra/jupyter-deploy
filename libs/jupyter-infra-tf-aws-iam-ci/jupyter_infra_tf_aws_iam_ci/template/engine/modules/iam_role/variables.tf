@@ -50,7 +50,7 @@ variable "oidc_job_workflow_refs" {
     workflows (in addition to the sub match), so trust follows the pinned
     workflow file rather than the repo list alone.
 
-    Example: ["jupyter-infra/jupyter-deploy/.github/workflows/roborev-review.yml@refs/heads/main"]
+    Example: ["jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@refs/heads/main"]
   EOT
   type        = list(string)
   default     = []
