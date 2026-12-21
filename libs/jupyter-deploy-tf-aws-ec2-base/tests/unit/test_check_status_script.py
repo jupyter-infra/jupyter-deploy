@@ -1,4 +1,4 @@
-"""Pin when the instance status check saves the TLS certificates to the certs secret.
+"""Pin the instance status check: the status it reports, and when it saves the TLS certificates.
 
 A replacement instance restores its certificates from that secret; when the save is skipped it
 requests new ones from Let's Encrypt instead, and a few swaps a week exhaust the per-domain limit.
@@ -20,6 +20,7 @@ SYNC_SCRIPT = TEMPLATE_PATH / "services" / "sync-acme.sh.tftpl"
 
 IN_SERVICE = 0
 INITIALIZING = 10
+STARTING = 40
 
 # Answers `docker info`, `docker ps` (every container up and healthy) and the Jupyter probe,
 # which succeeds only once the test creates the `jupyter-ready` file.
@@ -43,7 +44,7 @@ def _acme_content(serial: str) -> str:
     return json.dumps({"letsencrypt": {"Certificates": [cert]}})
 
 
-class TestCheckStatusCertificateUpload(unittest.TestCase):
+class TestCheckStatusInternal(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root)
@@ -96,6 +97,12 @@ class TestCheckStatusCertificateUpload(unittest.TestCase):
         self._jupyter_ready()
         self.assertEqual(self._run(), IN_SERVICE)
         self.assertEqual(self._uploads(), 1)
+
+    def test_reports_starting_while_jupyter_does_not_answer(self) -> None:
+        """A failed probe used to end the script under set -e, so get-status reported UNKNOWN."""
+        self.acme.write_text(_acme_content("a"))
+        self.assertEqual(self._run(), STARTING)
+        self.assertEqual(self._uploads(), 0)
 
     def test_does_not_reupload_unchanged_certs(self) -> None:
         self.acme.write_text(_acme_content("a"))

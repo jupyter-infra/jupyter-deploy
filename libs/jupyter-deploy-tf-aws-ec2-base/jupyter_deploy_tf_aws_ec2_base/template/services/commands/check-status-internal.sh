@@ -92,8 +92,10 @@ check_certs() {
 }
 
 check_jupyter_ready() {
-  # Try to reach a JupyterLab resource to verify it's functional
-  if docker exec jupyter curl -sf "http://localhost:8888/lab/favicon.ico" >/dev/null 2>&1; then
+  # Same probe as the jupyter container's healthcheck: the kernel API, and a file from the
+  # server's /static/ handler, which tornado 6.5.9 broke while /lab/favicon.ico kept answering.
+  if docker exec jupyter curl -sf "http://localhost:8888/api/kernelspecs" >/dev/null 2>&1 \
+    && docker exec jupyter curl -sf "http://localhost:8888/static/favicon.ico" >/dev/null 2>&1; then
     return 0
   else
     log_message "Containers running but Jupyter not ready yet"
@@ -146,10 +148,9 @@ main() {
     exit 30 # FETCHING_CERTIFICATES
   elif [ "$container_status" -eq 0 ] && [ "$cert_status" -eq 0 ]; then
     # Containers are running and certs are available, check if Jupyter is ready
-    check_jupyter_ready
-    jupyter_status=$?
-
-    if [ "$jupyter_status" -eq 0 ]; then
+    # Called as an `if` condition: a bare call that fails would end the script under set -e,
+    # exiting 1 (reported as UNKNOWN) instead of 40 (STARTING).
+    if check_jupyter_ready; then
       log_message "In-service: containers running, certs available, Jupyter responding"
       upload_certs_if_changed || true  # bookkeeping must never change the reported status
       exit 0 # IN_SERVICE
