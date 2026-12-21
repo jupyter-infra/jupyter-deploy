@@ -1,0 +1,335 @@
+# Automated roborev PR review, as a reusable workflow.
+#
+# Called by the entry workflow of each repo that runs reviews:
+# roborev-review.yml here, and the same file in consumer repos with
+# `uses: jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@main`.
+# The entry workflow owns the triggers, the concurrency group and the token
+# permissions. This workflow runs in the caller's context: its events, its
+# GITHUB_TOKEN, its `review` environment, and its REVIEW_* variables.
+#
+# SECURITY: pull_request_target runs with repository credentials. This job must
+# never execute code from the PR. It checks out the trusted base branch, fetches
+# the PR head as git objects only, and hands roborev a ref range. The review
+# container holds only the Bedrock creds (mounted, not env), never the GITHUB_TOKEN:
+# roborev prints the review and the runner posts it. The IAM role can only pull the
+# image and invoke Bedrock, and the token can only comment and set statuses, so a
+# prompt-injected review of a malicious diff can at worst spend model tokens and
+# produce a misleading comment.
+#
+# Configuration, read from the caller's repository or organization variables
+# (set after tf-aws-iam-ci is deployed with create_review_resources = true and
+# the review image is published):
+#   REVIEW_RUN_ROLE_ARN   IAM role ARN (review_run_iam_role_arn output)
+#   REVIEW_IMAGE          ECR image ref, e.g. <repo-url>:latest
+#   REVIEW_BEDROCK_MODEL  Bedrock model / inference-profile ID (e.g. us.anthropic.claude-opus-4-8)
+#   REVIEW_AWS_REGION     optional, defaults to us-west-2
+# When a required value is missing, the config job names it and points at the
+# setup steps instead of skipping silently. Review policy (agents, review
+# types, review_guidelines) stays in the caller's .roborev.toml.
+
+name: roborev review
+
+on:
+  workflow_call:
+    inputs:
+      pr:
+        description: "PR number to review; empty on pull request events, which carry it"
+        required: false
+        type: string
+        default: ""
+      smoke:
+        description: "Smoke test only: verify the OIDC to Bedrock chain, skip review"
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  # Resolve configuration once, and make the unconfigured state loud: name the
+  # missing values and where they are set, instead of skipping silently.
+  config:
+    name: resolve configuration
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
+    permissions: {}
+    outputs:
+      configured: ${{ steps.resolve.outputs.configured }}
+      role_arn: ${{ steps.resolve.outputs.role_arn }}
+      image: ${{ steps.resolve.outputs.image }}
+      model: ${{ steps.resolve.outputs.model }}
+      region: ${{ steps.resolve.outputs.region }}
+    steps:
+      - name: Resolve configuration
+        id: resolve
+        env:
+          VAR_ROLE_ARN: ${{ vars.REVIEW_RUN_ROLE_ARN }}
+          VAR_IMAGE: ${{ vars.REVIEW_IMAGE }}
+          VAR_MODEL: ${{ vars.REVIEW_BEDROCK_MODEL }}
+          VAR_REGION: ${{ vars.REVIEW_AWS_REGION }}
+        run: |
+          set -euo pipefail
+          role_arn="$VAR_ROLE_ARN"
+          image="$VAR_IMAGE"
+          model="$VAR_MODEL"
+          region="${VAR_REGION:-us-west-2}"
+
+          # Fail closed on malformed values: in workflow-ref trust mode these
+          # come from the caller's repository variables, so they are validated,
+          # never trusted (see the run-role trust docs in tf-aws-iam-ci).
+          for v in "$role_arn" "$image" "$model" "$region"; do
+            case "$v" in
+              *$'\n'*) echo "::error::configuration value contains a newline"; exit 1 ;;
+            esac
+          done
+          if ! printf '%s' "$region" | grep -Eq '^[a-z]{2}(-[a-z]+)+-[0-9]+$'; then
+            echo "::error::invalid REVIEW_AWS_REGION"
+            exit 1
+          fi
+          arn_re='^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$'
+          ecr_re='^[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/'
+          ecr_re="${ecr_re}[a-z0-9._/-]+(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]{64})?\$"
+          if [ -n "$role_arn" ] && ! printf '%s' "$role_arn" | grep -Eq "$arn_re"; then
+            echo "::error::invalid REVIEW_RUN_ROLE_ARN"
+            exit 1
+          fi
+          if [ -n "$image" ] && ! printf '%s' "$image" | grep -Eq "$ecr_re"; then
+            echo "::error::invalid REVIEW_IMAGE: expected a private ECR image reference"
+            exit 1
+          fi
+          if [ -n "$model" ] && ! printf '%s' "$model" | grep -Eq '^[A-Za-z0-9._:/-]+$'; then
+            echo "::error::invalid REVIEW_BEDROCK_MODEL"
+            exit 1
+          fi
+
+          missing=""
+          [ -n "$role_arn" ] || missing="$missing REVIEW_RUN_ROLE_ARN"
+          [ -n "$image" ] || missing="$missing REVIEW_IMAGE"
+          [ -n "$model" ] || missing="$missing REVIEW_BEDROCK_MODEL"
+
+          if [ -n "$missing" ]; then
+            msg="roborev review is not configured: missing repository or organization"
+            msg="$msg variables:$missing. Setup: deploy tf-aws-iam-ci with"
+            msg="$msg create_review_resources = true, publish the review image, then set"
+            msg="$msg the variables; see the header of"
+            msg="$msg jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml."
+            echo "::warning::$msg"
+            {
+              echo "## roborev review not configured"
+              echo ""
+              echo "$msg"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          {
+            echo "role_arn=$role_arn"
+            echo "image=$image"
+            echo "model=$model"
+            echo "region=$region"
+          } >> "$GITHUB_OUTPUT"
+
+  review:
+    name: roborev review
+    needs: config
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: needs.config.outputs.configured == 'true'
+    environment: review
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+      id-token: write
+    steps:
+      # Trusted base branch only. The PR head is fetched as data later, never run.
+      - name: Checkout base
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
+          fetch-depth: 0
+          # The checkout is bind-mounted into the review container, which must
+          # never hold the gh token, so do not persist it into .git/config.
+          # The PR-head fetch later works anonymously (public repo); the
+          # runner's gh calls use the env token.
+          persist-credentials: false
+
+      - name: Resolve PR and head SHA
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_FROM_EVENT: ${{ github.event.pull_request.number }}
+          HEAD_FROM_EVENT: ${{ github.event.pull_request.head.sha }}
+          PR_FROM_INPUT: ${{ inputs.pr }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            pr="$PR_FROM_INPUT"
+          else
+            pr="$PR_FROM_EVENT"
+          fi
+          # The number is interpolated into the review container's command line.
+          case "$pr" in
+            '' | *[!0-9]*) echo "::error::PR number must be numeric"; exit 1 ;;
+          esac
+
+          # Current head of the PR. The stale-head guard below compares this to the
+          # revision that triggered the run, so superseded revisions are skipped
+          # before any model tokens are spent.
+          current_head=$(gh api "repos/$REPO/pulls/$pr" --jq .head.sha)
+
+          if [ "$EVENT_NAME" != "workflow_dispatch" ] && [ "$HEAD_FROM_EVENT" != "$current_head" ]; then
+            echo "PR #$pr head moved ($HEAD_FROM_EVENT -> $current_head); skipping superseded revision."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          base=$(gh api "repos/$REPO/pulls/$pr" --jq .base.sha)
+          {
+            echo "pr=$pr"
+            echo "head=$current_head"
+            echo "base=$base"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials (OIDC)
+        if: steps.pr.outputs.skip != 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ needs.config.outputs.role_arn }}
+          aws-region: ${{ needs.config.outputs.region }}
+          # Pin the session to 1h: long enough for the 30-min job with margin, short
+          # enough to keep the leaked-credential window small. Keep this above the job
+          # timeout; a longer job means raising both.
+          role-duration-seconds: 3600
+
+      # Keep the AWS creds out of the container env: write the OIDC session creds to
+      # a file the smoke/review containers read via a read-only mount, so the keys
+      # are not passed with -e. The gh token is never given to the container; the
+      # runner posts the review comment itself (see "Run review and post comment").
+      - name: Stage AWS credentials for mounting
+        if: steps.pr.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          # The containers run as the runner's uid (see the docker run steps),
+          # which has no home directory in the image. claude-code, gh, and git
+          # need a writable HOME for their runtime state, so create a directory
+          # to mount at /home/node.
+          mkdir -p "$RUNNER_TEMP/aws" "$RUNNER_TEMP/home"
+          {
+            echo "[default]"
+            echo "aws_access_key_id=$AWS_ACCESS_KEY_ID"
+            echo "aws_secret_access_key=$AWS_SECRET_ACCESS_KEY"
+            echo "aws_session_token=$AWS_SESSION_TOKEN"
+          } > "$RUNNER_TEMP/aws/credentials"
+          # The containers run as the runner's uid, so owner-only is enough.
+          chmod 600 "$RUNNER_TEMP/aws/credentials"
+
+      - name: Pull review image
+        if: steps.pr.outputs.skip != 'true'
+        env:
+          REVIEW_IMAGE: ${{ needs.config.outputs.image }}
+          AWS_REGION_CONFIG: ${{ needs.config.outputs.region }}
+        run: |
+          set -euo pipefail
+          registry="${REVIEW_IMAGE%%/*}"
+          aws ecr get-login-password --region "$AWS_REGION_CONFIG" \
+            | docker login --username AWS --password-stdin "$registry"
+          docker pull "$REVIEW_IMAGE"
+
+      - name: Mark review in progress
+        if: steps.pr.outputs.skip != 'true' && !inputs.smoke
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+        run: |
+          gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" \
+            -f context=roborev/review -f state=pending \
+            -f description="review running" > /dev/null
+
+      - name: Smoke test (Bedrock reachability)
+        if: steps.pr.outputs.skip != 'true' && inputs.smoke
+        env:
+          REVIEW_IMAGE: ${{ needs.config.outputs.image }}
+          MODEL: ${{ needs.config.outputs.model }}
+        run: |
+          set -euo pipefail
+          out=$(docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/home/node \
+            -v "$RUNNER_TEMP/home:/home/node" \
+            -v "$RUNNER_TEMP/aws:/home/node/.aws:ro" \
+            -e AWS_REGION -e AWS_DEFAULT_REGION \
+            -e CLAUDE_CODE_USE_BEDROCK=1 \
+            -e ANTHROPIC_MODEL="$MODEL" \
+            "$REVIEW_IMAGE" claude -p "Reply with exactly: BEDROCK_OK")
+          echo "model replied: $out"
+          [[ "$out" == *BEDROCK_OK* ]]
+
+      - name: Run review and post comment
+        id: run
+        if: steps.pr.outputs.skip != 'true' && !inputs.smoke
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          REVIEW_IMAGE: ${{ needs.config.outputs.image }}
+          PR: ${{ steps.pr.outputs.pr }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+          BASE_SHA: ${{ steps.pr.outputs.base }}
+          MODEL: ${{ needs.config.outputs.model }}
+        run: |
+          set -euo pipefail
+          # Fetch the PR head as git objects only. Never checked out, never executed.
+          git fetch --no-tags origin "+${HEAD_SHA}:refs/roborev/head" 2>/dev/null \
+            || git fetch --no-tags origin "pull/${PR}/head:refs/roborev/head"
+          base_sha=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+
+          # The review runs in the container with only the mounted Bedrock creds and
+          # prints the comment to stdout (logs go to stderr). The gh token is never
+          # passed to the container; the runner posts the captured output below, so
+          # the diff-processing context never holds the token.
+          # --user matches the runner's uid so the bind-mounted workspace stays
+          # writable: for diffs over roborev's inline prompt cap it writes a
+          # snapshot file under the repo (.roborev/) and an entry in
+          # .git/info/exclude, which fail with EACCES under the image's default
+          # uid. On failure roborev's stdout holds the failure summary, so print
+          # it instead of leaving it captured and unseen.
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/home/node \
+            -v "$RUNNER_TEMP/home:/home/node" \
+            -v "$RUNNER_TEMP/aws:/home/node/.aws:ro" \
+            -e AWS_REGION -e AWS_DEFAULT_REGION \
+            -e CLAUDE_CODE_USE_BEDROCK=1 \
+            -e ANTHROPIC_MODEL="$MODEL" \
+            -v "$PWD:/workspace" -w /workspace \
+            "$REVIEW_IMAGE" \
+            sh -c "git config --global --add safe.directory /workspace \
+              && roborev ci review --ref ${base_sha}..${HEAD_SHA} \
+                   --pr ${PR} --gh-repo ${REPO} \
+                   --min-severity medium --reasoning standard" \
+            > "$RUNNER_TEMP/review.md" \
+            || { rc=$?; echo "roborev failed (exit $rc); container stdout:"; \
+                 cat "$RUNNER_TEMP/review.md"; exit "$rc"; }
+
+          [ -s "$RUNNER_TEMP/review.md" ] || { echo "review produced no output"; exit 1; }
+          gh pr comment "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/review.md"
+
+      # Always close out the pending status, even if fetch/review failed or the
+      # run was cancelled, so no PR is left with a dangling "review running".
+      - name: Report status
+        if: always() && steps.pr.outputs.skip != 'true' && !inputs.smoke
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+          OUTCOME: ${{ steps.run.outcome }}
+        run: |
+          set -euo pipefail
+          state=error
+          [ "$OUTCOME" = "success" ] && state=success
+          gh api -X POST "repos/${REPO}/statuses/${HEAD_SHA}" \
+            -f context=roborev/review -f state="$state" \
+            -f description="review $state" > /dev/null
