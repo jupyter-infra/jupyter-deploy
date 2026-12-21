@@ -7,25 +7,13 @@ REQUIRED_CONTAINERS=("jupyter" "traefik" "oauth")
 # docker-startup.sh records whether the compose file carries the credential sidecar.
 grep -qs '^BEDROCK_ENABLED=true$' /opt/docker/.env && REQUIRED_CONTAINERS+=("bedrock-sidecar")
 ACME_FILE="/opt/docker/acme.json"
+# Hash of the acme.json last saved to the certs secret; sync-acme.sh seeds it on restore.
+ACME_UPLOADED_HASH_FILE="/opt/docker/acme-uploaded.sha256"
 STARTED_FLAG="/opt/docker/started.txt"
-STATUS_STATE_FILE="/var/run/check-status-state"
 
 log_message() {
   local timestamp=$(date +"%Y-%m-%d %H:%M:%S")
   echo "[$timestamp] $*"
-}
-
-get_previous_state() {
-  if [ -f "$STATUS_STATE_FILE" ]; then
-    cat "$STATUS_STATE_FILE"
-  else
-    echo ""
-  fi
-}
-
-save_current_state() {
-  local state=$1
-  echo "$state" > "$STATUS_STATE_FILE"
 }
 
 check_started_flag() {
@@ -113,17 +101,35 @@ check_jupyter_ready() {
   fi
 }
 
+# Save the certificates to the secret whenever they differ from the last saved copy, so a
+# replacement instance restores them instead of requesting new ones from Let's Encrypt.
+# Keyed on content rather than on a state transition: Traefik commonly gets the certificate
+# while docker-startup.sh still waits on the health checks, so the first status a fresh
+# instance reports after INITIALIZING is already IN_SERVICE. Traefik also renews in place.
+upload_certs_if_changed() {
+  local current_hash
+  current_hash=$(sha256sum "$ACME_FILE" | cut -d' ' -f1)
+  if [ "$current_hash" = "$(cat "$ACME_UPLOADED_HASH_FILE" 2>/dev/null)" ]; then
+    return 0
+  fi
+  log_message "Certificates differ from the last saved copy - uploading certificates"
+  if /usr/local/bin/upload-acme.sh; then
+    echo "$current_hash" > "$ACME_UPLOADED_HASH_FILE"
+    log_message "Successfully uploaded certificates to secret"
+  else
+    log_message "Warning: Failed to upload certificates to secret"
+  fi
+}
+
 # Main status check
 main() {
   set +e
 
   if ! check_started_flag; then
-    save_current_state "INITIALIZING"
     exit 10 # INITIALIZING
   fi
 
   if ! check_docker_running; then
-    save_current_state "STOPPED"
     exit 20 # STOPPED
   fi
 
@@ -135,10 +141,8 @@ main() {
   set -e
 
   if [ "$container_status" -eq 2 ]; then
-    save_current_state "STOPPED"
     exit 20 # STOPPED
   elif [ "$cert_status" -eq 1 ]; then
-    save_current_state "FETCHING_CERTIFICATES"
     exit 30 # FETCHING_CERTIFICATES
   elif [ "$container_status" -eq 0 ] && [ "$cert_status" -eq 0 ]; then
     # Containers are running and certs are available, check if Jupyter is ready
@@ -147,26 +151,12 @@ main() {
 
     if [ "$jupyter_status" -eq 0 ]; then
       log_message "In-service: containers running, certs available, Jupyter responding"
-
-      # If transitioning from FETCHING_CERTIFICATES to IN_SERVICE, upload certificates
-      PREVIOUS_STATE=$(get_previous_state)
-      if [ "$PREVIOUS_STATE" = "FETCHING_CERTIFICATES" ]; then
-        log_message "Transitioning from FETCHING_CERTIFICATES to IN_SERVICE - uploading certificates"
-        if /usr/local/bin/upload-acme.sh; then
-          log_message "Successfully uploaded certificates to secret"
-        else
-          log_message "Warning: Failed to upload certificates to secret"
-        fi
-      fi
-
-      save_current_state "IN_SERVICE"
+      upload_certs_if_changed || true  # bookkeeping must never change the reported status
       exit 0 # IN_SERVICE
     else
-      save_current_state "STARTING"
       exit 40 # STARTING (containers up but Jupyter not ready)
     fi
   else
-    save_current_state "OUT_OF_SERVICE"
     exit 50 # OUT_OF_SERVICE
   fi
 }
