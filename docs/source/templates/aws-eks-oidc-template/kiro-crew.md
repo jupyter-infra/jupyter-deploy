@@ -39,8 +39,9 @@ beside it.
 - **Install at the first start**: **Kiro Crew** is not part of the image. The first start of a
   workspace installs the release the image pins onto the workspace's home volume, with
   **Kiro Crew**'s own installer, which verifies the release's signature and the checksum of what it
-  downloads. The install takes about a minute and about 1.3 GB of the volume, whose default size
-  is 10Gi. Later starts use what the volume holds.
+  downloads. The install takes about a minute. With what the gateway then downloads for itself,
+  **Kiro Crew** takes about 2.5 GB of the volume, whose default size is 10Gi. Later starts use what
+  the volume holds.
 - **Reachable while it installs**: the SSH server starts first, so the workspace is `Running` and
   open to editors before the gateway answers.
 - **Loopback only**: the gateway listens on `127.0.0.1:5476` in the pod. The card adds no port,
@@ -53,9 +54,11 @@ beside it.
 - **Size**: a workspace requests 1 CPU and 4Gi of memory, with limits of 4 CPUs and 8Gi. Users
   pick between 4Gi and 32Gi of memory when they create one: the gateway alone holds about 1.5Gi.
 
-The first start downloads from `download.crew.kiro.dev`, `kas.crew.kiro.dev`, `github.com`,
+The install downloads from `download.crew.kiro.dev`, `kas.crew.kiro.dev`, `github.com`,
 `release-assets.githubusercontent.com`, `releases.astral.sh`, `pypi.org` and
-`files.pythonhosted.org`. Workspaces reach them unless you restrict the cluster's egress.
+`files.pythonhosted.org`. The gateway then reaches **Kiro Crew**'s own services and content
+delivery hosts for its updates, models and usage metrics. Workspaces reach all of them unless you
+restrict the cluster's egress.
 
 ## Connect the desktop app
 

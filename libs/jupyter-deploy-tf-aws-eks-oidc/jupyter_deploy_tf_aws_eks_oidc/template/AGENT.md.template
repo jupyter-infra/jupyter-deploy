@@ -317,8 +317,8 @@ own (`defaultContainerConfig` of its WorkspaceTemplate): `tini`, then
 
 Kiro Crew is not in the image. The first start of a workspace installs the release pinned in
 `applications/vscode/Dockerfile` (`KIROCREW_VERSION`, with the checksum of its installer) onto the
-home volume with `kirocrew-install`, about a minute and 1.3 GB; later starts use what the volume
-holds, and the desktop app updates it. To move the pin, change the version and the checksum
+home volume with `kirocrew-install`, about a minute, and Kiro Crew then takes about 2.5 GB of
+the volume; later starts use what the volume holds, and the desktop app updates it. To move the pin, change the version and the checksum
 together and bump `workspace_app_vscode_image_build`.
 
 The gateway listens on `127.0.0.1:5476` in the pod, with no Service or route: the desktop app
