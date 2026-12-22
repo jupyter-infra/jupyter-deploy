@@ -370,7 +370,7 @@ The template provides two variable presets:
 | enable_shared_workspaces | `bool` | `true` | Add the card with alias `jupyterlab-shared`, whose workspaces every member of the namespace opens and manages, to the `workspace_nodepools` entry with alias `cpu`, and `jupyterlab-gpu-shared` to the one with alias `gpu` |
 | enable_default_vscode_app | `bool` | `false` | Add the card with alias `vscode` to the `workspace_nodepools` entry with alias `cpu`, which builds the VS Code image; users open its workspaces in VS Code, Cursor or Kiro over SSH with the `kubectl workspace` plugin |
 | enable_default_gpu_pool | `bool` | `false` | Deploy the `workspace_nodepools` entry with alias `gpu` |
-| nvidia_device_plugin_version | `string` | `0.20.1` | Version of the NVIDIA device plugin chart (the template installs it when any pool entry sets `accelerator = "nvidia"`) |
+| nvidia_device_plugin_version | `string` | See preset | Version of the NVIDIA device plugin chart (the template installs it when any pool entry sets `accelerator = "nvidia"`) |
 
 ## Outputs
 

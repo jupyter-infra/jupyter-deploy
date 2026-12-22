@@ -27,8 +27,6 @@ MANDATORY_TEMPLATE_STRPATHS: list[str] = [
     "charts/github-rbac/Chart.yaml",
     "charts/fsx-scaffold/Chart.yaml",
     "charts/workspace-isolation/Chart.yaml",
-    # Existence only — its version is deliberately decoupled from the template
-    # version (see CHART_DIRS), so it does not belong there.
     "charts/karpenter-nodepools/Chart.yaml",
 ]
 
@@ -37,6 +35,7 @@ CHART_DIRS: list[str] = [
     "charts/github-rbac",
     "charts/fsx-scaffold",
     "charts/workspace-isolation",
+    "charts/karpenter-nodepools",
 ]
 
 

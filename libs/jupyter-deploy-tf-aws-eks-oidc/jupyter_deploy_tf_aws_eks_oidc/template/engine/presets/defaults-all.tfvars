@@ -15,11 +15,11 @@ workspace_router_chart_oci       = "oci://ghcr.io/jupyter-infra/charts/jupyter-k
 workspace_router_chart_version   = "0.3.4"
 traefik_crd_chart_version        = "1.15.0"
 
-cluster_autoscaler_chart_version = "9.60.0"
+cluster_autoscaler_chart_version = "9.61.0"
 
 enable_component_logging     = true
 component_log_retention_days = 7
-fluentbit_chart_version      = "0.2.0"
+fluentbit_chart_version      = "0.2.1"
 
 workspaces_idle_shutdown_enabled         = true
 workspaces_idle_shutdown_timeout_default = 60
@@ -27,13 +27,13 @@ workspaces_idle_shutdown_timeout_min     = 15
 workspaces_idle_shutdown_timeout_max     = 480
 workspace_app_jupyterlab_use             = true
 workspace_app_jupyterlab_app_type        = "jupyterlab"
-workspace_app_jupyterlab_image_name      = "jupyterlab-v0.4.4"
+workspace_app_jupyterlab_image_name      = "jupyterlab-v0.5.0"
 workspace_app_jupyterlab_image_build     = "v1"
-workspace_app_claude_code_version        = "2.1.312"
-workspace_app_codex_version              = "0.166.0"
-workspace_app_vscode_image_name          = "vscode-v0.4.4"
+workspace_app_claude_code_version        = "2.1.355"
+workspace_app_codex_version              = "0.179.0"
+workspace_app_vscode_image_name          = "vscode-v0.5.0"
 workspace_app_vscode_image_build         = "v1"
-workspace_app_ws_proxy_image_name        = "ws-proxy-v0.4.4"
+workspace_app_ws_proxy_image_name        = "ws-proxy-v0.5.0"
 workspace_app_ws_proxy_image_build       = "v1"
 workspace_bedrock_enabled                = true
 workspace_bedrock_inference_scope        = "geo"
@@ -49,9 +49,9 @@ platform_disk_size_gb   = 50
 platform_min_size       = 2
 platform_max_size       = 3
 
-karpenter_version  = "1.15.1"
-keda_version       = "2.21.0"
-prometheus_version = "29.40.0"
+karpenter_version  = "1.15.5"
+keda_version       = "2.21.2"
+prometheus_version = "31.3.1"
 
 routing_max_cpu    = "32"
 routing_max_memory = "128Gi"
@@ -155,4 +155,4 @@ workspace_volumes_s3_external                  = []
 enable_default_gpu_pool                        = false
 enable_shared_workspaces                       = true
 enable_default_vscode_app                      = false
-nvidia_device_plugin_version                   = "0.20.1"
+nvidia_device_plugin_version                   = "0.20.2"
