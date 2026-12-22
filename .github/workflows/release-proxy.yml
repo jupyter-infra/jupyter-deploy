@@ -175,6 +175,7 @@ jobs:
       - name: List build artifacts
         run: ls -la dist/
 
+      # Not uv publish either: same client for both indexes (see the Test PyPI step above).
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
 
