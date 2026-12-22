@@ -42,7 +42,7 @@ jd config
 jd up
 ```
 
-> When `create_review_resources = true`, the run role's trust depends on the mode. With `review_trust_workflow_refs` set, the role also requires the OIDC `job_workflow_ref` claim to match a pinned reusable workflow, so only that workflow as committed on its pinned ref can assume the role, from any repo in the org. That extends the caller set to every repo in the org: enable it only if every org repo admin may spend the run role's capabilities (image pull, Bedrock invocation), since a repo's own `review` environment and `REVIEW_*` variables are under its admins' control; the workflow validates caller configuration and fails closed on malformed values. With only `review_repos`, trust rests on the environment claim alone, which only proves a job declared the environment, not that the workflow was trusted. In both modes each consumer repo's `review` environment MUST have protection rules (required reviewers and/or restricted branches/tags); without them a malicious PR could assume the run role on its own terms.
+> When `create_review_resources = true`, the run role trusts the `review` environment of each repository in `review_repos`. The environment only proves that a job declared it, not which workflow runs: any workflow on any branch of a listed repository can declare it. Set `review_trust_workflow_refs` to the review workflow (`jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@refs/heads/main`) so that a job can assume the role only while it runs that file at that ref. Without it, the `review` environment of each listed repository must have protection rules (required reviewers and/or restricted branches/tags). `review_repos = ["*"]` trusts every repository of the organization and plans only together with `review_trust_workflow_refs`; the calling repository then supplies the `REVIEW_*` variables, which the workflow validates, failing closed on malformed values.
 
 ### Inspect outputs
 ```bash
@@ -146,6 +146,7 @@ This project:
 | iam_managed_policies_release | `list(string)` | `["AdministratorAccess"]` | AWS managed policy names to attach to the release role |
 | maintainer_roles | `list(string)` | `["Admin"]` | IAM role names that may manage all secrets |
 | create_oidc_provider | `bool` | `true` | Whether to create the GitHub Actions OIDC provider (account-wide singleton) |
+| github_org_id | `string` | `""` | Numeric id of the GitHub organization; needed to trust repositories created, renamed or transferred after 2026-07-15 |
 | github_bot_account_email | `string` | Required | Email address of the GitHub bot account (stored in SSM Parameter Store) |
 | github_bot_account_password | `string` | Required (sensitive) | Password for the GitHub bot account |
 | github_bot_account_recovery_codes | `string` | Required (sensitive) | Recovery codes for the GitHub bot account |
@@ -155,8 +156,8 @@ This project:
 | test_results_bucket_prefix | `string` | `jd-ci-e2e-results` | Prefix for the S3 bucket that stores E2E test results (3-28 chars) |
 | create_review_resources | `bool` | `false` | Whether to create the roborev review resources (ECR repo + publish/run roles); off for CI-only deployments |
 | publish_repo | `string` | `jupyter-deploy` | GitHub repo that builds and pushes the review image (used when create_review_resources is true) |
-| review_repos | `list(string)` | `[]` | GitHub repos that run reviews (used when create_review_resources is true and review_trust_workflow_refs is empty) |
-| review_trust_workflow_refs | `list(string)` | `[]` | Reusable-workflow refs the run role trusts via the OIDC `job_workflow_ref` claim; when set, replaces the review_repos allowlist with org-wide sub + workflow pin |
+| review_repos | `list(string)` | `[]` | GitHub repos that run reviews (used when create_review_resources is true); `["*"]` for every repo of the organization, which requires review_trust_workflow_refs |
+| review_trust_workflow_refs | `list(string)` | `[]` | Workflow files allowed to assume the run role, matched against the OIDC `job_workflow_ref` claim in addition to review_repos |
 | bedrock_inference_profile_ids | `list(string)` | `["us.anthropic.claude-*"]` | Inference profiles the run role may invoke; region and account are filled in |
 | bedrock_foundation_model_arns | `list(string)` | `["arn:aws:bedrock:us-*::foundation-model/anthropic.claude-*"]` | Foundation-model ARNs the run role may invoke (AWS-owned, no account) |
 | review_resource_prefix | `string` | `jupyter-infra-review` | Naming prefix for the review ECR repo and IAM roles |

@@ -18,6 +18,12 @@ variable "github_org" {
   type        = string
 }
 
+variable "github_org_id" {
+  description = "Numeric id of the GitHub organization. Empty trusts the name-only subject of older repositories alone."
+  type        = string
+  default     = ""
+}
+
 variable "github_repo" {
   description = "GitHub repository name for single-repo trust. For multi-repo trust, use github_repos instead."
   type        = string
@@ -25,7 +31,7 @@ variable "github_repo" {
 }
 
 variable "github_repos" {
-  description = "GitHub repository names for multi-repo trust. When non-empty, takes precedence over github_repo."
+  description = "GitHub repository names for multi-repo trust. When non-empty, takes precedence over github_repo. A name with a wildcard (\"*\" for every repository of the organization) requires oidc_job_workflow_refs."
   type        = list(string)
   default     = []
 }
@@ -45,10 +51,10 @@ variable "oidc_trust_subject" {
 
 variable "oidc_job_workflow_refs" {
   description = <<-EOT
-    job_workflow_ref claim patterns for the OIDC trust policy. When non-empty,
-    the role can only be assumed by a job running one of these reusable
-    workflows (in addition to the sub match), so trust follows the pinned
-    workflow file rather than the repo list alone.
+    Workflow files allowed to assume the role, matched against the OIDC
+    job_workflow_ref claim in addition to the subject. A job in a reusable
+    workflow presents that workflow's file and ref, any other job its own
+    workflow file. Empty leaves the subject as the only condition.
 
     Example: ["jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@refs/heads/main"]
   EOT
