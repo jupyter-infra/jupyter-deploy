@@ -146,6 +146,7 @@ This project:
 | iam_managed_policies_release | `list(string)` | `["AdministratorAccess"]` | AWS managed policy names to attach to the release role |
 | maintainer_roles | `list(string)` | `["Admin"]` | IAM role names that may manage all secrets |
 | create_oidc_provider | `bool` | `true` | Whether to create the GitHub Actions OIDC provider (account-wide singleton) |
+| github_org_id | `string` | `""` | Numeric id of the GitHub organization; needed to trust repositories created, renamed or transferred after 2026-07-15 |
 | github_bot_account_email | `string` | Required | Email address of the GitHub bot account (stored in SSM Parameter Store) |
 | github_bot_account_password | `string` | Required (sensitive) | Password for the GitHub bot account |
 | github_bot_account_recovery_codes | `string` | Required (sensitive) | Recovery codes for the GitHub bot account |

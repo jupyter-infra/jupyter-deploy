@@ -19,6 +19,27 @@ variable "github_org" {
   type        = string
 }
 
+variable "github_org_id" {
+  description = <<-EOT
+    Numeric id of the GitHub organization (gh api orgs/<github_org> --jq .id).
+
+    Repositories created, renamed or transferred after 2026-07-15 send an OIDC
+    subject that carries the organization and repository ids:
+    repo:<github_org>@<github_org_id>/<github_repo>@<repo-id>:environment:<env>
+    The roles trust that subject only when this id is set, and then also
+    require the repository_owner_id claim of every token to match it. Leave
+    empty to trust the name-only subject of older repositories alone.
+
+    Example: "123456"
+  EOT
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9]*$", var.github_org_id))
+    error_message = "The github_org_id value must be the numeric id of the organization, or empty."
+  }
+}
+
 variable "github_repo" {
   description = <<-EOT
     GitHub repository name for the OIDC trust policy.

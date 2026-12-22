@@ -121,6 +121,7 @@ module "role_review_publish" {
   oidc_provider_arn  = local.oidc_provider_arn
   oidc_provider_url  = local.oidc_provider_url
   github_org         = var.github_org
+  github_org_id      = var.github_org_id
   github_repos       = [var.publish_repo]
   oidc_trust_subject = "environment:review"
   policy_arns        = [aws_iam_policy.review_publish[0].arn]
@@ -136,6 +137,7 @@ module "role_review_run" {
   oidc_provider_arn  = local.oidc_provider_arn
   oidc_provider_url  = local.oidc_provider_url
   github_org         = var.github_org
+  github_org_id      = var.github_org_id
   github_repos       = var.review_repos
   oidc_trust_subject = "environment:review"
   policy_arns        = [aws_iam_policy.review_run[0].arn]

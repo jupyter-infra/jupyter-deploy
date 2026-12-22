@@ -1,6 +1,4 @@
 locals {
-  # Single-repo callers pass github_repo; multi-repo callers pass github_repos.
-  trust_repos          = length(var.github_repos) > 0 ? var.github_repos : [var.github_repo]
   attached_policy_arns = concat(var.managed_policy_arns, var.policy_arns)
 }
 
@@ -9,29 +7,7 @@ resource "aws_iam_role" "this" {
   name                 = var.role_name
   max_session_duration = 7200
 
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Principal = {
-          Federated = var.oidc_provider_arn
-        }
-        Action = "sts:AssumeRoleWithWebIdentity"
-        Condition = {
-          StringEquals = {
-            "${var.oidc_provider_url}:aud" = "sts.amazonaws.com"
-          }
-          StringLike = {
-            "${var.oidc_provider_url}:sub" = [
-              for repo in local.trust_repos :
-              "repo:${var.github_org}/${repo}:${var.oidc_trust_subject}"
-            ]
-          }
-        }
-      }
-    ]
-  })
+  assume_role_policy = local.assume_role_policy
 
   tags = merge(var.tags, {
     Name = var.role_name

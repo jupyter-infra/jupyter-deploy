@@ -18,6 +18,12 @@ variable "github_org" {
   type        = string
 }
 
+variable "github_org_id" {
+  description = "Numeric id of the GitHub organization. Empty trusts the name-only subject of older repositories alone."
+  type        = string
+  default     = ""
+}
+
 variable "github_repo" {
   description = "GitHub repository name for single-repo trust. For multi-repo trust, use github_repos instead."
   type        = string
