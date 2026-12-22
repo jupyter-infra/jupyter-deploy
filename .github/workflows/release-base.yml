@@ -100,10 +100,12 @@ jobs:
 
       - name: Wait for Test PyPI availability
         run: |
-          url="https://test.pypi.org/pypi/${PKG_NAME}/${VERSION}/json"
-          echo "Polling ${url}"
+          # Poll the simple index that uv reads, not the JSON API: the JSON API goes green first.
+          url="https://test.pypi.org/simple/${PKG_NAME}/"
+          wheel="${PKG_NAME//-/_}-${VERSION}-"
+          echo "Polling ${url} for ${wheel}*.whl"
           for i in $(seq 1 20); do
-            if curl -fsS -o /dev/null "${url}"; then
+            if curl -fsS -H "Cache-Control: no-cache" "${url}" | grep -qF "${wheel}"; then
               echo "${PKG_NAME}==${VERSION} is available on Test PyPI"
               exit 0
             fi
@@ -117,8 +119,9 @@ jobs:
         run: |
           set -o pipefail
           uv venv
-          for i in 1 2; do
-            if uv pip install \
+          # --refresh: a retry must not re-read uv's cached (stale) index page.
+          for i in $(seq 1 5); do
+            if uv pip install --refresh \
               --extra-index-url https://test.pypi.org/simple/ \
               --index-strategy unsafe-best-match \
               ${{ env.PKG_NAME }}==${{ env.VERSION }} 2>&1 | tee /tmp/install.log; then
@@ -128,10 +131,10 @@ jobs:
               echo "::error::Install failed with non-transient error"
               exit 1
             fi
-            echo "Attempt ${i}/2 failed (package not yet installable), retrying in 60s..."
+            echo "Attempt ${i}/5 failed (package not yet installable), retrying in 60s..."
             sleep 60
           done
-          echo "::error::Test PyPI install failed after 2 attempts"
+          echo "::error::Test PyPI install failed after 5 attempts"
           exit 1
 
   e2e-base-release:
