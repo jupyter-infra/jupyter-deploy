@@ -83,7 +83,7 @@ class TestWorkspaceDefaultsFixtureEntries(unittest.TestCase):
     FIXTURES: ClassVar[dict[str, list[str]]] = {
         "values_workspace_defaults_two_templates.yaml": ["jupyterlab", "jupyterlab-gpu"],
         "values_workspace_defaults_custom_pool.yaml": ["jupyterlab", "jupyterlab-gpu-p"],
-        "values_workspace_defaults_remote_access.yaml": ["jupyterlab", "vscode"],
+        "values_workspace_defaults_remote_access.yaml": ["jupyterlab", "vscode", "kirocrew"],
         "values_workspace_defaults_shared.yaml": ["jupyterlab", "jupyterlab-shared"],
     }
 
@@ -560,11 +560,13 @@ class TestWorkspaceDefaultsMultiNamespaceRender(unittest.TestCase):
 
 @SKIP_WITHOUT_HELM
 class TestWorkspaceDefaultsRemoteAccessRender(unittest.TestCase):
-    """With remote access on, the vscode card renders beside jupyterlab and the router may reach the sidecar port."""
+    """With remote access on, the vscode and kirocrew cards render beside jupyterlab and the router may reach the
+    sidecar port."""
 
     rendered: ClassVar[str]
     templates: ClassVar[list[dict[str, Any]]]
     vscode: ClassVar[dict[str, Any]]
+    kirocrew: ClassVar[dict[str, Any]]
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -573,6 +575,7 @@ class TestWorkspaceDefaultsRemoteAccessRender(unittest.TestCase):
         )
         cls.templates = workspace_template_docs(cls.rendered)
         cls.vscode = next(doc for doc in cls.templates if doc["metadata"]["name"] == "vscode")
+        cls.kirocrew = next(doc for doc in cls.templates if doc["metadata"]["name"] == "kirocrew")
 
     def test_vscode_template_references_the_websocket_strategy(self) -> None:
         self.assertEqual(
@@ -595,6 +598,38 @@ class TestWorkspaceDefaultsRemoteAccessRender(unittest.TestCase):
     def test_vscode_template_carries_no_idle_policy(self) -> None:
         self.assertNotIn("defaultIdleShutdown", self.vscode["spec"])
         self.assertNotIn("idleShutdownOverrides", self.vscode["spec"])
+
+    def test_vscode_template_starts_the_image_with_its_entrypoint(self) -> None:
+        self.assertNotIn("defaultContainerConfig", self.vscode["spec"])
+
+    def test_kirocrew_template_starts_the_vscode_image_with_its_own_command(self) -> None:
+        self.assertEqual(self.kirocrew["spec"]["defaultImage"], self.vscode["spec"]["defaultImage"])
+        self.assertEqual(
+            self.kirocrew["spec"]["defaultContainerConfig"],
+            {
+                "command": [
+                    "/usr/bin/tini",
+                    "--",
+                    "/usr/local/bin/workspace-entrypoint.sh",
+                    "/usr/local/bin/kirocrew-start.py",
+                    "/usr/local/bin/remote-access-server",
+                    "--port",
+                    "2222",
+                ]
+            },
+        )
+
+    def test_kirocrew_template_differs_from_vscode_in_command_size_and_copy_only(self) -> None:
+        """The gateway is reached through the SSH connection: no port, strategy or probe of its own."""
+        differing = {
+            key
+            for key in self.kirocrew["spec"].keys() | self.vscode["spec"].keys()
+            if self.kirocrew["spec"].get(key) != self.vscode["spec"].get(key)
+        }
+        self.assertEqual(
+            differing,
+            {"appType", "displayName", "description", "defaultContainerConfig", "defaultResources", "resourceBounds"},
+        )
 
     def test_network_policy_admits_the_sidecar_port_from_the_traefik_pods_only(self) -> None:
         policies = [

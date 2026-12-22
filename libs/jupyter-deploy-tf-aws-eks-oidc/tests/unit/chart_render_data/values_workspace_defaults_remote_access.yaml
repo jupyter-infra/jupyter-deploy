@@ -1,8 +1,10 @@
-# The enable_default_vscode_app render: the two base cards of workspaces.tf in one
-# namespace (jupyterlab as in values_workspace_defaults_default.yaml, vscode from
-# vscode_app in workspace_remote_access.tf, its readiness an exec probe) and the
-# sidecar port on the router's ingress rule. Keep in sync with workspace_base_cards,
-# vscode_app and workspace_ingress_router_ports.
+# The enable_default_vscode_app and enable_default_kirocrew_app render: the three base
+# cards of workspaces.tf in one namespace (jupyterlab as in
+# values_workspace_defaults_default.yaml; vscode from vscode_app in
+# workspace_remote_access.tf, its readiness an exec probe; kirocrew from kirocrew_app, the
+# vscode card with a command of its own) and the sidecar port on the router's ingress
+# rule. Keep in sync with workspace_base_cards, vscode_app, kirocrew_app and
+# workspace_ingress_router_ports.
 workspaceTemplates:
   - name: jupyterlab
     namespace: default
@@ -89,6 +91,54 @@ workspaceTemplates:
       periodSeconds: 3
       failureThreshold: 30
     idleShutdown: null
+    containerConfig: null
+  - name: kirocrew
+    namespace: default
+    isDefault: "false"
+    displayName: Kiro Crew
+    description: "Workspace for the Kiro Crew desktop app over SSH, with persistent EBS storage"
+    imageUri: docker.io/test/vscode:latest
+    appType: kirocrew
+    accessStrategy: websocket-access-strategy
+    accessType: OwnerOnly
+    ownershipType: OwnerOnly
+    storageClassName: ebs-sc
+    defaultResources:
+      requests:
+        cpu: "1"
+        memory: "4Gi"
+      limits:
+        cpu: "4"
+        memory: "8Gi"
+    resourceBounds:
+      cpu:
+        min: "100m"
+        max: "8"
+      memory:
+        min: "4Gi"
+        max: "32Gi"
+    nodeSelector:
+      jupyter-deploy/role: workspaces
+    tolerations:
+      - key: jupyter-deploy/role
+        operator: Equal
+        value: workspaces
+        effect: NoSchedule
+    readinessProbe:
+      command: ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/2222"]
+      initialDelaySeconds: 2
+      periodSeconds: 3
+      failureThreshold: 30
+    idleShutdown: null
+    containerConfig:
+      command:
+        - /usr/bin/tini
+        - --
+        - /usr/local/bin/workspace-entrypoint.sh
+        - /usr/local/bin/kirocrew-start.py
+        - /usr/local/bin/remote-access-server
+        - --port
+        - "2222"
 networkPolicy:
   routerPodLabels:
     app: traefik

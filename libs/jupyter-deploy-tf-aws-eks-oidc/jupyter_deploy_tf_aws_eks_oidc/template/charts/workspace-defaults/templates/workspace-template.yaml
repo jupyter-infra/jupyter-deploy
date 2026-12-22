@@ -13,6 +13,11 @@ spec:
   description: {{ .description | quote }}
   defaultImage: {{ .imageUri }}
   appType: {{ .appType }}
+  {{- with .containerConfig }}
+  # The command the card starts its image with, in place of the image's entrypoint.
+  defaultContainerConfig:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   # Every card pins its sharing types and security contexts: a workspace can neither
   # change who reaches it nor run with a security context of its own (e.g. privileged).
   defaultAccessType: {{ .accessType }}
