@@ -319,8 +319,9 @@ jobs:
 
       # Always close out the pending status, even if fetch/review failed or the
       # run was cancelled, so no PR is left with a dangling "review running".
+      # Without a resolved head there is no commit to report on.
       - name: Report status
-        if: always() && steps.pr.outputs.skip != 'true' && !inputs.smoke
+        if: always() && steps.pr.outputs.head != '' && !inputs.smoke
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
