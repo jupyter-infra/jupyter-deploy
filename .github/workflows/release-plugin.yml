@@ -90,6 +90,10 @@ jobs:
         uses: astral-sh/setup-uv@v3
 
       - name: Publish to Test PyPI
+        # TEMPORARY DEBUG (Test PyPI 406) — revert before merge: off main, trace uv's upload,
+        # which logs the response status and headers (the authorization header is redacted).
+        env:
+          RUST_LOG: ${{ github.ref != 'refs/heads/main' && 'uv_publish=trace' || '' }}
         run: |
           uv publish \
             --publish-url https://test.pypi.org/legacy/ \
