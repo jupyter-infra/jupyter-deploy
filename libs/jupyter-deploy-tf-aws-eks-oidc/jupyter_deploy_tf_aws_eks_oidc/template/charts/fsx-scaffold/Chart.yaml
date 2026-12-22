@@ -6,6 +6,6 @@
 # set by scripts/upgrade_eks_oidc_template_version.py.
 apiVersion: v2
 name: fsx-scaffold
-version: 0.4.4
+version: 0.5.0
 description: One-off Job creating the FSx for Lustre volume roots and namespace directories
 type: application
