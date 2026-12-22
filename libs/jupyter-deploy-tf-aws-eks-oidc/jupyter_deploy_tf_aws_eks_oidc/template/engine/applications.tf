@@ -43,8 +43,9 @@ module "app_jupyterlab" {
 
 # The VS Code workspace image (workspace_remote_access.tf): the jupyterlab image's
 # base and coding agents, with the SSH server as the main process instead of JupyterLab.
+# Kiro Crew cards run it too.
 module "app_vscode" {
-  count  = local.workspace_vscode_enabled ? 1 : 0
+  count  = local.workspace_remote_access_enabled ? 1 : 0
   source = "./modules/application"
 
   name                 = "vscode"
@@ -64,10 +65,10 @@ module "app_vscode" {
   depends_on = [module.eks_cluster]
 }
 
-# The ws-proxy sidecar copy that VS Code workspace pods run beside the workspace container,
-# built from the digest workspace_remote_access.tf pins.
+# The ws-proxy sidecar copy that VS Code and Kiro Crew workspace pods run beside the
+# workspace container, built from the digest workspace_remote_access.tf pins.
 module "app_ws_proxy" {
-  count  = local.workspace_vscode_enabled ? 1 : 0
+  count  = local.workspace_remote_access_enabled ? 1 : 0
   source = "./modules/application"
 
   name                 = "ws-proxy"

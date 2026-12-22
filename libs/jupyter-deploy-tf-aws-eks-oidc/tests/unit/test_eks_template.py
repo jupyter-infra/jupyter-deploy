@@ -1,6 +1,7 @@
 """Tests for the template module."""
 
 import filecmp
+import json
 import re
 import tomllib
 import unittest
@@ -92,6 +93,69 @@ def test_vscode_ssh_server_listens_on_the_port_the_template_probes() -> None:
     probed = re.search(r"remote_access_ssh_port\s*=\s*(\d+)", remote_access_tf)
     assert probed is not None
     assert listens_on.group(1) == probed.group(1)
+
+
+def _kirocrew_card_command() -> list[str]:
+    """The command of the Kiro Crew card in workspace_remote_access.tf, with the SSH port it refers to."""
+    remote_access_tf = (TEMPLATE_PATH / "engine" / "workspace_remote_access.tf").read_text()
+    block = re.search(r"kirocrew_app = .*?containerConfig = \{\s*command = \[(.*?)\]", remote_access_tf, re.S)
+    assert block is not None, "kirocrew_app must set containerConfig.command"
+    port = re.search(r"remote_access_ssh_port\s*=\s*(\d+)", remote_access_tf)
+    assert port is not None
+    elements = [element.strip() for element in block.group(1).split(",") if element.strip()]
+    return [
+        port.group(1) if element == "tostring(local.remote_access_ssh_port)" else element.strip('"')
+        for element in elements
+    ]
+
+
+def test_kirocrew_card_starts_the_ssh_server_the_way_the_vscode_image_does() -> None:
+    """The card replaces the image's entrypoint: tini, the same entrypoint, the start script, the same server."""
+    dockerfile = (TEMPLATE_PATH / "applications" / "vscode" / "Dockerfile").read_text()
+    entrypoint = re.search(r"^ENTRYPOINT (\[.*\])$", dockerfile, re.M)
+    assert entrypoint is not None
+    image_command: list[str] = json.loads(entrypoint.group(1))
+
+    assert _kirocrew_card_command() == [
+        "/usr/bin/tini",
+        "--",
+        image_command[0],
+        "/usr/local/bin/kirocrew-start.py",
+        *image_command[1:],
+    ]
+
+
+def test_vscode_image_installs_what_the_kirocrew_card_starts() -> None:
+    dockerfile = (TEMPLATE_PATH / "applications" / "vscode" / "Dockerfile").read_text()
+    installed = re.search(r"apt-get install -y --no-install-recommends ([a-z0-9 -]+)", dockerfile)
+    assert installed is not None
+    # tini is the first process; openssl verifies the signature of the Kiro Crew release.
+    assert {"tini", "openssl"} <= set(installed.group(1).split())
+    assert re.search(r"^COPY .*\bkirocrew-start\.py /usr/local/bin/$", dockerfile, re.M)
+    assert re.search(r"chmod \+x .*/usr/local/bin/kirocrew-start\.py", dockerfile)
+
+    start_script = (TEMPLATE_PATH / "applications" / "vscode" / "kirocrew-start.py").read_text()
+    installer = re.search(r'^INSTALL_COMMAND = \["([^"]+)"\]$', start_script, re.M)
+    assert installer is not None
+    assert f"> /usr/local/bin/{installer.group(1)}" in dockerfile, "the image must install the command the script runs"
+
+
+def test_kirocrew_installer_is_pinned_to_a_release_and_checked() -> None:
+    """The installer comes from the release tag, since the copy the download site serves changes between releases."""
+    dockerfile = (TEMPLATE_PATH / "applications" / "vscode" / "Dockerfile").read_text()
+    assert re.search(r"^ARG KIROCREW_VERSION=\d+\.\d+\.\d+$", dockerfile, re.M)
+    assert re.search(r"^ARG KIROCREW_INSTALLER_SHA256=[0-9a-f]{64}$", dockerfile, re.M)
+    assert "https://raw.githubusercontent.com/kirodotdev/KiroCrew/v${KIROCREW_VERSION}/cli.sh" in dockerfile
+    assert 'echo "${KIROCREW_INSTALLER_SHA256}  /opt/kirocrew/cli.sh" | sha256sum -c -' in dockerfile
+    assert "cli.sh --version %s" in dockerfile, "the installer must install the pinned release"
+
+
+def test_kirocrew_chart_fixture_carries_the_command_of_the_card() -> None:
+    fixture = yaml.safe_load(
+        (Path(__file__).parent / "chart_render_data" / "values_workspace_defaults_remote_access.yaml").read_text()
+    )
+    card = next(entry for entry in fixture["workspaceTemplates"] if entry["name"] == "kirocrew")
+    assert card["containerConfig"]["command"] == _kirocrew_card_command()
 
 
 def test_chart_versions_match_template_version() -> None:

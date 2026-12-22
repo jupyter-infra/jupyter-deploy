@@ -6,9 +6,13 @@ locals {
   # The card with alias jupyterlab: the default card of every namespace
   # (workspace_builtin_validations.tf).
   workspace_default_card = lookup(local.workspace_builtin_cards, "jupyterlab", "")
-  # Remote access (images, WebSocket strategy, token signing) exists while a pool lists a
-  # VS Code card: a card no pool lists is dormant, so the preset's VS Code cards build nothing.
-  workspace_vscode_enabled = anytrue([for b in values(local.workspace_template_bindings) : b.app == "vscode"])
+  # The apps reached over SSH, which run the VS Code image.
+  workspace_remote_access_apps = ["vscode", "kirocrew"]
+  # Remote access (images, WebSocket strategy, token signing) exists while a pool lists a card
+  # of one of them: a card no pool lists is dormant, so the preset's cards build nothing.
+  workspace_remote_access_enabled = anytrue([
+    for b in values(local.workspace_template_bindings) : contains(local.workspace_remote_access_apps, b.app)
+  ])
   # The sharing types each workspace_templates access value pins on its workspaces.
   workspace_access_types = {
     private = { accessType = "OwnerOnly", ownershipType = "OwnerOnly" }
@@ -17,7 +21,7 @@ locals {
   workspace_app_port = 8888
   # Ports the workspace-ingress NetworkPolicy admits: the application port from the
   # Traefik pods and the operator namespace, plus the remote access sidecar's from the Traefik pods.
-  workspace_ingress_router_ports   = concat([local.workspace_app_port], local.workspace_vscode_enabled ? [local.remote_access_sidecar_port] : [])
+  workspace_ingress_router_ports   = concat([local.workspace_app_port], local.workspace_remote_access_enabled ? [local.remote_access_sidecar_port] : [])
   workspace_ingress_operator_ports = [local.workspace_app_port]
   # Labels the aws-oidc chart sets on its Traefik Deployment; the router namespace's other
   # components (web app, Authmiddleware, oauth2-proxy, Dex) never reach workspace pods.
@@ -291,7 +295,7 @@ check "workspace_namespaces_cover_allowed_teams" {
 # device is advertised.
 locals {
   # Per-application card values; a config picks one through its app key.
-  # workspace_remote_access.tf holds the vscode entry.
+  # workspace_remote_access.tf holds the vscode and kirocrew entries.
   workspace_apps = {
     jupyterlab = {
       displayName    = "JupyterLab"
@@ -310,8 +314,11 @@ locals {
       readinessProbe = { port = local.workspace_app_port, initialDelaySeconds = 2, periodSeconds = 3, failureThreshold = 30 }
       # JupyterLab reports its last activity on /api/status.
       idleDetection = { path = "/api/status", port = local.workspace_app_port, responseBodyPath = "last_activity", format = "RFC3339" }
+      # The image's entrypoint.
+      containerConfig = null
     }
-    vscode = local.vscode_app
+    vscode   = local.vscode_app
+    kirocrew = local.kirocrew_app
   }
 
   # The deployment's idle policy around each app's activity report; null for an app
@@ -338,6 +345,7 @@ locals {
       defaultResources = a.defaultResources
       resourceBounds   = a.resourceBounds
       readinessProbe   = a.readinessProbe
+      containerConfig  = a.containerConfig
       # Bedrock client config (workspace_bedrock.tf); set in every namespace, as
       # the clients only lack credentials where Bedrock is off.
       baseEnv      = local.workspace_bedrock_env
@@ -909,7 +917,7 @@ locals {
   # The access strategies the router release owns, by the key the repair resources use.
   repaired_access_strategies = merge(
     { oauth = local.access_strategy_name },
-    local.workspace_vscode_enabled ? { websocket = local.remote_access_strategy_name } : {},
+    local.workspace_remote_access_enabled ? { websocket = local.remote_access_strategy_name } : {},
   )
 }
 
