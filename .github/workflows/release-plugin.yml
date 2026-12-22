@@ -26,15 +26,6 @@ jobs:
           python-version: '3.13'
           working-directory: '.'
 
-      # TEMPORARY DEBUG (Test PyPI 406) — revert before merge.
-      # Off main, publish a throwaway dev version so the debug run never consumes the release version.
-      - name: Use a dev version off main
-        if: github.ref != 'refs/heads/main'
-        run: |
-          cd libs/pytest-jupyter-deploy
-          sed -i '0,/^version = "\(.*\)"$/s//version = "\1.dev${{ github.run_number }}"/' pyproject.toml
-          grep -m1 '^version' pyproject.toml
-
       - name: Build package
         run: |
           cd libs/pytest-jupyter-deploy
@@ -151,8 +142,6 @@ jobs:
   prod-pypi-publish:
     name: Publish to PyPI
     needs: [test-pypi-install, build]
-    # TEMPORARY DEBUG (Test PyPI 406) — revert before merge: never publish to PyPI off main.
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       id-token: write
