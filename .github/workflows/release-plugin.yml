@@ -26,6 +26,15 @@ jobs:
           python-version: '3.13'
           working-directory: '.'
 
+      # TEMPORARY DEBUG (Test PyPI 406) — revert before merge.
+      # Off main, publish a throwaway dev version so the debug run never consumes the release version.
+      - name: Use a dev version off main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          cd libs/pytest-jupyter-deploy
+          sed -i '0,/^version = "\(.*\)"$/s//version = "\1.dev${{ github.run_number }}"/' pyproject.toml
+          grep -m1 '^version' pyproject.toml
+
       - name: Build package
         run: |
           cd libs/pytest-jupyter-deploy
@@ -87,6 +96,37 @@ jobs:
             --check-url https://test.pypi.org/simple \
             --trusted-publishing always
 
+      # TEMPORARY DEBUG (Test PyPI 406) — revert before merge.
+      # Replays the wheel upload with curl to capture the full response: status, headers, body.
+      - name: Debug the Test PyPI upload
+        if: failure() && github.ref != 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          aud=$(curl -fsS https://test.pypi.org/_/oidc/audience | jq -r .audience)
+          oidc=$(curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${aud}" | jq -r .value)
+          echo "::add-mask::${oidc}"
+          mint=$(curl -sS -w '\n%{http_code}' -X POST https://test.pypi.org/_/oidc/mint-token \
+            -d "{\"token\":\"${oidc}\"}")
+          echo "mint-token status: $(echo "$mint" | tail -1)"
+          token=$(echo "$mint" | head -1 | jq -r '.token // empty')
+          [ -n "$token" ] || { echo "$mint" | head -1 | jq 'del(.token)'; exit 1; }
+          echo "::add-mask::${token}"
+          wheel=$(ls dist/*.whl)
+          meta=$(unzip -p "$wheel" '*.dist-info/METADATA')
+          field() { echo "$meta" | sed -n "s/^$1: //p" | head -1; }
+          curl -sS -D headers.txt -o body.txt -w 'upload status: %{http_code}\n' \
+            -u "__token__:${token}" \
+            -F ":action=file_upload" -F protocol_version=1 \
+            -F "metadata_version=$(field Metadata-Version)" \
+            -F "name=$(field Name)" -F "version=$(field Version)" \
+            -F filetype=bdist_wheel -F pyversion=py3 \
+            -F "sha256_digest=$(sha256sum "$wheel" | cut -d' ' -f1)" \
+            -F "content=@${wheel}" \
+            https://test.pypi.org/legacy/
+          echo "--- response headers"; cat headers.txt
+          echo "--- response body"; head -c 2000 body.txt; echo
+
   test-pypi-install:
     name: Check installation of the Test PyPI build
     needs: [test-pypi-publish, build]
@@ -144,6 +184,8 @@ jobs:
   prod-pypi-publish:
     name: Publish to PyPI
     needs: [test-pypi-install, build]
+    # TEMPORARY DEBUG (Test PyPI 406) — revert before merge: never publish to PyPI off main.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       id-token: write
