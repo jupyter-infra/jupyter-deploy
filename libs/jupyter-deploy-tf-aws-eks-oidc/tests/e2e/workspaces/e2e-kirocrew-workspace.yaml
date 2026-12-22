@@ -1,0 +1,11 @@
+apiVersion: workspace.jupyter.org/v1alpha1
+kind: Workspace
+metadata:
+  name: e2e-kirocrew-workspace
+  namespace: default
+spec:
+  displayName: "E2E Kiro Crew Workspace"
+  desiredStatus: Running
+  # Resolves in the workspace's own namespace, which holds its own template copy.
+  templateRef:
+    name: kirocrew

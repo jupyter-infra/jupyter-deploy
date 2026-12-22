@@ -130,6 +130,24 @@ SIDECAR_CONTAINER = "ws-proxy"
 SIDECAR_PORT = 8080
 WORKSPACE_APP_PORT = 8888
 
+# Ordered mutating Kiro Crew cases (test_workspace_kirocrew) run as one enable_default_kirocrew_app
+# off->on->off window right after the remote-access one (40 to 45), with enable_default_vscode_app
+# off: a Kiro Crew card alone turns remote access on.
+ORDER_KIROCREW = 46
+KIROCREW_FLAG = "enable_default_kirocrew_app"
+KIROCREW_TEMPLATE_NAME = "kirocrew"
+KIROCREW_TEMPLATE_CONFIG = {
+    "name": KIROCREW_TEMPLATE_NAME,
+    "alias": "kirocrew",
+    "app": "kirocrew",
+    "display_name": "Kiro Crew",
+}
+KIROCREW_WORKSPACE = "e2e-kirocrew-workspace"
+# Where the Kiro Crew gateway listens, on the pod's loopback interface only.
+KIROCREW_GATEWAY_PORT = 5476
+# The apps reached over SSH: a card of one of them that a pool lists turns remote access on.
+REMOTE_ACCESS_APPS = ("vscode", "kirocrew")
+
 # Ordered mutating cases of the POSIX shared storage (test_workspace_shared_storage.py): one
 # window, after the remote-access modules, declaring volumes of every file system type at once.
 ORDER_SHARED_STORAGE = 50

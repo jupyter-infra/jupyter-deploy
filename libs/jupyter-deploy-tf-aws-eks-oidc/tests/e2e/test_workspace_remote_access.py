@@ -4,8 +4,8 @@ The cases run in order as one enable_default_vscode_app off->on->off window, eac
 plus jd up: the flag lists the preset's vscode card on the cpu pool, and the window also
 declares a pool-bound VS Code config (remote access exists while a pool lists a card with
 app = "vscode"). The window is CPU-only: enable_default_gpu_pool stays off, so no vscode-gpu
-card renders (test_workspace_remote_gpu covers it). A deployment with remote access or the GPU
-pool on has them turned off first, and
+card renders (test_workspace_remote_gpu covers it). A deployment with remote access (a VS Code or
+Kiro Crew card listed) or the GPU pool on has them turned off first, and
 remote_access_window restores the deployment's variables at the end, or if a case leaves them
 changed. One case maps two extra namespaces to show the card is offered only where listed; the
 restoring apply drops them.
@@ -44,6 +44,7 @@ from .constants import (
     DEFAULT_WORKSPACE_TEMPLATE,
     GPU_POOL_FLAG,
     IMPERSONATED_USER,
+    KIROCREW_FLAG,
     OPERATOR_NAMESPACE,
     ORDER_REMOTE_ACCESS,
     REMOTE_ACCESS_FLAG,
@@ -64,7 +65,7 @@ from .constants import (
     WORKSPACE_NAMESPACE,
     WORKSPACES_DIR,
 )
-from .overrides import offered_cards, pools_offering, with_cards, with_names, without_cards, without_names
+from .overrides import pools_offering, remote_access_off, remote_access_on, with_cards, with_names, without_cards
 
 pytestmark = [
     pytest.mark.mutating,
@@ -76,6 +77,7 @@ TEMPLATE_IN_USE_REFUSAL = "still used by live workspaces"
 # The variables the window rewrites: the flags, the cards, and the mapping that offers them.
 WINDOW_VARIABLES = [
     REMOTE_ACCESS_FLAG,
+    KIROCREW_FLAG,
     GPU_POOL_FLAG,
     "workspace_templates",
     "workspace_nodepools",
@@ -131,13 +133,6 @@ def _refused_by_config_or_up(e2e_deployment: EndToEndDeployment, overrides: dict
                     e2e_deployment.delete_override_value(key)
                 else:
                     e2e_deployment.update_override_value(key, value)
-
-
-def _vscode_on(e2e_deployment: EndToEndDeployment) -> bool:
-    """Whether a pool or the flag lists a card that runs VS Code, which turns remote access on."""
-    listed = offered_cards(e2e_deployment)
-    cards = e2e_deployment.get_list_of_maps_variable_value("workspace_templates")
-    return any(card.get("app") == "vscode" and card["name"] in listed for card in cards)
 
 
 def _assert_remote_access_images(e2e_deployment: EndToEndDeployment, *, built: bool, detail: str = "") -> None:
@@ -200,31 +195,11 @@ def _websocket_upgrade_status(url: str, token: str | None) -> int:
 def _window_open(e2e_deployment: EndToEndDeployment) -> bool:
     """Whether remote access is still on or the pool-bound config still configured, past the window's last case."""
     configs = e2e_deployment.get_list_of_maps_variable_value("workspace_templates")
-    return _vscode_on(e2e_deployment) or any(config["name"] == VSCODE_SMALL_TEMPLATE for config in configs)
+    return remote_access_on(e2e_deployment) or any(config["name"] == VSCODE_SMALL_TEMPLATE for config in configs)
 
 
 def _gpu_on(e2e_deployment: EndToEndDeployment) -> bool:
     return e2e_deployment.get_bool_variable_value(GPU_POOL_FLAG)
-
-
-def _remote_access_off(e2e_deployment: EndToEndDeployment) -> dict[str, Any]:
-    """The window variables CPU-only with the VS Code cards dormant: both flags off, unlisted everywhere."""
-    cards = e2e_deployment.get_list_of_maps_variable_value("workspace_templates")
-    names = [card["name"] for card in cards if card.get("app") == "vscode"]
-    overrides: dict[str, Any] = {
-        REMOTE_ACCESS_FLAG: False,
-        GPU_POOL_FLAG: False,
-        "workspace_nodepools": [
-            {**pool, "templates": without_names(pool["templates"], names)} if pool.get("templates") else pool
-            for pool in e2e_deployment.get_list_of_maps_variable_value("workspace_nodepools")
-        ],
-    }
-    namespaces = e2e_deployment.get_list_of_maps_variable_value("workspace_namespaces")
-    if namespaces:
-        overrides["workspace_namespaces"] = [
-            {**entry, "templates": without_names(entry.get("templates", ""), names)} for entry in namespaces
-        ]
-    return overrides
 
 
 @pytest.fixture(scope="module")
@@ -242,10 +217,10 @@ def remote_access_window(e2e_deployment: EndToEndDeployment) -> Generator[dict[s
     if namespaces and not any(entry["name"] == WORKSPACE_NAMESPACE for entry in namespaces):
         pytest.skip(f"the workspace_namespaces mapping has no {WORKSPACE_NAMESPACE} entry to offer the cards in")
     original = e2e_deployment.snapshot_overrides(WINDOW_VARIABLES)
-    started_on = _vscode_on(e2e_deployment) or _gpu_on(e2e_deployment)
+    started_on = remote_access_on(e2e_deployment) or _gpu_on(e2e_deployment)
     if started_on:
         try:
-            e2e_deployment.ensure_deployed_with_overrides(_remote_access_off(e2e_deployment))
+            e2e_deployment.ensure_deployed_with_overrides(remote_access_off(e2e_deployment))
         except JDCliError as e:
             for key, value in original.items():
                 if value is None:
