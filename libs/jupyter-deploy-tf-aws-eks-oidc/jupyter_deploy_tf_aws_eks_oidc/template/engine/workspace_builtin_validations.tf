@@ -1,10 +1,11 @@
 # Built-in aliases: a workspace_templates card or a workspace_nodepools entry names the
 # built-in role it plays with its alias key, and the flags (enable_shared_workspaces,
 # enable_default_vscode_app, enable_default_kirocrew_app, enable_default_gpu_pool) offer the
-# cards and pick the pools by alias, not by name. The deployer picks the aliases; the template checks that each
-# alias is known, used once, set on an entry of the kind it names, and present whenever
-# the flags need it. A card without an alias is a custom card, offered only where a pool
-# lists it by name; a pool without an alias is always deployed and gets no flag cards.
+# cards and pick the pools by alias, not by name. The deployer picks the aliases; the
+# template checks that each alias is known, used once, set on an entry of the kind it
+# names, and present whenever the flags need it. A card without an alias is a custom card,
+# offered only where a pool lists it by name; a pool without an alias is always deployed
+# and gets no flag cards.
 #
 # Reads the variables only, so the checks plan without a provider (tests/unit).
 locals {
