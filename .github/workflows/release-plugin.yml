@@ -113,19 +113,55 @@ jobs:
           [ -n "$token" ] || { echo "$mint" | head -1 | jq 'del(.token)'; exit 1; }
           echo "::add-mask::${token}"
           wheel=$(ls dist/*.whl)
-          meta=$(unzip -p "$wheel" '*.dist-info/METADATA')
-          field() { echo "$meta" | sed -n "s/^$1: //p" | head -1; }
-          curl -sS -D headers.txt -o body.txt -w 'upload status: %{http_code}\n' \
-            -u "__token__:${token}" \
-            -F ":action=file_upload" -F protocol_version=1 \
-            -F "metadata_version=$(field Metadata-Version)" \
-            -F "name=$(field Name)" -F "version=$(field Version)" \
-            -F filetype=bdist_wheel -F pyversion=py3 \
-            -F "sha256_digest=$(sha256sum "$wheel" | cut -d' ' -f1)" \
-            -F "content=@${wheel}" \
-            https://test.pypi.org/legacy/
-          echo "--- response headers"; cat headers.txt
-          echo "--- response body"; head -c 2000 body.txt; echo
+          # Two curl form configs from the wheel's METADATA: `minimal` (the fields the 200 replay
+          # sent) and `full` (every metadata field, as uv sends them, plus the description).
+          python3 - "$wheel" <<'EOF'
+          import email, hashlib, sys, zipfile
+          wheel = sys.argv[1]
+          with zipfile.ZipFile(wheel) as z:
+              raw = z.read(next(n for n in z.namelist() if n.endswith(".dist-info/METADATA")))
+          msg = email.message_from_bytes(raw)
+          data = open(wheel, "rb").read()
+          base = [
+              (":action", "file_upload"), ("protocol_version", "1"),
+              ("metadata_version", msg["Metadata-Version"]), ("name", msg["Name"]),
+              ("version", msg["Version"]), ("filetype", "bdist_wheel"), ("pyversion", "py3"),
+              ("sha256_digest", hashlib.sha256(data).hexdigest()),
+          ]
+          renamed = {"classifier": "classifiers", "project_url": "project_urls"}
+          skip = {"metadata_version", "name", "version"}
+          extra = [("blake2_256_digest", hashlib.blake2b(data, digest_size=32).hexdigest())]
+          for key, value in msg.items():
+              field = key.lower().replace("-", "_")
+              if field not in skip:
+                  extra.append((renamed.get(field, field), value))
+          extra.append(("description", msg.get_payload()))
+          def esc(v):
+              return v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "")
+          for name, fields in (("minimal", base), ("full", base + extra)):
+              with open(f"{name}.cfg", "w") as f:
+                  for k, v in fields:
+                      f.write(f'form-string = "{esc(k)}={esc(v)}"\n')
+                  f.write(f'form = "content=@{wheel}"\n')
+          print("full form fields:", sorted({k for k, _ in extra}))
+          EOF
+          uv_accept='application/json;q=0.9, text/plain;q=0.8, text/html;q=0.7'
+          uv_ua='uv/0.14.0 {"installer":{"name":"uv","version":"0.14.0"},"python":"3.13.11","implementation":{"name":"CPython","version":"3.13.11"},"distro":{"name":"Ubuntu","version":"24.04","id":"noble","libc":{"lib":"glibc","version":"2.39"}},"system":{"name":"Linux","release":"6.11.0-1018-azure"},"cpu":"x86_64","ci":true}'
+          # The first variant Test PyPI lets through uploads the wheel; every later variant then
+          # gets Warehouse's 400 "File already exists" unless it, too, trips the 406.
+          replay() {
+            local label=$1; shift
+            local code
+            code=$(curl -sS -D headers.txt -o body.txt -w '%{http_code}' \
+              -u "__token__:${token}" "$@" https://test.pypi.org/legacy/)
+            echo "=== ${label}: ${code}  server=$(grep -i '^server:' headers.txt | tr -d '\r' | cut -d' ' -f2-)  served-by=$(grep -i '^x-served-by:' headers.txt | tr -d '\r' | cut -d' ' -f2-)"
+            head -c 600 body.txt | tr -s '\n' ' '; echo
+          }
+          replay "accept"        -K minimal.cfg -H "Accept: ${uv_accept}"
+          replay "user-agent"    -K minimal.cfg -A "${uv_ua}"
+          replay "full-metadata" -K full.cfg
+          replay "all-three"     -K full.cfg -H "Accept: ${uv_accept}" -A "${uv_ua}"
+          replay "baseline"      -K minimal.cfg
 
   test-pypi-install:
     name: Check installation of the Test PyPI build
