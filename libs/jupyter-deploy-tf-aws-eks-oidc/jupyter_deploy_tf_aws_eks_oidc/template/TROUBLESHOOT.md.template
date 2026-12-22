@@ -204,7 +204,7 @@ jd up
 
 The reads then wait for the reinstalled operator, and resolve at plan again from the next run.
 Make no other change in that run: with the reads deferred, the plan cannot refuse a change that
-removes a volume or the VS Code infra still in use.
+removes a volume or the remote access infra (VS Code, Kiro Crew) still in use.
 
 
 ## A workspace does not start
@@ -230,6 +230,28 @@ it reports desired count 0 while the GPU pool is scaled to zero, which is idle,
 not failing.
 
 Workspaces created before version 0.5 keep `fsGroup: 1000` and fail to start under the POSIX identity: recreate them.
+
+## The Kiro Crew desktop app finds no gateway in a workspace
+
+A Kiro Crew workspace is `Running` as soon as its SSH server answers; the gateway follows once
+Kiro Crew is installed on the home volume, about a minute after the first start.
+
+```bash
+# the installer's and the gateway's output, with the start script's own lines ([kirocrew-start])
+jd server logs --name <workspace>
+
+# whether a gateway holds the port, and what Kiro Crew says about its install
+jd server exec --name <workspace> -- /home/jovyan/.local/bin/kirocrew gateway-pid
+jd server exec --name <workspace> -- /home/jovyan/.local/bin/kirocrew doctor
+```
+
+- **The installer keeps failing**: the workspace needs to reach the download hosts listed in the
+  Kiro Crew page of the template's documentation; the script tries again by itself, up to once a
+  minute.
+- **The gateway keeps ending**: install the pinned release again with `kirocrew-install` in a
+  terminal of the workspace. The gateway starts again by itself.
+- **Agent commands are refused**: Kiro Crew runs them in a sandbox made of user namespaces, and
+  refuses where a seccomp or AppArmor profile forbids those. `kirocrew doctor` names the backend.
 
 ## A workspace does not start after its card's volumes changed
 

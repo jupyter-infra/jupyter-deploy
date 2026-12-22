@@ -22,6 +22,8 @@ overrides:
 
 The flag adds the `vscode` card to the `workspace_nodepools` entry with alias `cpu`.
 Listing a card with `app: vscode` in a pool's `templates` turns VS Code on too, flag or not.
+A Kiro Crew card (`app: kirocrew`, see [Kiro Crew](kiro-crew.md)) runs the same image over the
+same connection, and turns remote access on the same way.
 
 The first apply builds the VS Code image and copies the `ws-proxy` sidecar image from the digest
 the template pins into the deployment's ECR, a few minutes in AWS CodeBuild. It also restarts the
@@ -124,5 +126,6 @@ overrides:
 
 Setting `enable_default_vscode_app` back to `false` removes the VS Code cards, the VS Code image and
 the WebSocket access strategy, unless a pool still lists a VS Code card by name; the cards stay
-declared in `workspace_templates`. Delete the VS Code workspaces first: `jd config` refuses to
+declared in `workspace_templates`. The image and the strategy also stay while a Kiro Crew card is on.
+Delete the VS Code workspaces first: `jd config` refuses to
 remove a template a live workspace still uses.
