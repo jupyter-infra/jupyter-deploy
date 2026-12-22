@@ -26,8 +26,10 @@ USER root
 # git for the editor and the coding agents' repo awareness; procps (ps) for the
 # Codex TUI, which tracks its background app-server by pid; curl for the editor's
 # download of its remote server on first connect (tar and libstdc++ come with the base).
+# openssl verifies the signature of the Kiro Crew release; tini is the first process
+# of a Kiro Crew card (kirocrew-start.py).
 RUN apt-get update && apt-get upgrade -y && \
-    apt-get install -y --no-install-recommends curl git procps && \
+    apt-get install -y --no-install-recommends curl git openssl procps tini && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 RUN useradd -m -s /bin/bash jovyan
@@ -50,8 +52,24 @@ RUN python3 /tmp/pick-codex-model.py "$CODEX_PROFILE_PREFIX" "$CODEX_MODEL_PATTE
     rm /tmp/pick-codex-model.py
 
 RUN chmod -R a+r /etc/claude-code /etc/codex
-COPY workspace-entrypoint.sh /usr/local/bin/
-RUN chmod +x /usr/local/bin/workspace-entrypoint.sh
+
+# Kiro Crew is not in the image: a Kiro Crew card installs this release onto its home volume
+# at its first start (kirocrew-start.py). kirocrew-install runs Kiro Crew's own installer,
+# which verifies the release's signed manifest and the SHA-256 of what it downloads. The
+# installer comes from the release tag and is checked here, as the copy the download site
+# serves changes between releases. Bump the version and the checksum together.
+ARG KIROCREW_VERSION=0.16.1
+ARG KIROCREW_INSTALLER_SHA256=fb6a8b9ff063d82d37a59ac1cad927b7007ebfcbd23a3869e4a31447406b5fb9
+RUN mkdir -p /opt/kirocrew && \
+    curl -fsSL -o /opt/kirocrew/cli.sh \
+      "https://raw.githubusercontent.com/kirodotdev/KiroCrew/v${KIROCREW_VERSION}/cli.sh" && \
+    echo "${KIROCREW_INSTALLER_SHA256}  /opt/kirocrew/cli.sh" | sha256sum -c - && \
+    printf '#!/bin/sh\nexec sh /opt/kirocrew/cli.sh --version %s "$@"\n' "${KIROCREW_VERSION}" \
+      > /usr/local/bin/kirocrew-install && \
+    chmod 0755 /usr/local/bin/kirocrew-install
+
+COPY workspace-entrypoint.sh kirocrew-start.py /usr/local/bin/
+RUN chmod +x /usr/local/bin/workspace-entrypoint.sh /usr/local/bin/kirocrew-start.py
 # The entrypoint names the uid the template assigns (see workspace-entrypoint.sh), so
 # every user may edit passwd and group. A name grants nothing, as the kernel checks
 # numeric ids only; the risk is a root entry with a known password followed by su.
