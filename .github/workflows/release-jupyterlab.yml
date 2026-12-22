@@ -82,9 +82,6 @@ jobs:
 
       - name: Setup UV
         uses: astral-sh/setup-uv@v3
-        with:
-          # Pinned: uv 0.14.0 uploads get a 406 from Test PyPI.
-          version: "0.13.13"
 
       - name: Publish to Test PyPI
         run: |
@@ -103,9 +100,6 @@ jobs:
     steps:
       - name: Setup UV
         uses: astral-sh/setup-uv@v3
-        with:
-          # Pinned: uv 0.14.0 uploads get a 406 from Test PyPI.
-          version: "0.13.13"
 
       - name: Wait for Test PyPI availability
         run: |
@@ -174,9 +168,6 @@ jobs:
 
       - name: Setup UV
         uses: astral-sh/setup-uv@v3
-        with:
-          # Pinned: uv 0.14.0 uploads get a 406 from Test PyPI.
-          version: "0.13.13"
 
       - name: Publish to PyPI
         run: |
