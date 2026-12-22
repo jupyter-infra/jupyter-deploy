@@ -153,6 +153,14 @@ class TestWorkflowShape(unittest.TestCase):
     def test_review_job_runs_in_the_environment_the_run_role_trusts(self) -> None:
         self.assertEqual(self.reusable["jobs"]["review"]["environment"], "review")
 
+    def test_actions_are_pinned_to_a_commit(self) -> None:
+        # The workflow holds a role session and a write token in every calling repository.
+        for name, job in self.reusable["jobs"].items():
+            for step in job["steps"]:
+                if "uses" in step:
+                    with self.subTest(job=name, action=step["uses"]):
+                        self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
+
     def test_step_scripts_take_their_values_from_the_environment(self) -> None:
         # An expression inside a script is pasted into it before the shell parses it.
         for name, job in self.reusable["jobs"].items():
