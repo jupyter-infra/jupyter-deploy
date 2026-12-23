@@ -92,7 +92,7 @@ class TestCodingAgentsImage(unittest.TestCase):
                 "CODEX_VERSION",
                 "CODEX_PROFILE_PREFIX",
                 "CODEX_MODEL_PATTERNS",
-                "CODEX_UNAVAILABLE_MODELS",
+                "CODEX_AVAILABLE_MODELS",
             }
             <= _list_keys(jupyter, "args")
         )
@@ -143,12 +143,12 @@ class TestPickCodexModel(unittest.TestCase):
         fake.chmod(0o755)
 
     def _run(
-        self, prefix: str, patterns: str, *extra: str, unavailable: str = "", reset: bool = True, **env: str
+        self, prefix: str, patterns: str, *extra: str, available: str = "", reset: bool = True, **env: str
     ) -> tuple[int, str, str]:
         if reset:
             self.config.write_text('model_provider = "amazon-bedrock-runtime"\nmodel = "@CODEX_MODEL@"\n')
         result = subprocess.run(
-            [sys.executable, "-I", str(self.SCRIPT), prefix, patterns, unavailable, str(self.config), *extra],
+            [sys.executable, "-I", str(self.SCRIPT), prefix, patterns, available, str(self.config), *extra],
             env={**os.environ, "PATH": f"{self.tmp}{os.pathsep}{os.environ['PATH']}", **env},
             capture_output=True,
             text=True,
@@ -209,17 +209,27 @@ class TestPickCodexModel(unittest.TestCase):
         _, cfg, _ = self._run("us", "openai.gpt-nullprio")
         self.assertIn('model = "us.openai.gpt-nullprio"', cfg)
 
-    def test_unavailable_models_are_skipped(self) -> None:
-        _, cfg, _ = self._run("us", "openai.gpt-*", unavailable="us.openai.gpt-5-codex")
+    def test_pick_is_the_best_ranked_available_model(self) -> None:
+        all_answered = "us.openai.gpt-5-codex,us.openai.gpt-5,us.openai.gpt-unranked,us.openai.gpt-nullprio"
+        _, cfg, _ = self._run("us", "openai.gpt-*", available=all_answered)
+        self.assertIn('model = "us.openai.gpt-5-codex"', cfg)
+        _, cfg, _ = self._run("us", "openai.gpt-*", available="us.openai.gpt-5,us.openai.gpt-nullprio")
         self.assertIn('model = "us.openai.gpt-5"', cfg)
-        _, cfg, _ = self._run("us", "openai.gpt-*", unavailable="us.openai.gpt-5-codex,us.openai.gpt-5")
+        _, cfg, _ = self._run("us", "openai.gpt-*", available="us.openai.gpt-nullprio,us.openai.gpt-unranked")
         # The unranked ones follow, in catalog order.
         self.assertIn('model = "us.openai.gpt-unranked"', cfg)
 
-    def test_all_unavailable_keeps_the_best_ranked(self) -> None:
-        # Codex cannot reach any of them: the best-ranked one at least names a real model.
-        rc, cfg, _ = self._run("us", "openai.gpt-5*", unavailable="us.openai.gpt-5-codex,us.openai.gpt-5")
+    def test_model_bedrock_does_not_list_is_never_picked(self) -> None:
+        # Retired from Bedrock (or not launched in the region): no profile, so never probed.
+        _, cfg, _ = self._run("us", "openai.gpt-*", available="us.openai.gpt-5,us.openai.gpt-other")
+        self.assertIn('model = "us.openai.gpt-5"', cfg)
+
+    def test_none_available_keeps_the_best_ranked(self) -> None:
+        # The probe is off, or nothing answered: the best-ranked one at least names a real model.
+        rc, cfg, _ = self._run("us", "openai.gpt-5*")
         self.assertEqual(rc, 0)
+        self.assertIn('model = "us.openai.gpt-5-codex"', cfg)
+        _, cfg, _ = self._run("us", "openai.gpt-5*", available="us.openai.gpt-other")
         self.assertIn('model = "us.openai.gpt-5-codex"', cfg)
 
     def test_codex_bin_overrides_path(self) -> None:
@@ -253,11 +263,20 @@ class TestProbeCodexModel(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         self.calls_file = self.tmp / "aws-calls"
-        # The fake aws CLI lists $FAKE_PROFILES (or fails with $FAKE_LIST_FAILS), answers converse
-        # for the models in $FAKE_ANSWERING and throttles the others.
+        # The fake aws CLI lists $FAKE_PROFILES (or fails with $FAKE_LIST_FAILS), reports the models
+        # in $FAKE_NOT_ENABLED as not enabled (or lacks the command with $FAKE_OLD_CLI), answers
+        # converse for the models in $FAKE_ANSWERING and throttles the others.
         fake = self.tmp / "aws"
         fake.write_text(
             "#!/bin/bash\n"
+            'if [ "$1 $2" = "bedrock get-foundation-model-availability" ]; then\n'
+            '  [ -n "${FAKE_OLD_CLI:-}" ] && { echo "Invalid choice" >&2; exit 252; }\n'
+            '  [ "$3" = help ] && { echo "Could not find executable named groff or mandoc" >&2; exit 255; }\n'
+            '  [ $# -eq 2 ] && { echo "the following arguments are required: --model-id" >&2; exit 252; }\n'
+            '  while [ $# -gt 0 ]; do [ "$1" = --model-id ] && model="$2"; shift; done\n'
+            '  case ",$FAKE_NOT_ENABLED," in *",$model,"*) printf "NOT_AVAILABLE\\tNOT_AVAILABLE\\n";;'
+            ' *) printf "AVAILABLE\\tAVAILABLE\\n";; esac; exit 0\n'
+            "fi\n"
             'if [ "$1 $2" = "bedrock list-inference-profiles" ]; then\n'
             '  [ -n "${FAKE_LIST_FAILS:-}" ] && { echo "AccessDeniedException" >&2; exit 254; }\n'
             '  q=""; while [ $# -gt 0 ]; do [ "$1" = --query ] && q="$2"; shift; done\n'
@@ -278,14 +297,20 @@ class TestProbeCodexModel(unittest.TestCase):
                 (self.tmp / "bin" / tool).symlink_to(found.strip())
 
     def _run(
-        self, patterns: str, answering: str = "", with_aws: bool = True, **env: str
+        self, patterns: str, answering: str = "", not_enabled: str = "", with_aws: bool = True, **env: str
     ) -> subprocess.CompletedProcess[str]:
         path = f"{self.tmp}{os.pathsep}{self.tmp / 'bin'}" if with_aws else str(self.tmp / "bin")
         if not with_aws:
             (self.tmp / "aws").unlink()
         return subprocess.run(
             [str(self.tmp / "bin" / "bash"), str(self.SCRIPT), "us-west-2", "us", patterns],
-            env={"PATH": path, "FAKE_PROFILES": " ".join(self.PROFILES), "FAKE_ANSWERING": answering, **env},
+            env={
+                "PATH": path,
+                "FAKE_PROFILES": " ".join(self.PROFILES),
+                "FAKE_ANSWERING": answering,
+                "FAKE_NOT_ENABLED": not_enabled,
+                **env,
+            },
             capture_output=True,
             text=True,
         )
@@ -302,25 +327,41 @@ class TestProbeCodexModel(unittest.TestCase):
     def test_every_allowed_openai_profile_is_probed_and_failures_reported(self) -> None:
         out = self._json("anthropic.*,openai.gpt-*", answering="us.openai.gpt-b")
         self.assertEqual(out["profiles"], "us.openai.gpt-a,us.openai.gpt-b")
+        self.assertEqual(out["available"], "us.openai.gpt-b")
         self.assertEqual(out["unavailable"], "us.openai.gpt-a")
         self.assertIn("us.openai.gpt-a: An error occurred (ThrottlingException)", out["detail"])
         # Only OpenAI profiles the patterns allow cost a call.
         self.assertEqual(self.calls(), ["us.openai.gpt-a", "us.openai.gpt-b"])
 
+    def test_models_not_enabled_are_never_called(self) -> None:
+        # Calling a model not enabled yet would accept its EULA on the admin's behalf.
+        out = self._json("openai.gpt-*", answering="us.openai.gpt-a,us.openai.gpt-b", not_enabled="openai.gpt-a")
+        self.assertEqual(out["available"], "us.openai.gpt-b")
+        self.assertEqual(out["unavailable"], "us.openai.gpt-a")
+        self.assertIn("us.openai.gpt-a: not enabled in this account (agreement NOT_AVAILABLE", out["detail"])
+        self.assertEqual(self.calls(), ["us.openai.gpt-b"])
+
     def test_all_answering_reports_none_unavailable(self) -> None:
         out = self._json("openai.*", answering="us.openai.gpt-a,us.openai.gpt-b,us.openai.o-c")
+        self.assertEqual(out["available"], "us.openai.gpt-a,us.openai.gpt-b,us.openai.o-c")
         self.assertEqual(out["unavailable"], "")
         self.assertEqual(out["detail"], "")
 
     def test_no_allowed_profile_calls_nothing(self) -> None:
         out = self._json("anthropic.*")
-        self.assertEqual(out, {"profiles": "", "unavailable": "", "detail": out["detail"]})
+        self.assertEqual(out, {"profiles": "", "available": "", "unavailable": "", "detail": out["detail"]})
         self.assertEqual(self.calls(), [])
 
     def test_missing_aws_cli_fails_the_plan(self) -> None:
         result = self._run("openai.*", with_aws=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("The AWS CLI is not installed", result.stderr)
+
+    def test_cli_without_the_availability_check_fails_the_plan(self) -> None:
+        result = self._run("openai.*", FAKE_OLD_CLI="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("upgrade it to 2.27.42 or later", result.stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_listing_failure_fails_the_plan(self) -> None:
         result = self._run("openai.*", FAKE_LIST_FAILS="1")
@@ -345,20 +386,23 @@ class TestCodexModelWiring(unittest.TestCase):
         self.assertEqual(probe["count"], "${local.codex_model_probed ? 1 : 0}")
         self.assertIn("${path.module}/local-probe-codex-model.sh", probe["program"])
 
-        kept = resources[("terraform_data", "codex_unavailable_models")]
+        kept = resources[("terraform_data", "codex_available_models")]
         self.assertEqual(kept["count"], "${local.codex_model_probed ? 1 : 0}")
+        self.assertEqual(kept["input"], '${data.external.codex_model_probe[0].result["available"]}')
         self.assertEqual(kept["lifecycle"][0]["ignore_changes"], ["input"])
         for trigger in (
             "${var.bedrock_model_patterns}",
             "${var.codex_version}",
             '${data.external.codex_model_probe[0].result["profiles"]}',
+            # A first probe where no model answered does not stick once one does.
+            '${data.external.codex_model_probe[0].result["available"] == ""}',
         ):
             self.assertIn(trigger, kept["triggers_replace"])
 
     def test_services_read_the_kept_input(self) -> None:
         # The output of a terraform_data is unknown until apply; its ignored input is the kept value at plan.
         text = (ENGINE_PATH / "services.tf").read_text()
-        self.assertIn('codex_unavailable_models = try(terraform_data.codex_unavailable_models[0].input, "")', text)
+        self.assertIn('codex_available_models = try(terraform_data.codex_available_models[0].input, "")', text)
 
     def test_destroy_skips_the_probe(self) -> None:
         destroy = _hcl(ENGINE_PATH / "presets" / "destroy.tfvars")
@@ -518,7 +562,7 @@ class TestBedrockSidecarWiring(unittest.TestCase):
             "var.codex_version",
             "local.bedrock_profile_prefix",
             "local.codex_model_patterns",
-            "local.codex_unavailable_models",
+            "local.codex_available_models",
             "bedrock_sidecar_dockerfile.content",
             "bedrock_sidecar_refresh.content",
             "aws_config.content",
