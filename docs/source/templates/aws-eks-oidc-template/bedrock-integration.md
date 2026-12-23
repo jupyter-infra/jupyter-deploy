@@ -60,7 +60,7 @@ overrides:
 
 Each agent picks its default model per release: **Claude Code**'s default must stay within the
 patterns, and **Codex** uses the best model its release offers among the allowed ones the account
-can call, which `jd config` checks.
+can call, which `jd config` checks without enabling any model.
 
 ## Pin the agent versions
 
