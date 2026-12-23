@@ -10,6 +10,11 @@ terraform {
       source  = "hashicorp/aws"
       version = ">= 5.84"
     }
+    # The plan-time probe of Codex's model on Bedrock (bedrock.tf).
+    external = {
+      source  = "hashicorp/external"
+      version = ">= 2.0"
+    }
     local = {
       source  = "hashicorp/local"
       version = ">= 2.0"
@@ -42,7 +47,7 @@ resource "random_id" "postfix" {
 
 locals {
   template_name    = "tf-aws-ec2-base"
-  template_version = "0.7.3"
+  template_version = "0.7.4"
 
   default_tags = {
     Source       = "jupyter-deploy"

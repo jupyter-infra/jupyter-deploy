@@ -1,12 +1,15 @@
 """Pin Codex's model in its system config to the best one this Codex release offers on Bedrock.
 
-Usage: python3 pick-codex-model.py <prefix> <patterns> <config_path> [variable_prefix]
+Usage: python3 pick-codex-model.py <prefix> <patterns> <unavailable> <config_path> [variable_prefix]
 <prefix> is the inference profile prefix (us, global, eu, ...); <patterns> a comma-separated list
-of IAM wildcards on the unprefixed model ID (bedrock_model_patterns). Replaces @CODEX_MODEL@ in
-<config_path> with the allowed slug `codex debug models` ranks best (lowest priority; entries
-without one last, in catalog order). Where Codex has nothing to use, an `unset: <reason>`
-placeholder makes its error name the fix: without a model line it would fall back to a built-in
-default that IAM denies; [variable_prefix] (e.g. `workspace_`) names the caller's variables in it.
+of IAM wildcards on the unprefixed model ID (bedrock_model_patterns); <unavailable> the
+comma-separated inference profile IDs the account could not call when the plan probed them
+(local-probe-codex-model.sh). Replaces @CODEX_MODEL@ in <config_path> with the allowed slug
+`codex debug models` ranks best (lowest priority; entries without one last, in catalog order),
+skipping the unavailable ones unless that leaves none. Where Codex has nothing to use, an
+`unset: <reason>` placeholder makes its error name the fix: without a model line it would fall
+back to a built-in default that IAM denies; [variable_prefix] (e.g. `workspace_`) names the
+caller's variables in it.
 Exits 1, failing the image build, when a usable prefix and allowed patterns match no catalog entry.
 The codex binary comes from $CODEX_BIN (default: codex).
 """
@@ -19,9 +22,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-prefix, patterns_arg, config_path = sys.argv[1:4]
-variable_prefix = sys.argv[4] if len(sys.argv) > 4 else ""
+prefix, patterns_arg, unavailable_arg, config_path = sys.argv[1:5]
+variable_prefix = sys.argv[5] if len(sys.argv) > 5 else ""
 patterns = [p for p in patterns_arg.split(",") if p]
+unavailable = {m for m in unavailable_arg.split(",") if m}
 
 
 def pick() -> str:
@@ -49,7 +53,9 @@ def pick() -> str:
     ranked = sorted(allowed, key=lambda m: m["priority"] if isinstance(m.get("priority"), (int, float)) else math.inf)
     if not ranked:
         sys.exit(f"codex debug models lists no {prefix}. model allowed by {patterns_arg}")
-    return str(ranked[0]["slug"])
+    # Every allowed model failing the probe leaves Codex broken either way: keep the best one.
+    usable = [m for m in ranked if m["slug"] not in unavailable] or ranked
+    return str(usable[0]["slug"])
 
 
 config = Path(config_path)

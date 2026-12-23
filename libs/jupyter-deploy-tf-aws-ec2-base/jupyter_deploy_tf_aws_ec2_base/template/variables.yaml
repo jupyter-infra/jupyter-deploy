@@ -45,3 +45,4 @@ overrides:
   # bedrock_model_patterns:
   #   - anthropic.claude-*
   #   - openai.gpt-*
+  # bedrock_codex_model_probe_enabled: true

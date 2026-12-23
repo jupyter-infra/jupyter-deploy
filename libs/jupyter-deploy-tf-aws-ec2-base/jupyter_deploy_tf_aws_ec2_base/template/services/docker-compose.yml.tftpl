@@ -15,6 +15,7 @@ services:
         - CODEX_VERSION=${codex_version}
         - CODEX_PROFILE_PREFIX=${bedrock_profile_prefix}
         - CODEX_MODEL_PATTERNS=${codex_model_patterns}
+        - CODEX_UNAVAILABLE_MODELS=${codex_unavailable_models}
     restart: unless-stopped
     healthcheck:
       # The kernel API and a file from the server's /static/ handler: /lab/favicon.ico has its own
