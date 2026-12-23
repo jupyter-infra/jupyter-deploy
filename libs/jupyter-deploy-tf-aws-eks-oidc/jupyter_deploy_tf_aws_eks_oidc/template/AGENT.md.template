@@ -303,29 +303,36 @@ VS Code workspaces have no idle shutdown yet, since nothing in the pod reports e
 `workspace_templates` configs with `app: vscode` refuse `idle_minutes`. The Web UI's Open button
 leads to the browser URL, which nothing answers in a VS Code workspace. Unlisting every
 `app: vscode` card (the flag off, for the preset's) removes the VS Code image and the WebSocket
-access strategy. Delete the VS Code workspaces first: `jd config` refuses to remove a card a live
-workspace still uses.
+access strategy, unless a Kiro Crew card is still listed. Delete the VS Code workspaces first:
+`jd config` refuses to remove a card a live workspace still uses.
 
 ### Kiro Crew
 
 A card with `app: kirocrew` (`enable_default_kirocrew_app: true` adds the preset's `kirocrew` card)
-is a VS Code card whose workspaces also run a Kiro Crew gateway
-(https://github.com/kirodotdev/KiroCrew), for the Kiro Crew desktop app. It runs the VS Code image
-and turns remote access on as a VS Code card does. The card starts the image with a command of its
-own (`defaultContainerConfig` of its WorkspaceTemplate): `tini`, then
-`applications/vscode/kirocrew-start.py`, which starts the SSH server and keeps one gateway running.
+is a VS Code card whose workspaces also run the gateway of Kiro Crew
+(https://github.com/kirodotdev/KiroCrew), the server that runs its agents, for the Kiro Crew
+desktop app. It runs the VS Code image and turns remote access on as a VS Code card does. The card
+starts the image with a command of its own (`defaultContainerConfig` of its WorkspaceTemplate):
+`tini`, then `applications/vscode/kirocrew-start.py`, which starts the SSH server and keeps one
+gateway running.
 
 Kiro Crew is not in the image. The first start of a workspace installs the release pinned in
 `applications/vscode/Dockerfile` (`KIROCREW_VERSION`, with the checksum of its installer) onto the
-home volume with `kirocrew-install`, about a minute, and Kiro Crew then takes about 2.5 GB of
-the volume; later starts use what the volume holds, and the desktop app updates it. To move the pin, change the version and the checksum
-together and bump `workspace_app_vscode_image_build`.
+home volume with `kirocrew-install`. That takes about a minute and about 2.5 GB of the volume,
+which is at least 5Gi on a Kiro Crew card. Later starts use what the volume holds, which Kiro Crew
+updates by itself overnight and the desktop app on request. To move the pin, change the version
+and the checksum together and bump `workspace_app_vscode_image_build`.
 
 The gateway listens on `127.0.0.1:5476` in the pod, with no Service or route: the desktop app
 reaches it through an SSH port forward over the workspace's alias
-(`<workspace>.<namespace>.<cluster>.jk8s`, added under Settings, Remote Crew). `jd server logs`
-shows the installer's and the gateway's output; `jd server exec` runs with the image's `PATH`, so
-call `/home/jovyan/.local/bin/kirocrew` there (`doctor`, `token`, `restart`, `logs`). Kiro Crew
+(`<workspace>.<namespace>.<cluster>.jk8s`, added under Settings, Remote Crew). The start script
+stores Kiro Crew's Remote Control as off at the first start, so the gateway is not also hosted on
+the Kiro relay; a user may turn it on, and the script leaves a stored setting alone.
+
+`jd server logs` shows the start script's lines (`kirocrew-start:`), the installer's output and
+the output of a gateway the script started; a gateway that `kirocrew restart` started writes to
+Kiro Crew's own log, which `kirocrew logs` prints. `jd server exec` runs with the image's `PATH`,
+so call `/home/jovyan/.local/bin/kirocrew` there (`doctor`, `gateway-pid`, `logs`). Kiro Crew
 cards are private only and have no idle shutdown.
 
 ### Charts directory

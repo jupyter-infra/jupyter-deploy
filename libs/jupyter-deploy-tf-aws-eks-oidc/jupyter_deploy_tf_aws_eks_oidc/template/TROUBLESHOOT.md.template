@@ -237,17 +237,18 @@ A Kiro Crew workspace is `Running` as soon as its SSH server answers; the gatewa
 Kiro Crew is installed on the home volume, about a minute after the first start.
 
 ```bash
-# the installer's and the gateway's output, with the start script's own lines ([kirocrew-start])
-jd server logs --name <workspace>
+# the start script's lines (kirocrew-start:), the installer's output and the gateway's
+jd server logs --name <workspace> --scope <namespace>
 
-# whether a gateway holds the port, and what Kiro Crew says about its install
-jd server exec --name <workspace> -- /home/jovyan/.local/bin/kirocrew gateway-pid
-jd server exec --name <workspace> -- /home/jovyan/.local/bin/kirocrew doctor
+# which gateway holds Kiro Crew's lock, its log, and what Kiro Crew says about its install
+jd server exec --name <workspace> --scope <namespace> -- /home/jovyan/.local/bin/kirocrew gateway-pid
+jd server exec --name <workspace> --scope <namespace> -- /home/jovyan/.local/bin/kirocrew logs
+jd server exec --name <workspace> --scope <namespace> -- /home/jovyan/.local/bin/kirocrew doctor
 ```
 
 - **The installer keeps failing**: the workspace needs to reach the download hosts listed in the
-  Kiro Crew page of the template's documentation; the script tries again by itself, up to once a
-  minute.
+  Kiro Crew page of the template's documentation, and 5Gi or more on its home volume; the script
+  tries again by itself, 1 to 60 seconds after each failure.
 - **The gateway keeps ending**: install the pinned release again with `kirocrew-install` in a
   terminal of the workspace. The gateway starts again by itself.
 - **Agent commands are refused**: Kiro Crew runs them in a sandbox made of user namespaces, and

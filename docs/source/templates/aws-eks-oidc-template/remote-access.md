@@ -79,10 +79,11 @@ logs`, `jd server exec` and `jd server connect` act on `workspace` and print the
 picked; pass `--service ws-proxy` for the sidecar's logs.
 
 `jd image list` shows the VS Code image and the `ws-proxy` sidecar copy beside the JupyterLab
-one, marked as not built while the flag is off, and `jd health` skips them, naming the flag they
-need. `jd image status --name vscode` and
+one. While no pool lists a VS Code or [Kiro Crew](kiro-crew.md) card, both are marked as not
+built, `jd health` skips them, and each names the two flags that build them,
+`enable_default_vscode_app` and `enable_default_kirocrew_app`. `jd image status --name vscode` and
 `jd image vulnerabilities --name vscode` report on the VS Code image, `--name ws-proxy` on the
-sidecar copy; with the flag off they say the image is not built. With more than one image built,
+sidecar copy; before the images are built they say so. With more than one image built,
 the per-image `jd image` commands need `--name`.
 
 ## Limits
