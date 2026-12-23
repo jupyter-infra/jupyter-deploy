@@ -121,6 +121,7 @@ module "role_review_publish" {
   oidc_provider_arn  = local.oidc_provider_arn
   oidc_provider_url  = local.oidc_provider_url
   github_org         = var.github_org
+  github_org_id      = var.github_org_id
   github_repos       = [var.publish_repo]
   oidc_trust_subject = "environment:review"
   policy_arns        = [aws_iam_policy.review_publish[0].arn]
@@ -128,16 +129,20 @@ module "role_review_publish" {
 }
 
 # Run role — assumed by consumer repos to pull the image and run reviews.
+# review_repos names the repositories; review_trust_workflow_refs, when set,
+# also names the workflow files a job must run (job_workflow_ref claim).
 module "role_review_run" {
   count  = local.review_count
   source = "./modules/iam_role"
 
-  role_name          = "${var.review_resource_prefix}-run-${local.doc_postfix}"
-  oidc_provider_arn  = local.oidc_provider_arn
-  oidc_provider_url  = local.oidc_provider_url
-  github_org         = var.github_org
-  github_repos       = var.review_repos
-  oidc_trust_subject = "environment:review"
-  policy_arns        = [aws_iam_policy.review_run[0].arn]
-  tags               = local.default_tags
+  role_name              = "${var.review_resource_prefix}-run-${local.doc_postfix}"
+  oidc_provider_arn      = local.oidc_provider_arn
+  oidc_provider_url      = local.oidc_provider_url
+  github_org             = var.github_org
+  github_org_id          = var.github_org_id
+  github_repos           = var.review_repos
+  oidc_trust_subject     = "environment:review"
+  oidc_job_workflow_refs = var.review_trust_workflow_refs
+  policy_arns            = [aws_iam_policy.review_run[0].arn]
+  tags                   = local.default_tags
 }

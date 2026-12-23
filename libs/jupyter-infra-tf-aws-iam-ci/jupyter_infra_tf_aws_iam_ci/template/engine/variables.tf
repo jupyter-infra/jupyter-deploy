@@ -19,6 +19,27 @@ variable "github_org" {
   type        = string
 }
 
+variable "github_org_id" {
+  description = <<-EOT
+    Numeric id of the GitHub organization (gh api orgs/<github_org> --jq .id).
+
+    Repositories created, renamed or transferred after 2026-07-15 send an OIDC
+    subject that carries the organization and repository ids:
+    repo:<github_org>@<github_org_id>/<github_repo>@<repo-id>:environment:<env>
+    The roles trust that subject only when this id is set, and then also
+    require the repository_owner_id claim of every token to match it. Leave
+    empty to trust the name-only subject of older repositories alone.
+
+    Example: "123456"
+  EOT
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9]*$", var.github_org_id))
+    error_message = "The github_org_id value must be the numeric id of the organization, or empty."
+  }
+}
+
 variable "github_repo" {
   description = <<-EOT
     GitHub repository name for the OIDC trust policy.
@@ -429,9 +450,22 @@ variable "publish_repo" {
 variable "review_repos" {
   description = <<-EOT
     GitHub repositories that run reviews (assume the run role). Used only when
-    create_review_resources is true.
+    create_review_resources is true. ["*"] trusts every repository of the
+    organization and requires review_trust_workflow_refs.
 
     Example: ["jupyter-k8s"]
+  EOT
+  type        = list(string)
+}
+
+variable "review_trust_workflow_refs" {
+  description = <<-EOT
+    Workflow files allowed to assume the run role, matched against the OIDC
+    job_workflow_ref claim. When non-empty, a job from one of review_repos can
+    assume the run role only while it runs one of these files at the given
+    ref. Used only when create_review_resources is true.
+
+    Example: ["jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@refs/heads/main"]
   EOT
   type        = list(string)
 }
