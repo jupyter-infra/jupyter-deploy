@@ -77,18 +77,13 @@ jobs:
       - name: List build artifacts
         run: ls -la dist/
 
-      - name: Setup UV
-        uses: astral-sh/setup-uv@v3
-        with:
-          # Pinned: uv 0.14.0 uploads get a 406 from Test PyPI.
-          version: "0.13.13"
-
+      # Not uv publish: Test PyPI's CDN rejects its uploads with an empty 406 (run 51188149969).
       - name: Publish to Test PyPI
-        run: |
-          uv publish \
-            --publish-url https://test.pypi.org/legacy/ \
-            --check-url https://test.pypi.org/simple \
-            --trusted-publishing always
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
+
 
   test-pypi-install:
     name: Check installation of the Test PyPI build
@@ -104,9 +99,6 @@ jobs:
     steps:
       - name: Setup UV
         uses: astral-sh/setup-uv@v3
-        with:
-          # Pinned: uv 0.14.0 uploads get a 406 from Test PyPI.
-          version: "0.13.13"
 
       - name: Wait for Test PyPI availability
         run: |
@@ -165,16 +157,9 @@ jobs:
       - name: List build artifacts
         run: ls -la dist/
 
-      - name: Setup UV
-        uses: astral-sh/setup-uv@v3
-        with:
-          # Pinned: uv 0.14.0 uploads get a 406 from Test PyPI.
-          version: "0.13.13"
-
+      # Not uv publish either: same client for both indexes (see the Test PyPI step above).
       - name: Publish to PyPI
-        run: |
-          uv publish \
-            --trusted-publishing always
+        uses: pypa/gh-action-pypi-publish@release/v1
 
   mark-release:
     name: Create GitHub Release
