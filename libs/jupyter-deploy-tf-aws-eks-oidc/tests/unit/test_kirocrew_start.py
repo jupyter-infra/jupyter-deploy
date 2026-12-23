@@ -424,7 +424,19 @@ class TestKirocrewStart(unittest.TestCase):
         self.assertGreater(events.index(GATEWAY_STARTED), asked[-1])
         self.assertEqual(self.announced_waits("trying again"), [0.05, 0.1])
 
-    def test_a_setting_that_cannot_be_read_does_not_keep_the_gateway_down(self) -> None:
+    def test_a_setting_that_cannot_be_read_is_stored_as_off_after_a_new_install(self) -> None:
+        """Nobody chose a setting yet, so the gateway starts once it is off, however many tries that takes."""
+        (self.fake / "remote-control").write_text("no JSON")
+        self.plan("remote-control", "fail")
+        self.start()
+        self.wait_for_event(GATEWAY_STARTED)
+
+        events = self.events()
+        asked = [position for position, event in enumerate(events) if event == REMOTE_CONTROL_OFF]
+        self.assertEqual(len(asked), 2)
+        self.assertGreater(events.index(GATEWAY_STARTED), asked[-1])
+
+    def test_a_setting_that_cannot_be_read_is_left_as_stored_on_a_volume_that_holds_kiro_crew(self) -> None:
         """A later release of Kiro Crew may answer in another shape; what an earlier start stored stays."""
         self.install_launcher()
         for number, answer in enumerate(("no JSON", '{"requested": true}', "[]", "hang"), start=1):

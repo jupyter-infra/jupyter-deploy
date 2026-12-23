@@ -105,7 +105,7 @@ def run_launcher(command: list[str], capture_output: bool = False) -> subprocess
         return None
 
 
-def remote_control_kept_off() -> bool:
+def remote_control_kept_off(new_install: bool) -> bool:
     """Store Remote Control as off where nobody chose its setting; False if that could not be stored.
 
     Left to its default, Kiro Crew hosts a gateway on the Kiro relay once its user signs in with a
@@ -117,8 +117,11 @@ def remote_control_kept_off() -> bool:
     except (ValueError, KeyError, TypeError):
         on_by_default = None
     if on_by_default is None:
-        log("could not read whether Remote Control is on by default, leaving its setting as stored")
-        return True
+        if not new_install:
+            log("could not read whether Remote Control is on by default, leaving its setting as stored")
+            return True
+        # Nobody chose a setting yet on a volume this run installed Kiro Crew onto.
+        on_by_default = True
     if not on_by_default:
         return True
     stored = run_launcher(REMOTE_CONTROL_OFF_COMMAND)
@@ -132,8 +135,10 @@ class Gateway:
         self.port = port
         self.child: subprocess.Popen[bytes] | None = None
         self.installing = False
-        # Whether this run has found Kiro Crew on the volume, and settled Remote Control's default.
+        # Whether this run has found Kiro Crew on the volume, installed it there itself, and
+        # settled Remote Control's default.
         self.installed = False
+        self.new_install = False
         self.remote_control_settled = False
         # Whether a gateway this script did not start answered at the last look.
         self.another_gateway = False
@@ -181,6 +186,7 @@ class Gateway:
             # The launcher decides: the installer also ends with a failure once Kiro Crew is in place.
             if os.access(LAUNCHER, os.X_OK):
                 log("Kiro Crew is installed")
+                self.new_install = True
             else:
                 log(f"the installer ended with status {status}, trying again in {self.delay:g}s")
                 self.retry_later()
@@ -203,7 +209,7 @@ class Gateway:
         # while it rebuilds the install.
         self.installed = True
         if not self.remote_control_settled:
-            if not remote_control_kept_off():
+            if not remote_control_kept_off(self.new_install):
                 log(f"could not store Remote Control as off, trying again in {self.delay:g}s")
                 self.retry_later()
                 return
