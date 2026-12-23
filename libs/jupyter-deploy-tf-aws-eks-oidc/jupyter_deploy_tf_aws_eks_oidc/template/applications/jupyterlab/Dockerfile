@@ -16,6 +16,7 @@ RUN test -n "$CLAUDE_CODE_VERSION" && test -n "$CODEX_VERSION" && \
 FROM ghcr.io/astral-sh/uv:python3.13-trixie-slim
 ARG CODEX_PROFILE_PREFIX
 ARG CODEX_MODEL_PATTERNS
+ARG CODEX_UNAVAILABLE_MODELS
 
 USER root
 
@@ -51,9 +52,10 @@ RUN ln -s /opt/ai-clis/bin/claude /usr/local/bin/claude && \
 COPY claude-managed-settings.json /etc/claude-code/managed-settings.json
 COPY codex-config.toml /etc/codex/config.toml
 # Codex's model is pinned at build from the installed release's catalog so it follows the pinned
-# version and the models IAM allows; the script documents the placeholder and failure cases.
+# version and the models IAM allows, skipping those the plan found the account cannot call
+# (engine/workspace_bedrock.tf); the script documents the placeholder and failure cases.
 COPY pick-codex-model.py /tmp/pick-codex-model.py
-RUN python3 /tmp/pick-codex-model.py "$CODEX_PROFILE_PREFIX" "$CODEX_MODEL_PATTERNS" /etc/codex/config.toml workspace_ && \
+RUN python3 /tmp/pick-codex-model.py "$CODEX_PROFILE_PREFIX" "$CODEX_MODEL_PATTERNS" "$CODEX_UNAVAILABLE_MODELS" /etc/codex/config.toml workspace_ && \
     rm /tmp/pick-codex-model.py
 
 COPY jupyter-start.sh /usr/local/bin/

@@ -204,3 +204,59 @@ check "workspace_bedrock_codex_profile" {
     error_message = "Bedrock has no ${local.workspace_bedrock_profile_prefix}.openai.* inference profiles, so Codex cannot reach its model from ${var.region}; outside GovCloud, set workspace_bedrock_inference_scope to \"global\" to use Codex. Claude Code is unaffected."
   }
 }
+
+# ── Codex's model ─────────────────────────────────────────────────────────────
+# Codex pins the model its release ranks best, and an account may lack quota for it (AWS can
+# default a new model's quota to 0). The plan calls every allowed OpenAI inference profile once,
+# as the identity running it, and the image builds skip the ones that failed. Skipped when no
+# workspace has Bedrock: the images then never reach a model anyway.
+locals {
+  workspace_codex_model_probed = (
+    length(local.workspace_bedrock_namespaces) > 0 && var.workspace_bedrock_codex_model_probe_enabled
+    && local.workspace_bedrock_codex_allowed && contains(["us", "global"], local.workspace_bedrock_profile_prefix)
+  )
+}
+
+data "external" "workspace_codex_model_probe" {
+  count = local.workspace_codex_model_probed ? 1 : 0
+
+  program = [
+    "/bin/bash",
+    "${path.module}/local-probe-codex-model.sh",
+    var.region,
+    local.workspace_bedrock_profile_prefix,
+    join(",", var.workspace_bedrock_model_patterns),
+  ]
+}
+
+# The probe runs on every plan; its first result is kept so a passing throttle never swaps the
+# model (and rebuilds the images). It is taken again when the profiles it covers, the patterns or
+# workspace_app_codex_version change.
+resource "terraform_data" "workspace_codex_unavailable_models" {
+  count = local.workspace_codex_model_probed ? 1 : 0
+
+  input = data.external.workspace_codex_model_probe[0].result["unavailable"]
+  triggers_replace = [
+    var.region,
+    local.workspace_bedrock_profile_prefix,
+    var.workspace_bedrock_model_patterns,
+    var.workspace_app_codex_version,
+    data.external.workspace_codex_model_probe[0].result["profiles"],
+  ]
+
+  # Plans keep the stored input over a new probe result; a replacement (first create or a
+  # changed trigger) takes the new one. Read through input: the output is unknown until apply.
+  lifecycle {
+    ignore_changes = [input]
+  }
+}
+
+check "workspace_codex_model_probe" {
+  assert {
+    condition = alltrue([
+      for probe in data.external.workspace_codex_model_probe :
+      probe.result["profiles"] == "" || probe.result["unavailable"] != probe.result["profiles"]
+    ])
+    error_message = "Codex may not reach its model in workspaces: none of the OpenAI models allowed answered when the plan called them (${join("", [for probe in data.external.workspace_codex_model_probe : probe.result["detail"]])}). Request quota for one, then run `jd config` and `jd up` again."
+  }
+}

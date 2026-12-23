@@ -283,7 +283,8 @@ The JupyterLab image installs the coding agent CLIs at the versions passed as Do
 (`workspace_app_claude_code_version`, `workspace_app_codex_version`), with their system configs in
 `jupyterlab/claude-managed-settings.json` and `jupyterlab/codex-config.toml` (copied under `/etc`,
 since `/home/jovyan` is the data volume). Codex's model is rendered into its config at build time
-from the installed release's own catalog (`codex debug models`, see `pick-codex-model.py`).
+from the installed release's own catalog (`codex debug models`, see `pick-codex-model.py`), skipping
+the models the plan found the account cannot call (`engine/local-probe-codex-model.sh`).
 
 ### Remote access: VS Code, Cursor or Kiro over SSH
 
