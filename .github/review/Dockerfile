@@ -13,10 +13,10 @@
 FROM node:24-bookworm-slim
 
 # Pinned tool versions.
-ARG ROBOREV_VERSION=0.58.0
-ARG ROBOREV_SHA256=21539085e4f5dcf67da9f6a5eec090da8fe2aec10d4892f4a509f5fc269be4d3
-ARG CLAUDE_CODE_VERSION=2.1.177
-ARG GH_VERSION=2.94.0
+ARG ROBOREV_VERSION=0.79.0
+ARG ROBOREV_SHA256=99fb0b5bf86cc51115c69912c35ffcd0cea0b602428640232a7912f266ff3e4f
+ARG CLAUDE_CODE_VERSION=2.1.352
+ARG GH_VERSION=2.108.0
 
 # System packages: git for the ref range, jq for JSON in the review workflow,
 # curl/ca-certificates for the installs below.
@@ -29,7 +29,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # roborev — pinned release, SHA256-verified.
-RUN curl -sfLO "https://github.com/roborev-dev/roborev/releases/download/v${ROBOREV_VERSION}/roborev_${ROBOREV_VERSION}_linux_amd64.tar.gz" \
+RUN curl -sfLO "https://github.com/kenn-io/roborev/releases/download/v${ROBOREV_VERSION}/roborev_${ROBOREV_VERSION}_linux_amd64.tar.gz" \
     && echo "${ROBOREV_SHA256}  roborev_${ROBOREV_VERSION}_linux_amd64.tar.gz" | sha256sum --check \
     && tar xzf "roborev_${ROBOREV_VERSION}_linux_amd64.tar.gz" -C /usr/local/bin roborev \
     && rm -f "roborev_${ROBOREV_VERSION}_linux_amd64.tar.gz" \

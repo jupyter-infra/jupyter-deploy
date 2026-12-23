@@ -186,7 +186,7 @@ variable "karpenter_version" {
 
     Refer to: https://github.com/aws/karpenter-provider-aws/releases
 
-    Recommended: 1.15.1
+    Recommended: 1.15.5
   EOT
   type        = string
 }
@@ -197,7 +197,7 @@ variable "keda_version" {
 
     Refer to: https://github.com/kedacore/charts/releases
 
-    Recommended: 2.21.0
+    Recommended: 2.21.2
   EOT
   type        = string
 }
@@ -211,7 +211,7 @@ variable "prometheus_version" {
 
     Refer to: https://github.com/prometheus-community/helm-charts/releases
 
-    Recommended: 29.40.0
+    Recommended: 31.3.1
   EOT
   type        = string
 }
@@ -692,7 +692,7 @@ variable "nvidia_device_plugin_version" {
 
     Refer to: https://github.com/NVIDIA/k8s-device-plugin/releases
 
-    Recommended: 0.20.1
+    Recommended: 0.20.2
   EOT
   type        = string
 }
@@ -1076,7 +1076,7 @@ variable "cluster_autoscaler_chart_version" {
     the cluster's Kubernetes minor version.
     Refer to: https://github.com/kubernetes/autoscaler/releases
 
-    Recommended: 9.60.0
+    Recommended: 9.61.0
   EOT
   type        = string
 }
@@ -1124,7 +1124,7 @@ variable "fluentbit_chart_version" {
     Only used when enable_component_logging is true.
     Refer to: https://github.com/aws/eks-charts/tree/master/stable/aws-for-fluent-bit
 
-    Recommended: 0.2.0
+    Recommended: 0.2.1
   EOT
   type        = string
 }
@@ -1231,7 +1231,7 @@ variable "workspace_app_jupyterlab_image_name" {
     upgrade builds into a new repo while previous images stay available for
     running workspaces.
 
-    Example: jupyterlab-v0.4.4
+    Example: jupyterlab-v0.5.0
   EOT
   type        = string
 }
@@ -1292,7 +1292,7 @@ variable "workspace_app_vscode_image_name" {
     running workspaces. Used when a workspace_templates card has app = "vscode"
     or "kirocrew".
 
-    Example: vscode-v0.4.4
+    Example: vscode-v0.5.0
   EOT
   type        = string
 }
@@ -1319,7 +1319,7 @@ variable "workspace_app_ws_proxy_image_name" {
     workspace image names. Used when a workspace_templates card has
     app = "vscode" or "kirocrew".
 
-    Example: ws-proxy-v0.4.4
+    Example: ws-proxy-v0.5.0
   EOT
   type        = string
 }

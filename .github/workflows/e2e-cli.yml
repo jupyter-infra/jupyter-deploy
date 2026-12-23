@@ -436,7 +436,7 @@ jobs:
     name: "Smoke gate"
     needs: [smoke-bare, smoke-aws, smoke-aws-k8s, smoke-aws-proxy]
     runs-on: ubuntu-latest
-    timeout-minutes: 1
+    timeout-minutes: 5
     steps:
       - name: All smoke tests passed
         run: echo "Smoke tests passed for bare, aws, aws-k8s and aws-proxy tracks"

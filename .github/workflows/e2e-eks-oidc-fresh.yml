@@ -262,7 +262,7 @@ jobs:
     needs: [validate, build-image, cleanup-existing, deploy]
     if: always() && !cancelled() && needs.validate.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 1
+    timeout-minutes: 5
     steps:
       - name: Check deploy result
         run: |

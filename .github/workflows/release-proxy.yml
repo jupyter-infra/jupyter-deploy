@@ -91,15 +91,12 @@ jobs:
       - name: List build artifacts
         run: ls -la dist/
 
-      - name: Setup UV
-        uses: astral-sh/setup-uv@v3
-
+      # Not uv publish: Test PyPI's CDN rejects its uploads with an empty 406 (run 51188149969).
       - name: Publish to Test PyPI
-        run: |
-          uv publish \
-            --publish-url https://test.pypi.org/legacy/ \
-            --check-url https://test.pypi.org/simple \
-            --trusted-publishing always
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
 
   test-pypi-install:
     name: Check installation of the Test PyPI build
@@ -114,10 +111,12 @@ jobs:
 
       - name: Wait for Test PyPI availability
         run: |
-          url="https://test.pypi.org/pypi/${PKG_NAME}/${VERSION}/json"
-          echo "Polling ${url}"
+          # Poll the simple index that uv reads, not the JSON API: the JSON API goes green first.
+          url="https://test.pypi.org/simple/${PKG_NAME}/"
+          wheel="${PKG_NAME//-/_}-${VERSION}-"
+          echo "Polling ${url} for ${wheel}*.whl"
           for i in $(seq 1 20); do
-            if curl -fsS -o /dev/null "${url}"; then
+            if curl -fsS -H "Cache-Control: no-cache" "${url}" | grep -qF "${wheel}"; then
               echo "${PKG_NAME}==${VERSION} is available on Test PyPI"
               exit 0
             fi
@@ -131,8 +130,9 @@ jobs:
         run: |
           set -o pipefail
           uv venv
-          for i in 1 2; do
-            if uv pip install \
+          # --refresh: a retry must not re-read uv's cached (stale) index page.
+          for i in $(seq 1 5); do
+            if uv pip install --refresh \
               --extra-index-url https://test.pypi.org/simple/ \
               --index-strategy unsafe-best-match \
               ${{ env.PKG_NAME }}==${{ env.VERSION }} 2>&1 | tee /tmp/install.log; then
@@ -142,10 +142,10 @@ jobs:
               echo "::error::Install failed with non-transient error"
               exit 1
             fi
-            echo "Attempt ${i}/2 failed (package not yet installable), retrying in 60s..."
+            echo "Attempt ${i}/5 failed (package not yet installable), retrying in 60s..."
             sleep 60
           done
-          echo "::error::Test PyPI install failed after 2 attempts"
+          echo "::error::Test PyPI install failed after 5 attempts"
           exit 1
 
   e2e-proxy-release:
@@ -175,13 +175,9 @@ jobs:
       - name: List build artifacts
         run: ls -la dist/
 
-      - name: Setup UV
-        uses: astral-sh/setup-uv@v3
-
+      # Not uv publish either: same client for both indexes (see the Test PyPI step above).
       - name: Publish to PyPI
-        run: |
-          uv publish \
-            --trusted-publishing always
+        uses: pypa/gh-action-pypi-publish@release/v1
 
   mark-release:
     name: Create GitHub Release

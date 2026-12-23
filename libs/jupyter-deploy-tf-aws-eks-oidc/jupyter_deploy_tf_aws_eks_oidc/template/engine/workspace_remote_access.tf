@@ -3,12 +3,12 @@
 # WebSocket access strategy, the token signing and its verification; workspaces.tf repairs
 # the strategy when an operator upgrade orphans it.
 locals {
-  # One build of jupyter-infra/workspace-websocket-proxy (v0.1.0-rc.2) publishes the sidecar
-  # image and the SSH server image, both pinned here by the digest of the tag's image index so
-  # a re-pushed tag changes nothing a workspace pod runs. The VS Code image copies the SSH server
-  # in (applications/vscode); applications.tf copies the sidecar into its own ECR repository.
-  remote_access_proxy_image   = "ghcr.io/jupyter-infra/workspace-websocket-proxy@sha256:ba0ce13cb958cbc63cb25e2ea9fafb805c76cb0daecd24fece07bea08ee5feda"
-  remote_access_server_image  = "ghcr.io/jupyter-infra/remote-access-server@sha256:2041e8de768bf925cd4d5962fb1cdccbbb1db1cb457b2e522b279389c14337c7"
+  # Each jupyter-infra/workspace-websocket-proxy release publishes the sidecar image and the
+  # SSH server image under the same tag. The VS Code image copies the SSH server in
+  # (applications/vscode); applications.tf copies the sidecar into its own ECR repository.
+  remote_access_release       = "v0.1.0"
+  remote_access_proxy_image   = "ghcr.io/jupyter-infra/workspace-websocket-proxy:${local.remote_access_release}"
+  remote_access_server_image  = "ghcr.io/jupyter-infra/remote-access-server:${local.remote_access_release}"
   remote_access_strategy_name = "websocket-access-strategy"
 
   # The sidecar's listen port, accessStrategy.webSocket.port in the aws-oidc chart.
