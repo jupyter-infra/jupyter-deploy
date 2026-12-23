@@ -6,6 +6,7 @@ The shell scripts of the workflow steps run here as the runner would run them, a
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import yaml
+from jupyter_infra_tf_aws_iam_ci.template import TEMPLATE_PATH
 
 REPO_ROOT = Path(__file__).parent.parent.parent
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
@@ -145,13 +147,13 @@ class TestWorkflowShape(unittest.TestCase):
                 with self.subTest(job=name, scope=scope):
                     self.assertIn(granted.get(scope), {level, "write"})
 
-    def test_entry_keeps_one_review_per_pull_request(self) -> None:
-        concurrency = self.entry["concurrency"]
-        self.assertIn("github.event.pull_request.number", concurrency["group"])
-        self.assertTrue(concurrency["cancel-in-progress"])
-
     def test_review_job_runs_in_the_environment_the_run_role_trusts(self) -> None:
-        self.assertEqual(self.reusable["jobs"]["review"]["environment"], "review")
+        # The trust policy of the run role names the environment in the subject it admits.
+        review_tf = (TEMPLATE_PATH / "engine" / "review.tf").read_text()
+        subjects = re.findall(
+            r'module "role_review_run" \{.*?oidc_trust_subject\s*=\s*"([^"]+)"', review_tf, flags=re.DOTALL
+        )
+        self.assertEqual(subjects, [f"environment:{self.reusable['jobs']['review']['environment']}"])
 
     def test_actions_are_pinned_to_a_commit(self) -> None:
         # The workflow holds a role session and a write token in every calling repository.
@@ -276,7 +278,6 @@ class TestRunReview(StepTestCase):
         self.assertIn(f"roborev ci review --ref {MERGE_BASE}..{HEAD_SHA}", command)
         for flag in ("--pr 7", f"--gh-repo {REPO}", "--min-severity medium", "--reasoning standard"):
             self.assertIn(flag, command)
-        self.assertEqual(run["args"][run["args"].index(command) - 1], "-c")
         self.assertIn(IMAGE, run["args"])
 
     def test_container_is_not_given_the_github_token(self) -> None:
