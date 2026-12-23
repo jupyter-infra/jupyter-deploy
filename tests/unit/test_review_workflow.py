@@ -21,12 +21,12 @@ ENTRY = WORKFLOWS / "roborev-review.yml"
 REUSABLE = WORKFLOWS / "roborev-review-job.yml"
 
 REPO = "octo-org/octo-repo"
-TOKEN = "ghs_0123456789abcdefghijklmnopqrstuvwxyzAB"
+TOKEN = "stand-in-for-the-github-token"
 HEAD_SHA = "1" * 40
 BASE_SHA = "2" * 40
 MERGE_BASE = "3" * 40
-ROLE_ARN = "arn:aws:iam::123456789012:role/jupyter-infra-review-run-6a3e2625"
-IMAGE = "123456789012.dkr.ecr.us-east-1.amazonaws.com/jupyter-infra-review-6a3e2625/review:latest"
+ROLE_ARN = "arn:aws:iam::123456789012:role/jupyter-infra-review-run-0a1b2c3d"
+IMAGE = "123456789012.dkr.ecr.us-east-1.amazonaws.com/jupyter-infra-review-0a1b2c3d/review:latest"
 MODEL = "us.anthropic.claude-opus-4-8"
 
 # Stands in for gh, git and docker: records its arguments, then answers from the FAKE_* variables.
