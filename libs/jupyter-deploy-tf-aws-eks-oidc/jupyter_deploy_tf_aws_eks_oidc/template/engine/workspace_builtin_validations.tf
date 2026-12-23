@@ -112,7 +112,7 @@ resource "terraform_data" "workspace_builtin_validations" {
     }
     precondition {
       condition     = length(local.workspace_aliases_missing) == 0
-      error_message = "the flags need workspace_templates cards with the aliases ${join(", ", local.workspace_aliases_missing)} (the jupyterlab alias always; jupyterlab-shared with enable_shared_workspaces, vscode with enable_default_vscode_app, kirocrew with enable_default_kirocrew_app, jupyterlab-gpu with enable_default_gpu_pool, plus jupyterlab-gpu-shared and vscode-gpu with both GPU and the other flag). Set the alias on a card, or turn the flag off."
+      error_message = "the flags need workspace_templates cards with the aliases ${join(", ", local.workspace_aliases_missing)} (the jupyterlab alias always; jupyterlab-shared with enable_shared_workspaces, vscode with enable_default_vscode_app, kirocrew with enable_default_kirocrew_app, jupyterlab-gpu with enable_default_gpu_pool, plus jupyterlab-gpu-shared with it and enable_shared_workspaces, and vscode-gpu with it and enable_default_vscode_app). Set the alias on a card, or turn the flag off."
     }
     precondition {
       # The manifest's jupyterlab-template component reads the default card by this name (jd component, jd health).

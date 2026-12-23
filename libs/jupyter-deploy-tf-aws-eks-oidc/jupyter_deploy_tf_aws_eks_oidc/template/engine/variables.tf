@@ -410,11 +410,11 @@ variable "workspace_templates" {
                                 enable_default_gpu_pool and enable_default_vscode_app
     Each alias fixes the card's app, access and whether it sets gpus, and may be set on
     one card only; any other alias fails the plan. enable_shared_workspaces,
-    enable_default_vscode_app and enable_default_kirocrew_app list their card on the
-    pool with alias cpu; enable_default_gpu_pool lists the GPU aliases its flags need
-    on the pool with alias gpu; a custom GPU card is listed by name. An alias whose
-    flag is off is dormant, so the preset declares all seven. A card with gpus needs
-    an accelerator pool.
+    enable_default_vscode_app and enable_default_kirocrew_app list their card
+    on the pool with alias cpu; enable_default_gpu_pool lists the GPU aliases
+    its flags need on the pool with alias gpu; a custom GPU card is listed by
+    name. An alias whose flag is off is dormant, so the preset declares all
+    seven. A card with gpus needs an accelerator pool.
     Pools sharing a role may list the same card; pools with
     different roles need distinct cards, since a WorkspaceTemplate pins one node
     selector.
@@ -619,9 +619,10 @@ variable "enable_default_vscode_app" {
     declares both).
 
     The flag only adds: a pool listing a VS Code card turns remote access on with the
-    flag off. Turning it on restarts the operator and the auth middleware once; running
-    workspaces keep running. Delete the VS Code workspaces before turning it off, since
-    a template a live workspace uses cannot be removed.
+    flag off. Turning it on restarts the operator and the auth middleware once, unless
+    remote access is already on; running workspaces keep running. Delete the VS Code
+    workspaces before turning it off, since a template a live workspace uses cannot be
+    removed.
 
     Recommended: false
   EOT
@@ -634,17 +635,18 @@ variable "enable_default_kirocrew_app" {
 
     When true, the template adds the workspace_templates card with alias kirocrew to the
     workspace_nodepools entry with alias cpu. A Kiro Crew workspace is a VS Code
-    workspace that also runs a Kiro Crew gateway (https://github.com/kirodotdev/KiroCrew):
-    it runs the vscode workspace image and needs remote access, both of which a Kiro Crew
-    card a pool lists turns on as a VS Code card does (see enable_default_vscode_app).
-    The gateway listens on the pod's loopback interface only; the Kiro Crew desktop app
+    workspace that also runs the Kiro Crew gateway, the server that runs Kiro Crew's
+    agents and keeps their sessions (https://github.com/kirodotdev/KiroCrew): it runs
+    the vscode workspace image and needs remote access, both of which a Kiro Crew card
+    a pool lists turns on as a VS Code card does (see enable_default_vscode_app). The
+    gateway listens on the pod's loopback interface only; the Kiro Crew desktop app
     reaches it through the workspace's SSH connection, as a remote crew.
 
     Kiro Crew is not part of the image: a workspace's first start downloads the release
     the image pins onto its home volume, with Kiro Crew's own installer, which verifies
-    the release's signature. Workspaces therefore need internet access at their first
-    start. Each user signs in to a model provider in the Kiro Crew dashboard; the sign-in
-    stays on the workspace's volume.
+    the release's signature, so workspaces need internet access. Each user signs in to
+    Kiro in the workspace's dashboard; the sign-in stays on the workspace's volume.
+
     The single default namespace offers the card when no namespaces are declared;
     otherwise a workspace_namespaces entry offers it by listing it in templates.
     Requires the kirocrew alias (the preset declares it).
@@ -1287,7 +1289,8 @@ variable "workspace_app_vscode_image_name" {
     Changing this value creates a new ECR repository. The default,
     'vscode-v<template version>', follows each template release, so an
     upgrade builds into a new repo while previous images stay available for
-    running workspaces. Used when a workspace_templates card has app = "vscode".
+    running workspaces. Used when a workspace_templates card has app = "vscode"
+    or "kirocrew".
 
     Example: vscode-v0.4.4
   EOT
@@ -1310,10 +1313,11 @@ variable "workspace_app_ws_proxy_image_name" {
   description = <<-EOT
     The ECR repository name for the ws-proxy sidecar copy.
 
-    VS Code workspace pods run the sidecar beside the workspace container.
-    Changing this value creates a new ECR repository. The default,
+    VS Code and Kiro Crew workspace pods run the sidecar beside the workspace
+    container. Changing this value creates a new ECR repository. The default,
     'ws-proxy-v<template version>', follows each template release like the
-    workspace image names. Used when a workspace_templates card has app = "vscode".
+    workspace image names. Used when a workspace_templates card has
+    app = "vscode" or "kirocrew".
 
     Example: ws-proxy-v0.4.4
   EOT

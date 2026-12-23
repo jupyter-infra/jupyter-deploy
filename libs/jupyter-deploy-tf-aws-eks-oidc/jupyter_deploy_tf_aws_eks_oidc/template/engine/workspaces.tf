@@ -9,7 +9,7 @@ locals {
   # The apps reached over SSH, which run the VS Code image.
   workspace_remote_access_apps = ["vscode", "kirocrew"]
   # Remote access (images, WebSocket strategy, token signing) exists while a pool lists a card
-  # of one of them: a card no pool lists is dormant, so the preset's cards build nothing.
+  # of one of them: a card no pool lists is dormant, so the preset's cards of these apps build nothing.
   workspace_remote_access_enabled = anytrue([
     for b in values(local.workspace_template_bindings) : contains(local.workspace_remote_access_apps, b.app)
   ])
@@ -299,7 +299,6 @@ locals {
   workspace_apps = {
     jupyterlab = {
       displayName    = "JupyterLab"
-      description    = "JupyterLab workspace with persistent EBS storage"
       imageUri       = module.app_jupyterlab[0].image_uri
       appType        = var.workspace_app_jupyterlab_app_type
       accessStrategy = local.access_strategy_name

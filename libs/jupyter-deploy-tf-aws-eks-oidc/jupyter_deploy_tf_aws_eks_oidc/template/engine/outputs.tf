@@ -122,7 +122,7 @@ output "vscode_image_tag" {
 }
 
 output "ws_proxy_image_uri" {
-  description = "ECR image URI of the ws-proxy sidecar copy run by VS Code workspace pods; empty unless a workspace_templates card has app = \"vscode\" or \"kirocrew\"."
+  description = "ECR image URI of the ws-proxy sidecar copy run by VS Code and Kiro Crew workspace pods; empty unless a workspace_templates card has app = \"vscode\" or \"kirocrew\"."
   value       = try(module.app_ws_proxy[0].image_uri, "")
 }
 

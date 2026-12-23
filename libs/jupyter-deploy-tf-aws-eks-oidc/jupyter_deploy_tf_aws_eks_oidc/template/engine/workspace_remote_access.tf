@@ -19,7 +19,6 @@ locals {
 
   vscode_app = {
     displayName    = "VS Code"
-    description    = "Workspace for VS Code, Cursor or Kiro over SSH, with persistent EBS storage"
     imageUri       = one(module.app_vscode[*].image_uri)
     appType        = "vscode"
     accessStrategy = local.remote_access_strategy_name
