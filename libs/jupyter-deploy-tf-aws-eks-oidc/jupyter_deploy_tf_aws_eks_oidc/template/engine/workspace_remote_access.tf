@@ -45,17 +45,17 @@ locals {
     idleDetection = null
     # The image's entrypoint: the SSH server alone.
     containerConfig = null
+    # The chart's floor for the home volume.
+    storageMinSize = null
   }
 
-  # A Kiro Crew card is the VS Code card with a Kiro Crew gateway beside the SSH server: the
-  # same image, started with tini and the script that keeps the gateway running
-  # (applications/vscode/kirocrew-start.py). The gateway listens on the pod's loopback
-  # interface and the desktop app reaches it through an SSH port forward, so the card adds no
-  # port, Service or route to the VS Code one.
+  # The VS Code card plus a Kiro Crew gateway on the pod's loopback interface, which the desktop
+  # app reaches through an SSH port forward: the card adds no port, Service or route.
   kirocrew_app = merge(local.vscode_app, {
     displayName = "Kiro Crew"
-    description = "Workspace for the Kiro Crew desktop app over SSH, with persistent EBS storage"
     appType     = "kirocrew"
+    # Kiro Crew takes about 2.5 GB of the home volume.
+    storageMinSize = "5Gi"
     # The gateway alone holds about 1.5Gi.
     defaultResources = {
       requests = { cpu = "1", memory = "4Gi" }

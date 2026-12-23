@@ -456,7 +456,8 @@ variable "workspace_templates" {
     A card without cpu and memory lets users size their workspaces within its app's
     bounds (JupyterLab: 100m-8 cpu, 256Mi-32Gi memory; VS Code: 100m-8 cpu,
     2Gi-32Gi memory; Kiro Crew: 100m-8 cpu, 4Gi-32Gi memory); a card with them pins
-    one size. Cards with gpus must set both.
+    one size. Cards with gpus must set both. The home volume of a workspace starts at
+    1Gi, and at 5Gi on a Kiro Crew card, which installs Kiro Crew there.
     Removing a card a live workspace uses fails the plan.
     Example:
       workspace_templates = [

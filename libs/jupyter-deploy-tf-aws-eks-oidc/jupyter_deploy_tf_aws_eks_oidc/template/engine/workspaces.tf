@@ -316,6 +316,8 @@ locals {
       idleDetection = { path = "/api/status", port = local.workspace_app_port, responseBodyPath = "last_activity", format = "RFC3339" }
       # The image's entrypoint.
       containerConfig = null
+      # The chart's floor for the home volume.
+      storageMinSize = null
     }
     vscode   = local.vscode_app
     kirocrew = local.kirocrew_app
@@ -337,11 +339,11 @@ locals {
   workspace_base_cards = {
     for app, a in local.workspace_apps : app => {
       displayName      = a.displayName
-      description      = a.description
       imageUri         = a.imageUri
       appType          = a.appType
       accessStrategy   = a.accessStrategy
       storageClassName = local.workspace_storage_class
+      storageMinSize   = a.storageMinSize
       defaultResources = a.defaultResources
       resourceBounds   = a.resourceBounds
       readinessProbe   = a.readinessProbe

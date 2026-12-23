@@ -34,7 +34,7 @@ spec:
       {{- .resourceBounds | toYaml | nindent 6 }}
   primaryStorage:
     defaultSize: "10Gi"
-    minSize: "1Gi"
+    minSize: {{ .storageMinSize | default "1Gi" | quote }}
     maxSize: "100Gi"
     defaultStorageClassName: {{ .storageClassName }}
     defaultMountPath: "/home/jovyan"

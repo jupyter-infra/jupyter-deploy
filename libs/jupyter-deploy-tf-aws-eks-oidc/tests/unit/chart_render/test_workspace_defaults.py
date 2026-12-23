@@ -619,7 +619,7 @@ class TestWorkspaceDefaultsRemoteAccessRender(unittest.TestCase):
             },
         )
 
-    def test_kirocrew_template_differs_from_vscode_in_command_size_and_copy_only(self) -> None:
+    def test_kirocrew_template_differs_from_vscode_in_command_sizes_and_copy_only(self) -> None:
         """The gateway is reached through the SSH connection: no port, strategy or probe of its own."""
         differing = {
             key
@@ -628,7 +628,24 @@ class TestWorkspaceDefaultsRemoteAccessRender(unittest.TestCase):
         }
         self.assertEqual(
             differing,
-            {"appType", "displayName", "description", "defaultContainerConfig", "defaultResources", "resourceBounds"},
+            {
+                "appType",
+                "displayName",
+                "description",
+                "defaultContainerConfig",
+                "defaultResources",
+                "resourceBounds",
+                "primaryStorage",
+            },
+        )
+
+    def test_a_card_sets_the_smallest_home_volume_or_leaves_it_at_the_charts_one(self) -> None:
+        """Kiro Crew installs onto the home volume, which a workspace may not ask to be smaller than that needs."""
+        self.assertEqual(self.kirocrew["spec"]["primaryStorage"]["minSize"], "5Gi")
+        self.assertEqual(self.vscode["spec"]["primaryStorage"]["minSize"], "1Gi")
+        self.assertEqual(
+            {key: value for key, value in self.kirocrew["spec"]["primaryStorage"].items() if key != "minSize"},
+            {key: value for key, value in self.vscode["spec"]["primaryStorage"].items() if key != "minSize"},
         )
 
     def test_network_policy_admits_the_sidecar_port_from_the_traefik_pods_only(self) -> None:
