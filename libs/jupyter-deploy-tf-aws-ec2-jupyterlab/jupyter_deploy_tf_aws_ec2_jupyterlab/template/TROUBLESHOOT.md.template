@@ -77,6 +77,9 @@ jd server logs -s bedrock-sidecar
   outside the US needs `global`).
 - **Codex's model reads `unset: ...`**: the deployment gives Codex no model to use; the placeholder
   in `/etc/codex/config.toml` names the variable to change.
+- **Codex answers `429 Too Many Requests`**: the account has no quota left for Codex's model.
+  `jd config` skips models the account cannot call when it first probes them, and probes again
+  after a Codex version change; request quota, then run `jd config` and `jd up`.
 - **`AccessDeniedException` on a model the patterns allow**: the model was never enabled in the
   account and region; see below.
 

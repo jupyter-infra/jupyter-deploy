@@ -176,3 +176,58 @@ check "bedrock_codex_profile" {
     error_message = "Bedrock has no ${local.bedrock_profile_prefix}.openai.* inference profiles, so Codex cannot reach its model from ${var.region}; outside GovCloud, set bedrock_inference_scope to \"global\" to use Codex. Claude Code is unaffected."
   }
 }
+
+# ── Codex's model ─────────────────────────────────────────────────────────────
+# Codex pins the model its release ranks best, and an account may lack quota for it (AWS can
+# default a new model's quota to 0). The plan calls every allowed OpenAI inference profile once,
+# as the identity running it, and the image build skips the ones that failed.
+locals {
+  codex_model_probed = (
+    var.bedrock_enabled && var.bedrock_codex_model_probe_enabled && local.bedrock_codex_allowed
+    && contains(["us", "global"], local.bedrock_profile_prefix)
+  )
+}
+
+data "external" "codex_model_probe" {
+  count = local.codex_model_probed ? 1 : 0
+
+  program = [
+    "/bin/bash",
+    "${path.module}/local-probe-codex-model.sh",
+    var.region,
+    local.bedrock_profile_prefix,
+    join(",", var.bedrock_model_patterns),
+  ]
+}
+
+# The probe runs on every plan; its first result is kept so a passing throttle never swaps the
+# model (and rebuilds the image). It is taken again when the profiles it covers, the patterns or
+# codex_version change.
+resource "terraform_data" "codex_unavailable_models" {
+  count = local.codex_model_probed ? 1 : 0
+
+  input = data.external.codex_model_probe[0].result["unavailable"]
+  triggers_replace = [
+    var.region,
+    local.bedrock_profile_prefix,
+    var.bedrock_model_patterns,
+    var.codex_version,
+    data.external.codex_model_probe[0].result["profiles"],
+  ]
+
+  # Plans keep the stored input over a new probe result; a replacement (first create or a
+  # changed trigger) takes the new one. Read through input: the output is unknown until apply.
+  lifecycle {
+    ignore_changes = [input]
+  }
+}
+
+check "codex_model_probe" {
+  assert {
+    condition = alltrue([
+      for probe in data.external.codex_model_probe :
+      probe.result["profiles"] == "" || probe.result["unavailable"] != probe.result["profiles"]
+    ])
+    error_message = "Codex may not reach its model: none of the OpenAI models allowed answered when the plan called them (${join("", [for probe in data.external.codex_model_probe : probe.result["detail"]])}). Request quota for one, then run `jd config` and `jd up` again."
+  }
+}
