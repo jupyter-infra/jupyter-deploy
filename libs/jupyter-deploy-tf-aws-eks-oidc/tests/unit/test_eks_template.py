@@ -150,12 +150,59 @@ def test_kirocrew_installer_is_pinned_to_a_release_and_checked() -> None:
     assert "cli.sh --version %s" in dockerfile, "the installer must install the pinned release"
 
 
-def test_kirocrew_chart_fixture_carries_the_command_of_the_card() -> None:
+def _kirocrew_card_overrides() -> str:
+    """What `kirocrew_app` sets over `vscode_app` in workspace_remote_access.tf."""
+    remote_access_tf = (TEMPLATE_PATH / "engine" / "workspace_remote_access.tf").read_text()
+    block = re.search(r"kirocrew_app = merge\(local\.vscode_app, \{\n(.*?)\n  \}\)", remote_access_tf, re.S)
+    assert block is not None, "kirocrew_app must be the vscode_app with overrides"
+    return block.group(1)
+
+
+def test_kirocrew_chart_fixture_is_the_vscode_one_with_what_the_card_overrides() -> None:
+    """The chart tests render a hand-written copy of the card, which this ties to the Terraform source."""
+    overrides = _kirocrew_card_overrides()
     fixture = yaml.safe_load(
         (Path(__file__).parent / "chart_render_data" / "values_workspace_defaults_remote_access.yaml").read_text()
     )
-    card = next(entry for entry in fixture["workspaceTemplates"] if entry["name"] == "kirocrew")
-    assert card["containerConfig"]["command"] == _kirocrew_card_command()
+    cards = {entry["name"]: entry for entry in fixture["workspaceTemplates"]}
+    kirocrew, vscode = cards["kirocrew"], cards["vscode"]
+
+    differing = {key for key in kirocrew.keys() | vscode.keys() if kirocrew.get(key) != vscode.get(key)}
+    # A card's name and description come from its workspace_templates entry, not from its app.
+    assert differing - {"name", "description"} == set(re.findall(r"^    (\w+)\s*=", overrides, re.M))
+
+    sizes = re.findall(r'(requests|limits)\s*=\s*\{ cpu = "([^"]+)", memory = "([^"]+)" \}', overrides)
+    assert kirocrew["defaultResources"] == {name: {"cpu": cpu, "memory": memory} for name, cpu, memory in sizes}
+    memory_bounds = re.search(r'memory = \{ min = "([^"]+)", max = "([^"]+)" \}', overrides)
+    assert memory_bounds is not None
+    assert "cpu    = local.vscode_app.resourceBounds.cpu" in overrides
+    assert kirocrew["resourceBounds"] == {
+        "cpu": vscode["resourceBounds"]["cpu"],
+        "memory": {"min": memory_bounds.group(1), "max": memory_bounds.group(2)},
+    }
+    smallest_volume = re.search(r'storageMinSize\s*=\s*"([^"]+)"', overrides)
+    assert smallest_volume is not None
+    assert kirocrew["storageMinSize"] == smallest_volume.group(1)
+    assert kirocrew["containerConfig"]["command"] == _kirocrew_card_command()
+
+
+def test_what_the_kirocrew_card_overrides_reaches_the_chart() -> None:
+    """workspaces.tf copies an app's values into its cards key by key."""
+    workspaces_tf = (TEMPLATE_PATH / "engine" / "workspaces.tf").read_text()
+    passed_on = set(re.findall(r"^\s+(\w+)\s*=\s*a\.(?=\1\b)", workspaces_tf, re.M))
+    overridden = set(re.findall(r"^    (\w+)\s*=", _kirocrew_card_overrides(), re.M))
+    assert overridden <= passed_on, f"workspace_base_cards drops {sorted(overridden - passed_on)}"
+
+
+def test_the_apps_reached_over_ssh_are_the_ones_the_card_rules_restrict() -> None:
+    """A variable validation cannot read a local, so variables.tf repeats the list of workspaces.tf."""
+    workspaces_tf = (TEMPLATE_PATH / "engine" / "workspaces.tf").read_text()
+    apps = re.search(r"workspace_remote_access_apps = (\[[^\]]*\])", workspaces_tf)
+    assert apps is not None
+    variables_tf = (TEMPLATE_PATH / "engine" / "variables.tf").read_text()
+    restricted = re.findall(r'!contains\((\[[^\]]*\]), lookup\(t, "app", "jupyterlab"\)\)', variables_tf)
+    # Private only, and no idle shutdown.
+    assert restricted == [apps.group(1)] * 2
 
 
 def test_chart_versions_match_template_version() -> None:
