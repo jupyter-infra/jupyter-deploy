@@ -90,9 +90,9 @@ WORKSPACE_START_PATCH = '{"spec":{"desiredStatus":"Running"}}'
 
 # Ordered mutating remote-access cases (test_workspace_remote_access) run as one
 # enable_default_vscode_app off->on->off window after the namespace modules. Remote access
-# exists while a pool lists a card with app = "vscode", which the flag does for the vscode card.
+# exists while a pool lists a card of an app reached over SSH, which the flag does for the vscode card.
 ORDER_REMOTE_ACCESS = 40
-REMOTE_ACCESS_FLAG = "enable_default_vscode_app"
+VSCODE_FLAG = "enable_default_vscode_app"
 # Lists the shared card on the cpu pool, and the shared GPU card on the gpu pool.
 SHARED_WORKSPACES_FLAG = "enable_shared_workspaces"
 VSCODE_TEMPLATE_NAME = "vscode"
