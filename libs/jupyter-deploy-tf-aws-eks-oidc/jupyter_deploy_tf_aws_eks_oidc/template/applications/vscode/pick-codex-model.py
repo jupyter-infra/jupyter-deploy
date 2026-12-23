@@ -1,12 +1,12 @@
 """Pin Codex's model in its system config to the best one this Codex release offers on Bedrock.
 
-Usage: python3 pick-codex-model.py <prefix> <patterns> <unavailable> <config_path> [variable_prefix]
+Usage: python3 pick-codex-model.py <prefix> <patterns> <available> <config_path> [variable_prefix]
 <prefix> is the inference profile prefix (us, global, eu, ...); <patterns> a comma-separated list
-of IAM wildcards on the unprefixed model ID (bedrock_model_patterns); <unavailable> the
-comma-separated inference profile IDs the account could not call when the plan probed them
+of IAM wildcards on the unprefixed model ID (bedrock_model_patterns); <available> the
+comma-separated inference profile IDs that answered when the plan probed them
 (local-probe-codex-model.sh). Replaces @CODEX_MODEL@ in <config_path> with the allowed slug
-`codex debug models` ranks best (lowest priority; entries without one last, in catalog order),
-skipping the unavailable ones unless that leaves none. Where Codex has nothing to use, an
+`codex debug models` ranks best (lowest priority; entries without one last, in catalog order)
+among the available ones, or among all allowed ones when none is. Where Codex has nothing to use, an
 `unset: <reason>` placeholder makes its error name the fix: without a model line it would fall
 back to a built-in default that IAM denies; [variable_prefix] (e.g. `workspace_`) names the
 caller's variables in it.
@@ -22,10 +22,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-prefix, patterns_arg, unavailable_arg, config_path = sys.argv[1:5]
+prefix, patterns_arg, available_arg, config_path = sys.argv[1:5]
 variable_prefix = sys.argv[5] if len(sys.argv) > 5 else ""
 patterns = [p for p in patterns_arg.split(",") if p]
-unavailable = {m for m in unavailable_arg.split(",") if m}
+available = {m for m in available_arg.split(",") if m}
 
 
 def pick() -> str:
@@ -53,8 +53,10 @@ def pick() -> str:
     ranked = sorted(allowed, key=lambda m: m["priority"] if isinstance(m.get("priority"), (int, float)) else math.inf)
     if not ranked:
         sys.exit(f"codex debug models lists no {prefix}. model allowed by {patterns_arg}")
-    # Every allowed model failing the probe leaves Codex broken either way: keep the best one.
-    usable = [m for m in ranked if m["slug"] not in unavailable] or ranked
+    # Only an answer proves a model callable: one Codex lists but Bedrock retired, or has not
+    # launched in this region, has no inference profile, so the plan never probed it. No answered
+    # model (the probe is off, or nothing answered) leaves Codex broken either way: keep the best.
+    usable = [m for m in ranked if m["slug"] in available] or ranked
     return str(usable[0]["slug"])
 
 

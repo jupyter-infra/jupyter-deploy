@@ -36,13 +36,16 @@ class TestCodexModelProbe(unittest.TestCase):
         self.assertIn("${path.module}/local-probe-codex-model.sh", probe["program"])
 
     def test_result_is_kept_until_its_inputs_change(self) -> None:
-        kept = _blocks("workspace_bedrock.tf", "resource")[("terraform_data", "workspace_codex_unavailable_models")]
+        kept = _blocks("workspace_bedrock.tf", "resource")[("terraform_data", "workspace_codex_available_models")]
         self.assertEqual(kept["count"], "${local.workspace_codex_model_probed ? 1 : 0}")
+        self.assertEqual(kept["input"], '${data.external.workspace_codex_model_probe[0].result["available"]}')
         self.assertEqual(kept["lifecycle"][0]["ignore_changes"], ["input"])
         for trigger in (
             "${var.workspace_bedrock_model_patterns}",
             "${var.workspace_app_codex_version}",
             '${data.external.workspace_codex_model_probe[0].result["profiles"]}',
+            # A first probe where no model answered does not stick once one does.
+            '${data.external.workspace_codex_model_probe[0].result["available"] == ""}',
         ):
             self.assertIn(trigger, kept["triggers_replace"])
 
@@ -50,14 +53,14 @@ class TestCodexModelProbe(unittest.TestCase):
         # The output of a terraform_data is unknown until apply; its ignored input is the kept value at plan.
         text = (ENGINE_PATH / "applications.tf").read_text()
         self.assertIn(
-            'CODEX_UNAVAILABLE_MODELS = try(terraform_data.workspace_codex_unavailable_models[0].input, "")', text
+            'CODEX_AVAILABLE_MODELS = try(terraform_data.workspace_codex_available_models[0].input, "")', text
         )
         for app in ("jupyterlab", "vscode"):
             with self.subTest(app=app):
                 dockerfile = (TEMPLATE_PATH / "applications" / app / "Dockerfile").read_text()
-                self.assertIn("ARG CODEX_UNAVAILABLE_MODELS\n", dockerfile)
+                self.assertIn("ARG CODEX_AVAILABLE_MODELS\n", dockerfile)
                 self.assertIn(
-                    '"$CODEX_PROFILE_PREFIX" "$CODEX_MODEL_PATTERNS" "$CODEX_UNAVAILABLE_MODELS" '
+                    '"$CODEX_PROFILE_PREFIX" "$CODEX_MODEL_PATTERNS" "$CODEX_AVAILABLE_MODELS" '
                     "/etc/codex/config.toml workspace_",
                     dockerfile,
                 )

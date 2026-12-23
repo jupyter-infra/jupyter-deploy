@@ -208,7 +208,7 @@ check "workspace_bedrock_codex_profile" {
 # ── Codex's model ─────────────────────────────────────────────────────────────
 # Codex pins the model its release ranks best, and an account may lack quota for it (AWS can
 # default a new model's quota to 0). The plan calls every allowed OpenAI inference profile once,
-# as the identity running it, and the image builds skip the ones that failed. Skipped when no
+# as the identity running it, and the image builds pick among the ones that answered. Skipped when no
 # workspace has Bedrock: the images then never reach a model anyway.
 locals {
   workspace_codex_model_probed = (
@@ -229,19 +229,26 @@ data "external" "workspace_codex_model_probe" {
   ]
 }
 
-# The probe runs on every plan; its first result is kept so a passing throttle never swaps the
-# model (and rebuilds the images). It is taken again when the profiles it covers, the patterns or
-# workspace_app_codex_version change.
-resource "terraform_data" "workspace_codex_unavailable_models" {
+# The probe runs on every plan, but only its first result is kept, so a passing throttle never
+# swaps the model (and rebuilds the images). Terraform stores the triggers below in the state and
+# compares them on each plan; any difference replaces this resource, which takes the probe's
+# current result:
+# - region, prefix, patterns or workspace_app_codex_version: the deployer changed what Codex may use.
+# - the listed profiles: Bedrock added or retired a model. A retired model's profile drops out of
+#   the listing, so the new result no longer has it, and the pick only takes models that answered.
+# - no model answered: a first probe where nothing answered (no quota or no model enabled yet)
+#   is taken again as soon as one does, rather than kept.
+resource "terraform_data" "workspace_codex_available_models" {
   count = local.workspace_codex_model_probed ? 1 : 0
 
-  input = data.external.workspace_codex_model_probe[0].result["unavailable"]
+  input = data.external.workspace_codex_model_probe[0].result["available"]
   triggers_replace = [
     var.region,
     local.workspace_bedrock_profile_prefix,
     var.workspace_bedrock_model_patterns,
     var.workspace_app_codex_version,
     data.external.workspace_codex_model_probe[0].result["profiles"],
+    data.external.workspace_codex_model_probe[0].result["available"] == "",
   ]
 
   # Plans keep the stored input over a new probe result; a replacement (first create or a
@@ -255,8 +262,8 @@ check "workspace_codex_model_probe" {
   assert {
     condition = alltrue([
       for probe in data.external.workspace_codex_model_probe :
-      probe.result["profiles"] == "" || probe.result["unavailable"] != probe.result["profiles"]
+      probe.result["profiles"] == "" || probe.result["available"] != ""
     ])
-    error_message = "Codex may not reach its model in workspaces: none of the OpenAI models allowed answered when the plan called them (${join("", [for probe in data.external.workspace_codex_model_probe : probe.result["detail"]])}). Request quota for one, then run `jd config` and `jd up` again."
+    error_message = "Codex may not reach its model in workspaces: none of the OpenAI models allowed is enabled in this account with quota left (${join("", [for probe in data.external.workspace_codex_model_probe : probe.result["detail"]])}). Enable one or request quota for it (see the Bedrock integration docs); the next `jd config` probes again, then run `jd up`."
   }
 }

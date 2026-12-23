@@ -13,8 +13,8 @@ locals {
     CODEX_VERSION        = var.workspace_app_codex_version
     CODEX_PROFILE_PREFIX = local.workspace_bedrock_profile_prefix
     CODEX_MODEL_PATTERNS = local.workspace_bedrock_codex_allowed ? join(",", var.workspace_bedrock_model_patterns) : ""
-    # The models the account could not call when the plan probed them (workspace_bedrock.tf).
-    CODEX_UNAVAILABLE_MODELS = try(terraform_data.workspace_codex_unavailable_models[0].input, "")
+    # The models that answered when the plan probed them (workspace_bedrock.tf), among which the pick chooses.
+    CODEX_AVAILABLE_MODELS = try(terraform_data.workspace_codex_available_models[0].input, "")
   }
 }
 
