@@ -53,11 +53,9 @@ RUN python3 /tmp/pick-codex-model.py "$CODEX_PROFILE_PREFIX" "$CODEX_MODEL_PATTE
 
 RUN chmod -R a+r /etc/claude-code /etc/codex
 
-# Kiro Crew is not in the image: a Kiro Crew card installs this release onto its home volume
-# at its first start (kirocrew-start.py). kirocrew-install runs Kiro Crew's own installer,
-# which verifies the release's signed manifest and the SHA-256 of what it downloads. The
-# installer comes from the release tag and is checked here, as the copy the download site
-# serves changes between releases. Bump the version and the checksum together.
+# A Kiro Crew card installs this release onto its home volume at its first start, with Kiro
+# Crew's own installer. The installer comes from the release tag and is checked here, since the
+# copy the download site serves changes between releases: bump the version with the checksum.
 ARG KIROCREW_VERSION=0.16.1
 ARG KIROCREW_INSTALLER_SHA256=fb6a8b9ff063d82d37a59ac1cad927b7007ebfcbd23a3869e4a31447406b5fb9
 RUN mkdir -p /opt/kirocrew && \
