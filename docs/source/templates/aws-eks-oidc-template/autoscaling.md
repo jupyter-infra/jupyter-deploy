@@ -95,7 +95,7 @@ The flag deploys the preset's `workspace-gpu` entry, the pool with alias `gpu` (
 on-demand instances, fleet ceiling `max_gpus: "4"`), which is dormant until the flag is on. The flag adds
 the preset's GPU cards to it by their `alias`: `jupyterlab-gpu`, `jupyterlab-gpu-shared` with
 `enable_shared_workspaces`, and `vscode-gpu` with `enable_default_vscode_app` (see
-[Remote Access](remote-access.md)).
+[Desktop Apps](desktop-apps.md)).
 
 ```yaml
 overrides:
