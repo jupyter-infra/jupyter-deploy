@@ -1188,7 +1188,7 @@ variable "workspace_app_jupyterlab_image_name" {
     upgrade builds into a new repo while previous images stay available for
     running workspaces.
 
-    Example: jupyterlab-v0.5.0
+    Example: jupyterlab-v0.5.1
   EOT
   type        = string
 }
@@ -1248,7 +1248,7 @@ variable "workspace_app_vscode_image_name" {
     upgrade builds into a new repo while previous images stay available for
     running workspaces. Used when a workspace_templates card has app = "vscode".
 
-    Example: vscode-v0.5.0
+    Example: vscode-v0.5.1
   EOT
   type        = string
 }
@@ -1274,7 +1274,7 @@ variable "workspace_app_ws_proxy_image_name" {
     'ws-proxy-v<template version>', follows each template release like the
     workspace image names. Used when a workspace_templates card has app = "vscode".
 
-    Example: ws-proxy-v0.5.0
+    Example: ws-proxy-v0.5.1
   EOT
   type        = string
 }
@@ -1343,7 +1343,7 @@ variable "workspace_bedrock_model_patterns" {
 
     Covers both Claude Code (anthropic.*) and Codex (openai.*) models. Claude Code picks
     its default model per release, which the patterns must keep allowed; Codex uses the
-    best model its release offers among the allowed ones.
+    best model its release offers among the allowed ones the account can call.
 
     Example: ["anthropic.claude-*", "openai.gpt-*"]
   EOT
@@ -1358,6 +1358,22 @@ variable "workspace_bedrock_model_patterns" {
     condition     = alltrue([for p in var.workspace_bedrock_model_patterns : can(regex("^[a-z0-9][a-z0-9.*:-]*$", p))])
     error_message = "workspace_bedrock_model_patterns entries must be model IDs or IAM wildcards (lowercase letters, digits, '.', '-', ':', '*'), without an inference profile prefix or ARN."
   }
+}
+
+variable "workspace_bedrock_codex_model_probe_enabled" {
+  description = <<-EOT
+    Whether the plan checks which OpenAI models the account can call, so Codex skips the others.
+
+    When enabled and a workspace namespace has Bedrock, the plan calls every OpenAI inference
+    profile workspace_bedrock_model_patterns allows once (a 16-token request) with the AWS
+    CLI, as the identity running it. Codex then uses the best model its release offers among
+    those that answered: a model without quota in the account is skipped. The result holds
+    until the profiles, the patterns, the inference scope or workspace_app_codex_version
+    change. The destroy preset disables it.
+
+    Recommended: true
+  EOT
+  type        = bool
 }
 
 variable "workspace_volumes_efs" {
