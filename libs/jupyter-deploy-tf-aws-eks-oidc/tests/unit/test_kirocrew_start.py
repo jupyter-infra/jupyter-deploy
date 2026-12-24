@@ -38,7 +38,7 @@ WAITS = {
     "DELAY_START": 0.05,
     "DELAY_CAP": 0.4,
     "STEADY_RUN": 60.0,
-    "HANDOVER_WAIT": 2.0,
+    "HANDOVER_WAIT": 1.0,
     "PORT_RECHECK": 0.05,
     "INSTALL_TIMEOUT": 30.0,
     "STOP_WAIT": 5.0,
@@ -49,6 +49,10 @@ STAND_IN_HEAD = """#!/bin/bash
 record() { echo "$NAME $*" >> "$FAKE_DIR/events"; }
 alive() { [ -e "$FAKE_DIR/events" ]; }
 hang() { while alive; do sleep 0.02; done; }
+# Seconds since the file was last touched, read from one clock whoever touched it.
+seconds_since() {
+    "$FAKE_PYTHON" -c 'import os, sys, time; print(f"{time.time() - os.stat(sys.argv[1]).st_mtime:.3f}")' "$1"
+}
 # One step per run, read from the named plan file; empty once the plan is used up.
 next_step() {
     local plan="$FAKE_DIR/$1-plan"
@@ -90,13 +94,13 @@ done
 FAKE_INSTALLER = (
     STAND_IN_HEAD
     + """NAME=installer
+trap 'record stopped; exit 143' TERM
 step=$(next_step installer)
 record "started $step"
 case "$step" in
     fail) exit 1 ;;
     nothing) exit 0 ;;
     hang)
-        trap 'record stopped; exit 143' TERM
         record "pid $$"
         hang
         exit 0 ;;
@@ -120,7 +124,8 @@ case "$step" in exit*) exit "${step#exit }" ;; esac
 # Each of the three follows the steps of its plan: fail, hang.
 # The gateway follows its own: "exit <status>", "stay <seconds> <status>" (a run of that length), group
 # (signals its own process group), stubborn (does not end when asked). Without a step it runs until it is
-# asked to end, which takes it a moment.
+# asked to end, which takes it a moment. A gateway touches the gateway-ended file before it ends, and one
+# that starts later records how long after that it did.
 FAKE_LAUNCHER = (
     STAND_IN_HEAD
     + """NAME=kirocrew
@@ -141,13 +146,15 @@ case "$1 $2" in
         exit 0 ;;
 esac
 step=$(next_step kirocrew)
-trap 'sleep 0.2; record stopped; exit 0' TERM
+ended() { touch "$FAKE_DIR/gateway-ended"; }
+trap 'sleep 0.2; record stopped; ended; exit 0' TERM
 record "started $*"
 record "pid $$"
+[ ! -e "$FAKE_DIR/gateway-ended" ] || record "after $(seconds_since "$FAKE_DIR/gateway-ended")"
 report_inherited
 case "$step" in
-    exit*) exit "${step#exit }" ;;
-    stay*) set -- $step; sleep "$2"; exit "$3" ;;
+    exit*) ended; exit "${step#exit }" ;;
+    stay*) set -- $step; sleep "$2"; ended; exit "$3" ;;
     group) kill -TERM 0 ;;
     stubborn) trap '' TERM; record "ignores a stop" ;;
 esac
@@ -283,6 +290,14 @@ class TestKirocrewStart(unittest.TestCase):
     def wait_for_event(self, event: str, times: int = 1) -> None:
         self.wait_for(lambda: self.count(event) >= times, f"{times} x {event!r}")
 
+    def seconds_before_the_next_gateway(self) -> float:
+        """How long after the gateway-ended file was last touched the next gateway started.
+
+        Measured by that gateway, so a slow machine lengthens it and never shortens it.
+        """
+        self.wait_for_event("kirocrew after ")
+        return float(next(e for e in reversed(self.events()) if e.startswith("kirocrew after ")).split()[-1])
+
     def wait_for_output(self, text: str) -> None:
         self.wait_for(lambda: text in self.output(), f"the script saying {text!r}")
 
@@ -380,7 +395,7 @@ class TestKirocrewStart(unittest.TestCase):
     def test_an_install_that_hangs_is_asked_to_end_and_tried_again(self) -> None:
         """Kiro Crew's installer puts a half-built install back when it is asked to end, not when it is killed."""
         self.plan("installer", "hang")
-        self.start(waits={"INSTALL_TIMEOUT": 1.0})
+        self.start(waits={"INSTALL_TIMEOUT": 3.0})
 
         self.wait_for_event(GATEWAY_STARTED)
         self.assertEqual(self.count(INSTALLER_STOPPED), 1)
@@ -388,7 +403,7 @@ class TestKirocrewStart(unittest.TestCase):
 
     def test_an_installer_that_does_not_end_when_asked_is_killed_with_what_it_started(self) -> None:
         self.plan("installer", "stubborn")
-        self.start(waits={"INSTALL_TIMEOUT": 1.0, "STOP_WAIT": 0.3})
+        self.start(waits={"INSTALL_TIMEOUT": 3.0, "STOP_WAIT": 0.3})
 
         self.wait_for_event(GATEWAY_STARTED)
         self.assert_gone(self.pid_of("installer"))
@@ -415,7 +430,7 @@ class TestKirocrewStart(unittest.TestCase):
     def test_no_gateway_starts_until_remote_control_is_stored_as_off(self) -> None:
         self.install_launcher()
         self.plan("remote-control", "fail", "hang")
-        self.start(waits={"STOP_WAIT": 0.5})
+        self.start(waits={"STOP_WAIT": 2.0})
         self.wait_for_event(GATEWAY_STARTED)
 
         events = self.events()
@@ -472,8 +487,8 @@ class TestKirocrewStart(unittest.TestCase):
     def test_the_wait_starts_over_after_a_gateway_ran_steadily(self) -> None:
         """Whether the steady run ended with a failure or as asked."""
         self.install_launcher()
-        self.plan("kirocrew", "exit 1", "exit 1", "stay 1.2 1", "exit 1", "stay 1.2 0", "exit 1")
-        self.start(waits={"STEADY_RUN": 1.0, "HANDOVER_WAIT": 0.1})
+        self.plan("kirocrew", "exit 1", "exit 1", "stay 2.8 1", "exit 1", "stay 2.8 0", "exit 1")
+        self.start(waits={"STEADY_RUN": 2.5, "HANDOVER_WAIT": 0.1})
         self.wait_for_event(GATEWAY_STARTED, times=7)
 
         self.assertEqual(self.announced_waits("starting it again"), [0.05, 0.1, 0.05, 0.1, 0.05])
@@ -481,23 +496,19 @@ class TestKirocrewStart(unittest.TestCase):
     def test_a_gateway_is_started_again_only_after_the_announced_wait(self) -> None:
         self.install_launcher()
         self.plan("kirocrew", "exit 1")
-        self.start(waits={"DELAY_START": 2.0, "DELAY_CAP": 2.0})
-        self.wait_for_output("starting it again in 2s")
+        self.start(waits={"DELAY_START": 1.0, "DELAY_CAP": 1.0})
 
-        time.sleep(0.5)
-        self.assertEqual(self.count(GATEWAY_STARTED), 1)
-        self.wait_for_event(GATEWAY_STARTED, times=2)
+        self.assertGreaterEqual(self.seconds_before_the_next_gateway(), 1.0)
+        self.assertEqual(self.announced_waits("starting it again"), [1.0])
 
     def test_after_the_gateway_ended_as_asked_another_one_gets_the_time_to_answer(self) -> None:
         """`kirocrew restart` ends the gateway with status 0, then starts one that answers seconds later."""
         self.install_launcher()
         self.plan("kirocrew", "exit 0")
         self.start()
-        self.wait_for_output("the gateway ended as asked")
 
-        time.sleep(0.5)
-        self.assertEqual(self.count(GATEWAY_STARTED), 1)
-        self.wait_for_event(GATEWAY_STARTED, times=2)
+        self.assertGreaterEqual(self.seconds_before_the_next_gateway(), WAITS["HANDOVER_WAIT"])
+        self.assertIn("the gateway ended as asked", self.output())
 
     def test_another_gateway_is_left_to_run_and_replaced_once_it_is_gone(self) -> None:
         self.install_launcher()
@@ -508,12 +519,13 @@ class TestKirocrewStart(unittest.TestCase):
             self.wait_for_output(ANOTHER_GATEWAY_ANSWERS)
             time.sleep(0.5)
             self.assertEqual(self.count(GATEWAY_STARTED), 1)
+            # Touched before that gateway goes, so the measured wait is never shorter than the real one.
+            (self.fake / "gateway-ended").touch()
 
         # It may have been restarted the same way: its successor gets the same time to answer.
-        self.wait_for_output("that gateway no longer answers")
-        time.sleep(0.5)
-        self.assertEqual(self.count(GATEWAY_STARTED), 1)
-        self.wait_for_event(GATEWAY_STARTED, times=2)
+        self.assertGreaterEqual(self.seconds_before_the_next_gateway(), WAITS["HANDOVER_WAIT"])
+        self.assertIn("that gateway no longer answers", self.output())
+        self.assertEqual(self.count(GATEWAY_STARTED), 2)
 
     def test_a_gateway_may_run_for_longer_than_an_install_gets(self) -> None:
         self.install_launcher()
@@ -620,7 +632,7 @@ class TestKirocrewStart(unittest.TestCase):
         self.install_launcher()
         self.plan("stop", "hang")
         with self.another_gateway():
-            self.start(waits={"STOP_WAIT": 0.5})
+            self.start(waits={"STOP_WAIT": 2.0})
             self.wait_for_output(ANOTHER_GATEWAY_ANSWERS)
             self.send(signal.SIGTERM)
 
