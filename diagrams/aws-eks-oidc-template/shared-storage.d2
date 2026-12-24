@@ -1,0 +1,172 @@
+# EKS OIDC Template — Shared storage
+
+vars: {
+  d2-config: {
+    layout-engine: elk
+  }
+}
+
+classes: {
+  namespace: {
+    style: {
+      fill: "#dce8f5"
+      stroke: "#1565c0"
+      stroke-width: 2
+      stroke-dash: 3
+      bold: true
+      font-size: 20
+    }
+  }
+
+  workspace: {
+    shape: rectangle
+    icon: ../shared/icons/jupyter.svg
+    icon.near: top-left
+    label.near: top-right
+    style: {
+      fill: "#bbdefb"
+      stroke: "#1565c0"
+      stroke-width: 3
+      bold: true
+      font-size: 18
+    }
+  }
+
+  mount: {
+    shape: rectangle
+    style: {
+      fill: "#ffffff"
+      stroke-width: 2
+      bold: true
+      font-size: 16
+    }
+  }
+
+  directory: {
+    shape: rectangle
+    style: {
+      fill: "#ffffff"
+      stroke: "#2e7d32"
+      stroke-width: 2
+      bold: true
+      font-size: 16
+    }
+  }
+
+  private_flow: {
+    style: {
+      stroke: "#6a1b9a"
+      stroke-width: 3
+      font-size: 16
+    }
+  }
+
+  team_flow: {
+    style: {
+      stroke: "#2e7d32"
+      stroke-width: 3
+      font-size: 16
+    }
+  }
+
+  readonly_flow: {
+    style: {
+      stroke: "#e65100"
+      stroke-width: 3
+      stroke-dash: 5
+      font-size: 16
+    }
+  }
+}
+
+direction: right
+
+aws: "AWS Account" {
+  style: {
+    fill: "#fff3e0"
+    stroke: "#e65100"
+    stroke-width: 3
+    bold: true
+    font-size: 20
+  }
+
+  cluster: "EKS Cluster" {
+    style: {
+      fill: "#e3f2fd"
+      stroke: "#1565c0"
+      stroke-width: 3
+      bold: true
+      font-size: 20
+    }
+
+    team_ml: "team-ml namespace" {
+      class: namespace
+
+      alice: "Alice's workspace" {
+        class: workspace
+        private: "~/private" {class: mount; style.stroke: "#6a1b9a"}
+        team: "~/team" {class: mount; style.stroke: "#2e7d32"}
+        datasets: "~/datasets" {class: mount; style.stroke: "#e65100"}
+      }
+      bob: "Bob's workspace" {
+        class: workspace
+        private: "~/private" {class: mount; style.stroke: "#6a1b9a"}
+        team: "~/team" {class: mount; style.stroke: "#2e7d32"}
+        datasets: "~/datasets" {class: mount; style.stroke: "#e65100"}
+      }
+      public: "Public workspace" {
+        class: workspace
+        team: "~/team" {class: mount; style.stroke: "#2e7d32"}
+        datasets: "~/datasets" {class: mount; style.stroke: "#e65100"}
+      }
+    }
+  }
+
+  efs: "EFS file system" {
+    shape: cylinder
+    icon: ../shared/icons/efs.svg
+    icon.near: top-left
+    label.near: top-center
+    style: {
+      fill: "#e8f5e9"
+      stroke: "#2e7d32"
+      stroke-width: 3
+      bold: true
+      font-size: 20
+    }
+
+    alice_dir: "Alice's directory" {class: directory; style.stroke: "#6a1b9a"}
+    team_dir: "team-ml directory" {class: directory}
+    bob_dir: "Bob's directory" {class: directory; style.stroke: "#6a1b9a"}
+  }
+
+  s3: "S3 bucket" {
+    shape: cylinder
+    icon: ../shared/icons/s3.svg
+    icon.near: top-left
+    label.near: top-right
+    style: {
+      fill: "#fbe9e7"
+      stroke: "#e65100"
+      stroke-width: 3
+      bold: true
+      font-size: 20
+    }
+
+    datasets: "datasets/" {class: directory; style.stroke: "#e65100"}
+  }
+}
+
+# Personal volume (sharing = user)
+aws.cluster.team_ml.alice.private -> aws.efs.alice_dir: "" {class: private_flow; source-arrowhead.label: "rwx {alice-uid, alice-gid}"}
+aws.cluster.team_ml.bob.private -> aws.efs.bob_dir: "" {class: private_flow; source-arrowhead.label: "rwx {bob-uid, bob-gid}"}
+
+# Team volume (sharing = namespace)
+aws.cluster.team_ml.alice.team -> aws.efs.team_dir: "" {class: team_flow; source-arrowhead.label: "rwx {alice-uid, team-ml-gid}"}
+aws.cluster.team_ml.bob.team -> aws.efs.team_dir: "" {class: team_flow; source-arrowhead.label: "rwx {bob-uid, team-ml-gid}"}
+aws.cluster.team_ml.public.team -> aws.efs.team_dir: "" {class: team_flow; source-arrowhead.label: "rwx {team-ml-uid, team-ml-gid}"}
+
+# Read-only bucket
+aws.cluster.team_ml.alice.datasets -> aws.s3.datasets: "" {class: readonly_flow; source-arrowhead.label: "r-x {jd-uid, team-ml-gid}"}
+aws.cluster.team_ml.bob.datasets -> aws.s3.datasets: "" {class: readonly_flow; source-arrowhead.label: "r-x {jd-uid, team-ml-gid}"}
+aws.cluster.team_ml.public.datasets -> aws.s3.datasets: "" {class: readonly_flow; source-arrowhead.label: "r-x {jd-uid, team-ml-gid}"}
