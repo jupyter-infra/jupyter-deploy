@@ -20,9 +20,9 @@ You can also provide a specific AMI ID to override automatic selection.
 
 The instance has two volumes. The root volume inherits its size and settings from the selected AMI, with a configurable minimum size. It persists across instance restarts and instance type changes, as long as the new instance type is compatible with the existing root volume. The template attaches a separate EBS data volume and mounts it into the **JupyterLab** container at `/home/jovyan` — this volume persists user data across container restarts and instance stop/start cycles.
 
-You can optionally attach additional EBS volumes or EFS file systems and mount them into the Jupyter home directory.
+You can optionally attach additional EBS volumes or EFS file systems and mount them into the Jupyter home directory; see [Additional Storage](https://jupyter-deploy.readthedocs.io/en/latest/templates/aws-base-template/additional-storage.html).
 
-EBS volumes cannot cross availability zones, so changing `availability_zone` on a live deployment replaces them. Back them up with `jd volume backup` and restore them with `jd config --restore-volumes` first — see the `AGENT.md` in your project directory for the full sequence. EFS file systems are regional and need none of this.
+EBS volumes cannot cross availability zones, so changing `availability_zone` on a live deployment replaces them. Back them up with `jd volume backup` and restore them with `jd config --restore-volumes` first.
 
 ## TLS
 

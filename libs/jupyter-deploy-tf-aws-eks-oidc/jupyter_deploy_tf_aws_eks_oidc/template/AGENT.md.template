@@ -296,6 +296,12 @@ Turning it on restarts the operator and Authmiddleware once. The aws-oidc chart'
 sidecar to each VS Code workspace pod; the operator signs a five-minute token per connection and
 Authmiddleware verifies it. The sidecar image is copied from its published digest into the
 deployment's ECR beside the VS Code image, and `jd image` lists both as `vscode` and `ws-proxy`.
+Increment `workspace_app_vscode_image_build` to rebuild the VS Code image, and
+`workspace_app_ws_proxy_image_build` to copy the sidecar again; a template release that changes
+the pinned digest also copies it again.
+No SSH key is created or distributed: the SSH server binds the pod's loopback (`127.0.0.1:2222`),
+and the workspace-ingress NetworkPolicy admits the sidecar port from the Traefik pods only. The
+host key persists in the workspace's home volume, so a restart keeps its fingerprint.
 Users connect with the kubectl-workspace plugin
 (https://github.com/jupyter-infra/kubectl-workspace): `kubectl workspace ssh-config --write` once
 per cluster, then `kubectl workspace open <workspace> --editor <vscode|cursor|kiro>`.
