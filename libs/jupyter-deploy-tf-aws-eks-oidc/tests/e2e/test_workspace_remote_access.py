@@ -4,19 +4,15 @@ The cases run in order as one enable_default_vscode_app off->on->off window, eac
 plus jd up: the flag lists the preset's vscode card on the cpu pool, and the window also
 declares a pool-bound VS Code config (remote access exists while a pool lists a card with
 app = "vscode"). The window is CPU-only: enable_default_gpu_pool stays off, so no vscode-gpu
-card renders (test_workspace_remote_gpu covers it). A deployment with remote access or the GPU
-pool on has them turned off first, and
+card renders (test_workspace_remote_gpu covers it). A deployment with remote access (a VS Code or
+Kiro Crew card listed) or the GPU pool on has them turned off first, and
 remote_access_window restores the deployment's variables at the end, or if a case leaves them
 changed. One case maps two extra namespaces to show the card is offered only where listed; the
 restoring apply drops them.
 """
 
-import base64
 import contextlib
-import http.client
 import json
-import re
-import secrets
 from collections.abc import Generator
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -31,7 +27,6 @@ from pytest_jupyter_deploy.polling import poll
 from pytest_jupyter_deploy.workspaces.kubectl import (
     kubectl_apply_workspace,
     kubectl_delete_workspace,
-    kubectl_delete_workspaces_of_templates,
     kubectl_get_workspace_pod,
     kubectl_poll_workspace_status,
     kubectl_request_workspace_connection,
@@ -44,14 +39,15 @@ from .constants import (
     DEFAULT_WORKSPACE_TEMPLATE,
     GPU_POOL_FLAG,
     IMPERSONATED_USER,
+    KIROCREW_FLAG,
     OPERATOR_NAMESPACE,
     ORDER_REMOTE_ACCESS,
-    REMOTE_ACCESS_FLAG,
     ROUTER_NAMESPACE,
     ROUTER_POD_LABELS,
     SIDECAR_CONTAINER,
     SIDECAR_IMAGE_NAME,
     SIDECAR_PORT,
+    VSCODE_FLAG,
     VSCODE_GPU_TEMPLATE_NAME,
     VSCODE_IMAGE_NAME,
     VSCODE_SMALL_TEMPLATE,
@@ -64,26 +60,32 @@ from .constants import (
     WORKSPACE_NAMESPACE,
     WORKSPACES_DIR,
 )
-from .overrides import offered_cards, pools_offering, with_cards, with_names, without_cards, without_names
+from .overrides import namespaces_offering, pools_offering, with_cards, with_names, without_cards, write_overrides
+from .remote_access import (
+    REMOVAL_TIMEOUT_S,
+    flat,
+    ingress_policy_ports,
+    websocket_upgrade_status,
+    window_without_remote_access,
+)
 
 pytestmark = [
     pytest.mark.mutating,
     pytest.mark.usefixtures("kubernetes_cluster_login", "remote_access_window"),
 ]
 
-# The plan's refusal to delete a template a live workspace uses (engine/workspaces.tf).
-TEMPLATE_IN_USE_REFUSAL = "still used by live workspaces"
 # The variables the window rewrites: the flags, the cards, and the mapping that offers them.
 WINDOW_VARIABLES = [
-    REMOTE_ACCESS_FLAG,
+    VSCODE_FLAG,
+    KIROCREW_FLAG,
     GPU_POOL_FLAG,
     "workspace_templates",
     "workspace_nodepools",
     "workspace_namespaces",
 ]
 VSCODE_TEMPLATES = (VSCODE_TEMPLATE_NAME, VSCODE_SMALL_TEMPLATE)
-# Bound for the operator to finalize a removed template or strategy.
-REMOVAL_TIMEOUT_S = 120
+# What `jd image` and `jd health` say of an image that neither flag has built (manifest.yaml).
+IMAGES_NOT_BUILT = f"Set {VSCODE_FLAG} or {KIROCREW_FLAG} to true"
 # The tools the VS Code image promises: the coding agents, and what an editor's remote server
 # install needs (applications/vscode/Dockerfile).
 IMAGE_TOOLS = ("claude", "codex", "git", "curl")
@@ -95,11 +97,6 @@ SPOOF_NAMESPACE = "e2e-ra-spoof"
 # Two throwaway workspace namespaces of the opt-in case: one lists the vscode card, one does not.
 LISTED_NAMESPACE = "e2e-ra-listed"
 UNLISTED_NAMESPACE = "e2e-ra-unlisted"
-
-
-def _flat(text: str) -> str:
-    """The command output on one line, without colors or the box terraform draws around errors."""
-    return " ".join(re.sub(r"\x1b\[[0-9;]*m", "", text).replace("│", " ").split())
 
 
 def _refused_by_config_or_up(e2e_deployment: EndToEndDeployment, overrides: dict[str, Any]) -> str:
@@ -117,7 +114,7 @@ def _refused_by_config_or_up(e2e_deployment: EndToEndDeployment, overrides: dict
         try:
             e2e_deployment.cli.run_command(["jupyter-deploy", "config"])
         except JDCliError as e:
-            return _flat(str(e))
+            return flat(str(e))
         applied = True
         return e2e_deployment.cli.run_command_expecting_failure(
             ["jupyter-deploy", "up", "-y"], timeout_seconds=e2e_deployment.deploy_timeout_seconds
@@ -126,18 +123,7 @@ def _refused_by_config_or_up(e2e_deployment: EndToEndDeployment, overrides: dict
         if applied:
             e2e_deployment.restore_overrides(previous)
         else:
-            for key, value in previous.items():
-                if value is None:
-                    e2e_deployment.delete_override_value(key)
-                else:
-                    e2e_deployment.update_override_value(key, value)
-
-
-def _vscode_on(e2e_deployment: EndToEndDeployment) -> bool:
-    """Whether a pool or the flag lists a card that runs VS Code, which turns remote access on."""
-    listed = offered_cards(e2e_deployment)
-    cards = e2e_deployment.get_list_of_maps_variable_value("workspace_templates")
-    return any(card.get("app") == "vscode" and card["name"] in listed for card in cards)
+            write_overrides(e2e_deployment, previous)
 
 
 def _assert_remote_access_images(e2e_deployment: EndToEndDeployment, *, built: bool, detail: str = "") -> None:
@@ -162,107 +148,24 @@ def _sidecar_port_closed_to_traefik(workspace: str) -> bool:
     return not probe_service(pod_ip, SIDECAR_PORT, from_namespace=ROUTER_NAMESPACE, pod_labels=ROUTER_POD_LABELS)
 
 
-def _ingress_policy_ports(namespace: str) -> dict[str, set[int]]:
-    """The ports the namespace's workspace-ingress NetworkPolicy admits, by source namespace."""
-    result = run_kubectl("get", "networkpolicy", "workspace-ingress", "-n", namespace, "-o", "json", check=True)
-    policy = json.loads(result.stdout)
-    return {
-        rule["from"][0]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"]: {
-            port["port"] for port in rule["ports"]
-        }
-        for rule in policy["spec"]["ingress"]
-    }
-
-
-def _websocket_upgrade_status(url: str, token: str | None) -> int:
-    """HTTP status of the WebSocket upgrade on the connection URL, the request the plugin makes.
-
-    The token travels in the Authorization header as the plugin sends it. The response is not read
-    past its status line; after a 101 the client closes the session without using it.
-    """
-    parsed = urlparse(url)
-    headers = {
-        "Connection": "Upgrade",
-        "Upgrade": "websocket",
-        "Sec-WebSocket-Version": "13",
-        "Sec-WebSocket-Key": base64.b64encode(secrets.token_bytes(16)).decode(),
-    }
-    if token is not None:
-        headers["Authorization"] = f"Bearer {token}"
-    connection = http.client.HTTPSConnection(parsed.netloc, timeout=30)
-    try:
-        connection.request("GET", parsed.path, headers=headers)
-        return connection.getresponse().status
-    finally:
-        connection.close()
-
-
-def _window_open(e2e_deployment: EndToEndDeployment) -> bool:
-    """Whether remote access is still on or the pool-bound config still configured, past the window's last case."""
-    configs = e2e_deployment.get_list_of_maps_variable_value("workspace_templates")
-    return _vscode_on(e2e_deployment) or any(config["name"] == VSCODE_SMALL_TEMPLATE for config in configs)
-
-
 def _gpu_on(e2e_deployment: EndToEndDeployment) -> bool:
     return e2e_deployment.get_bool_variable_value(GPU_POOL_FLAG)
 
 
-def _remote_access_off(e2e_deployment: EndToEndDeployment) -> dict[str, Any]:
-    """The window variables CPU-only with the VS Code cards dormant: both flags off, unlisted everywhere."""
-    cards = e2e_deployment.get_list_of_maps_variable_value("workspace_templates")
-    names = [card["name"] for card in cards if card.get("app") == "vscode"]
-    overrides: dict[str, Any] = {
-        REMOTE_ACCESS_FLAG: False,
-        GPU_POOL_FLAG: False,
-        "workspace_nodepools": [
-            {**pool, "templates": without_names(pool["templates"], names)} if pool.get("templates") else pool
-            for pool in e2e_deployment.get_list_of_maps_variable_value("workspace_nodepools")
-        ],
-    }
-    namespaces = e2e_deployment.get_list_of_maps_variable_value("workspace_namespaces")
-    if namespaces:
-        overrides["workspace_namespaces"] = [
-            {**entry, "templates": without_names(entry.get("templates", ""), names)} for entry in namespaces
-        ]
-    return overrides
-
-
 @pytest.fixture(scope="module")
 def remote_access_window(e2e_deployment: EndToEndDeployment) -> Generator[dict[str, Any], None, None]:
-    """The overrides with remote access off, which the last case restores, and the deployment's own.
+    """The overrides with remote access and the GPU pool off, which the last case restores.
 
-    Skips the module when a workspace_namespaces mapping has no default entry, since only that
-    entry offers cards in the namespace the cases use. A deployment with remote access or the GPU
-    pool on has them turned off first; while a workspace of their cards lives, that is refused and
-    the module skips. Any VS Code workspace past that point is the window's, deleted before the
-    restoring apply.
+    A window that did not reach its last case may also leave the pool-bound config declared.
     """
-    e2e_deployment.ensure_deployed()
-    namespaces = e2e_deployment.get_list_of_maps_variable_value("workspace_namespaces")
-    if namespaces and not any(entry["name"] == WORKSPACE_NAMESPACE for entry in namespaces):
-        pytest.skip(f"the workspace_namespaces mapping has no {WORKSPACE_NAMESPACE} entry to offer the cards in")
-    original = e2e_deployment.snapshot_overrides(WINDOW_VARIABLES)
-    started_on = _vscode_on(e2e_deployment) or _gpu_on(e2e_deployment)
-    if started_on:
-        try:
-            e2e_deployment.ensure_deployed_with_overrides(_remote_access_off(e2e_deployment))
-        except JDCliError as e:
-            for key, value in original.items():
-                if value is None:
-                    e2e_deployment.delete_override_value(key)
-                else:
-                    e2e_deployment.update_override_value(key, value)
-            # Only the in-use guard is the deployment's own state; any other failure is the test's.
-            if TEMPLATE_IN_USE_REFUSAL not in _flat(str(e)):
-                raise
-            pytest.skip(f"the deployment's remote access or GPU pool cannot be turned off, a workspace lives: {e}")
-    window: dict[str, Any] = {"overrides": e2e_deployment.snapshot_overrides(WINDOW_VARIABLES)}
-    yield window
-    if started_on or _window_open(e2e_deployment):
-        # The workspaces of the cards the restoring apply removes pin their templates.
-        with contextlib.suppress(Exception):
-            kubectl_delete_workspaces_of_templates(VSCODE_TEMPLATES, WORKSPACE_NAMESPACE)
-        e2e_deployment.restore_overrides(original)
+
+    def pool_bound_config_declared() -> bool:
+        configs = e2e_deployment.get_list_of_maps_variable_value("workspace_templates")
+        return any(config["name"] == VSCODE_SMALL_TEMPLATE for config in configs)
+
+    yield from window_without_remote_access(
+        e2e_deployment, WINDOW_VARIABLES, VSCODE_TEMPLATES, left_open=pool_bound_config_declared
+    )
 
 
 @pytest.mark.order(ORDER_REMOTE_ACCESS)
@@ -280,7 +183,7 @@ def test_remote_access_is_off_while_the_vscode_cards_are_dormant(
     assert "jupyterlab status:" in status.stdout, (
         f"with one image built, jd image status should pick it:\n{status.stdout}"
     )
-    _assert_remote_access_images(e2e_deployment, built=False, detail=f"needs {REMOTE_ACCESS_FLAG} = true")
+    _assert_remote_access_images(e2e_deployment, built=False, detail=IMAGES_NOT_BUILT)
     vscode_cards = {
         card["name"]
         for card in e2e_deployment.get_list_of_maps_variable_value("workspace_templates")
@@ -308,25 +211,18 @@ def test_enable_default_vscode_app_offers_the_vscode_cards(
     namespaces = e2e_deployment.get_list_of_maps_variable_value("workspace_namespaces")
     cards = [VSCODE_TEMPLATE_CONFIG, VSCODE_SMALL_TEMPLATE_CONFIG]
     overrides: dict[str, Any] = {
-        REMOTE_ACCESS_FLAG: True,
+        VSCODE_FLAG: True,
         "workspace_templates": with_cards(configs, cards),
         "workspace_nodepools": pools_offering(pools, VSCODE_SMALL_TEMPLATE),
     }
     if namespaces:
-        offered = [VSCODE_TEMPLATE_NAME, VSCODE_SMALL_TEMPLATE]
-        overrides["workspace_namespaces"] = [
-            {
-                **entry,
-                "templates": with_names(entry.get("templates", ""), offered),
-            }
-            if entry["name"] == WORKSPACE_NAMESPACE
-            else entry
-            for entry in namespaces
-        ]
+        overrides["workspace_namespaces"] = namespaces_offering(
+            namespaces, [VSCODE_TEMPLATE_NAME, VSCODE_SMALL_TEMPLATE]
+        )
     for key, value in overrides.items():
         e2e_deployment.update_override_value(key, value)
     # The flag is written but not applied yet.
-    _assert_remote_access_images(e2e_deployment, built=False, detail=f"{REMOTE_ACCESS_FLAG} is set, run jd up")
+    _assert_remote_access_images(e2e_deployment, built=False, detail=IMAGES_NOT_BUILT)
     e2e_deployment.ensure_deployed_with([])
 
     image_uri = e2e_deployment.cli.get_str_output("vscode_image_uri")
@@ -350,7 +246,7 @@ def test_enable_default_vscode_app_offers_the_vscode_cards(
     assert VSCODE_GPU_TEMPLATE_NAME not in list_template_names(WORKSPACE_NAMESPACE), (
         f"{VSCODE_GPU_TEMPLATE_NAME} rendered with {GPU_POOL_FLAG} off"
     )
-    assert _ingress_policy_ports(WORKSPACE_NAMESPACE) == {
+    assert ingress_policy_ports(WORKSPACE_NAMESPACE) == {
         ROUTER_NAMESPACE: {WORKSPACE_APP_PORT, SIDECAR_PORT},
         OPERATOR_NAMESPACE: {WORKSPACE_APP_PORT},
     }
@@ -442,8 +338,8 @@ def test_vscode_workspace_runs_with_the_sidecar_and_hands_out_an_ssh_connection(
         assert token, f"connection URL carries no token: {url.geturl()}"
 
         route = url._replace(query="").geturl()
-        assert _websocket_upgrade_status(route, token) == 101
-        without_token = _websocket_upgrade_status(route, None)
+        assert websocket_upgrade_status(route, token) == 101
+        without_token = websocket_upgrade_status(route, None)
         assert 400 <= without_token < 500, f"the route answered {without_token} to an upgrade without a token"
 
         assert probe_workspace_allowed(
@@ -483,7 +379,7 @@ def test_vscode_workspace_runs_with_the_sidecar_and_hands_out_an_ssh_connection(
         error = _refused_by_config_or_up(
             e2e_deployment,
             {
-                REMOTE_ACCESS_FLAG: False,
+                VSCODE_FLAG: False,
                 "workspace_templates": [
                     {**{k: v for k, v in card.items() if k != "alias"}, "app": "jupyterlab"}
                     if card.get("app") == "vscode"
@@ -553,21 +449,21 @@ def test_disable_remote_access_removes_the_vscode_cards(
         poll(
             lambda name=name: resource_absent("workspacetemplates", name, WORKSPACE_NAMESPACE),
             timeout_s=REMOVAL_TIMEOUT_S,
-            msg=f"{name} WorkspaceTemplate still present after disabling {REMOTE_ACCESS_FLAG}",
+            msg=f"{name} WorkspaceTemplate still present after disabling {VSCODE_FLAG}",
         )
     poll(
         lambda: resource_absent("workspaceaccessstrategies", WEBSOCKET_STRATEGY, shared_namespace),
         timeout_s=REMOVAL_TIMEOUT_S,
-        msg=f"{WEBSOCKET_STRATEGY} still present after disabling {REMOTE_ACCESS_FLAG}",
+        msg=f"{WEBSOCKET_STRATEGY} still present after disabling {VSCODE_FLAG}",
     )
     for output_name, name in (("vscode_image_uri", VSCODE_IMAGE_NAME), ("ws_proxy_image_uri", SIDECAR_IMAGE_NAME)):
         assert e2e_deployment.cli.get_str_output(output_name) == ""
         unbuilt = e2e_deployment.cli.run_command_expecting_failure(
             ["jupyter-deploy", "image", "status", "--name", name]
         )
-        assert "not built" in unbuilt and REMOTE_ACCESS_FLAG in unbuilt, unbuilt
-    _assert_remote_access_images(e2e_deployment, built=False, detail=f"needs {REMOTE_ACCESS_FLAG} = true")
-    assert _ingress_policy_ports(WORKSPACE_NAMESPACE) == {
+        assert "not built" in unbuilt and VSCODE_FLAG in unbuilt and KIROCREW_FLAG in unbuilt, unbuilt
+    _assert_remote_access_images(e2e_deployment, built=False, detail=IMAGES_NOT_BUILT)
+    assert ingress_policy_ports(WORKSPACE_NAMESPACE) == {
         ROUTER_NAMESPACE: {WORKSPACE_APP_PORT},
         OPERATOR_NAMESPACE: {WORKSPACE_APP_PORT},
     }

@@ -1,11 +1,24 @@
 """Helpers for the mutating modules that rewrite template variables for a window of cases."""
 
+from typing import Any
+
 from pytest_jupyter_deploy.deployment import EndToEndDeployment
 
-from .constants import REMOTE_ACCESS_FLAG, SHARED_WORKSPACES_FLAG
+from .constants import (
+    GPU_POOL_FLAG,
+    KIROCREW_FLAG,
+    REMOTE_ACCESS_APPS,
+    SHARED_WORKSPACES_FLAG,
+    VSCODE_FLAG,
+    WORKSPACE_NAMESPACE,
+)
 
 # The alias of the card each CPU flag lists.
-FLAG_ALIASES = {REMOTE_ACCESS_FLAG: "vscode", SHARED_WORKSPACES_FLAG: "jupyterlab-shared"}
+FLAG_ALIASES = {
+    VSCODE_FLAG: "vscode",
+    KIROCREW_FLAG: "kirocrew",
+    SHARED_WORKSPACES_FLAG: "jupyterlab-shared",
+}
 
 
 def with_names(csv: str, names: list[str]) -> str:
@@ -36,6 +49,62 @@ def offered_cards(e2e_deployment: EndToEndDeployment) -> set[str]:
         if e2e_deployment.get_bool_variable_value(flag) and alias in by_alias
     }
     return listed | flagged
+
+
+def remote_access_on(e2e_deployment: EndToEndDeployment) -> bool:
+    """Whether a pool or a flag lists a VS Code or Kiro Crew card, which turns remote access on."""
+    listed = offered_cards(e2e_deployment)
+    cards = e2e_deployment.get_list_of_maps_variable_value("workspace_templates")
+    return any(card.get("app") in REMOTE_ACCESS_APPS and card["name"] in listed for card in cards)
+
+
+def overrides_without_remote_access(
+    e2e_deployment: EndToEndDeployment, *, keep_gpu_pool: bool = False
+) -> dict[str, Any]:
+    """The overrides that leave the deployment without remote access, and CPU-only unless the GPU pool is kept.
+
+    The VS Code and Kiro Crew flags go off, and no pool or namespace lists a VS Code or Kiro Crew card.
+    """
+    cards = e2e_deployment.get_list_of_maps_variable_value("workspace_templates")
+    names = [card["name"] for card in cards if card.get("app") in REMOTE_ACCESS_APPS]
+    overrides: dict[str, Any] = {
+        VSCODE_FLAG: False,
+        KIROCREW_FLAG: False,
+        "workspace_nodepools": [
+            {**pool, "templates": without_names(pool["templates"], names)} if pool.get("templates") else pool
+            for pool in e2e_deployment.get_list_of_maps_variable_value("workspace_nodepools")
+        ],
+    }
+    if not keep_gpu_pool:
+        overrides[GPU_POOL_FLAG] = False
+    namespaces = e2e_deployment.get_list_of_maps_variable_value("workspace_namespaces")
+    if namespaces:
+        overrides["workspace_namespaces"] = [
+            {**entry, "templates": without_names(entry.get("templates", ""), names)} for entry in namespaces
+        ]
+    return overrides
+
+
+def write_overrides(e2e_deployment: EndToEndDeployment, values: dict[str, Any]) -> None:
+    """Write a snapshot of overrides back without applying it."""
+    for key, value in values.items():
+        if value is None:
+            e2e_deployment.delete_override_value(key)
+        else:
+            e2e_deployment.update_override_value(key, value)
+
+
+def namespaces_offering(namespaces: list[dict[str, str]], names: list[str]) -> list[dict[str, str]]:
+    """The workspace_namespaces entries with the default namespace's entry also listing the cards.
+
+    With a mapping, a namespace offers only the cards its entry lists.
+    """
+    return [
+        {**entry, "templates": with_names(entry.get("templates", ""), names)}
+        if entry["name"] == WORKSPACE_NAMESPACE
+        else entry
+        for entry in namespaces
+    ]
 
 
 def with_cards(cards: list[dict[str, str]], extra: list[dict[str, str]]) -> list[dict[str, str]]:

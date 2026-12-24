@@ -46,6 +46,10 @@ With `enable_default_vscode_app` set to `true`, users also open a workspace in *
 **Kiro** on their own machine, over SSH carried through the same HTTPS entry point. See
 [Remote Access](remote-access.md).
 
+With `enable_default_kirocrew_app` set to `true`, users also create workspaces that run a **Kiro Crew**
+gateway, which they reach from the **Kiro Crew** desktop app over the same SSH connection. See
+[Kiro Crew](kiro-crew.md).
+
 ## Next Steps
 
 ```{toctree}
@@ -56,6 +60,7 @@ user-guide
 architecture
 web-ui
 remote-access
+kiro-crew
 team-isolation
 bedrock-integration
 autoscaling

@@ -101,7 +101,7 @@ resource "helm_release" "jupyter_k8s" {
     ],
     # Remote access (workspace_remote_access.tf): the operator signs the connection
     # tokens of the WebSocket access strategy with a rotated in-cluster secret.
-    local.workspace_vscode_enabled ? [
+    local.workspace_remote_access_enabled ? [
       {
         name  = "extensionApi.jwtSecret.enable"
         value = "true"
@@ -115,8 +115,8 @@ resource "helm_release" "jupyter_k8s" {
       error_message = "the workspace templates need the jupyter-k8s chart at 0.5.1 or later, which enforces the sharing types, security contexts and volumes they pin and resolves the user volumes' directories (subPath templates); workspace_operator_chart_version is \"${var.workspace_operator_chart_version}\"."
     }
     precondition {
-      condition     = !local.workspace_vscode_enabled || local.remote_access_chart_at_floor.operator
-      error_message = "a VS Code card (app = \"vscode\") needs the jupyter-k8s chart at 0.3.0 or later, which serves workspace connections and signs their tokens; workspace_operator_chart_version is \"${var.workspace_operator_chart_version}\"."
+      condition     = !local.workspace_remote_access_enabled || local.remote_access_chart_at_floor.operator
+      error_message = "a VS Code or Kiro Crew card (app = \"vscode\" or \"kirocrew\") needs the jupyter-k8s chart at 0.3.0 or later, which serves workspace connections and signs their tokens; workspace_operator_chart_version is \"${var.workspace_operator_chart_version}\"."
     }
   }
 
@@ -274,7 +274,7 @@ resource "helm_release" "workspace_router" {
     ],
     # Remote access (workspace_remote_access.tf): the WebSocket access strategy with
     # its sidecar, and the bearer-auth handler that verifies the connection tokens.
-    local.workspace_vscode_enabled ? [
+    local.workspace_remote_access_enabled ? [
       {
         name  = "accessStrategy.createWebSocket"
         value = "true"
@@ -355,17 +355,17 @@ resource "helm_release" "workspace_router" {
 
   lifecycle {
     precondition {
-      condition = length(local.workspace_vscode_dropped_in_use) == 0
+      condition = length(local.workspace_remote_access_dropped_in_use) == 0
       error_message = format(
-        "this change removes the last VS Code card (app = \"vscode\"), which removes the VS Code images and the WebSocket access strategy, but %d workspaces still connect through it, e.g. %s%s. List them with: kubectl get workspaces -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,STRATEGY:.spec.accessStrategy.name. Delete them first (kubectl delete workspace <name> -n <namespace>), or keep a VS Code card.",
-        length(local.workspace_vscode_dropped_in_use),
-        join(", ", slice(local.workspace_vscode_dropped_in_use, 0, min(length(local.workspace_vscode_dropped_in_use), local.workspace_sharing_examples))),
-        length(local.workspace_vscode_dropped_in_use) > local.workspace_sharing_examples ? " (and ${length(local.workspace_vscode_dropped_in_use) - local.workspace_sharing_examples} more)" : "",
+        "this change removes the last VS Code or Kiro Crew card (app = \"vscode\" or \"kirocrew\"), which removes the VS Code images and the WebSocket access strategy, but %d workspaces still connect through it, e.g. %s%s. List them with: kubectl get workspaces -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,STRATEGY:.spec.accessStrategy.name. Delete them first (kubectl delete workspace <name> -n <namespace>), or keep such a card.",
+        length(local.workspace_remote_access_dropped_in_use),
+        join(", ", slice(local.workspace_remote_access_dropped_in_use, 0, min(length(local.workspace_remote_access_dropped_in_use), local.workspace_sharing_examples))),
+        length(local.workspace_remote_access_dropped_in_use) > local.workspace_sharing_examples ? " (and ${length(local.workspace_remote_access_dropped_in_use) - local.workspace_sharing_examples} more)" : "",
       )
     }
     precondition {
-      condition     = !local.workspace_vscode_enabled || local.remote_access_chart_at_floor.router
-      error_message = "a VS Code card (app = \"vscode\") needs the aws-oidc chart at 0.2.1 or later, which carries the WebSocket access strategy; workspace_router_chart_version is \"${var.workspace_router_chart_version}\"."
+      condition     = !local.workspace_remote_access_enabled || local.remote_access_chart_at_floor.router
+      error_message = "a VS Code or Kiro Crew card (app = \"vscode\" or \"kirocrew\") needs the aws-oidc chart at 0.2.1 or later, which carries the WebSocket access strategy; workspace_router_chart_version is \"${var.workspace_router_chart_version}\"."
     }
   }
 

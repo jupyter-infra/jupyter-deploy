@@ -264,7 +264,7 @@ The template creates infrastructure for building custom workspace images:
 - **CodeBuild project** — Builds Dockerfiles from the `applications/` directory and pushes to ECR.
 - **IAM role** — CodeBuild service role with permissions for ECR push and CloudWatch Logs.
 
-The template builds the JupyterLab image on the first deploy. With `enable_default_vscode_app = true`, it also builds the VS Code image, whose workspaces users open over SSH from VS Code, Cursor or Kiro.
+The template builds the JupyterLab image on the first deploy. With `enable_default_vscode_app = true`, it also builds the VS Code image, whose workspaces users open over SSH from VS Code, Cursor or Kiro. With `enable_default_kirocrew_app = true`, workspaces from the Kiro Crew card run that image with a Kiro Crew gateway, which users reach from the Kiro Crew desktop app.
 
 ### IAM
 
@@ -359,7 +359,7 @@ The template provides two variable presets:
 | workspace_volume_snapshots_enabled | `bool` | `true` | Snapshot workspace volumes on a schedule (Data Lifecycle Manager); `jd down` deletes the snapshots |
 | workspace_volume_snapshot_interval_hours | `number` | `24` | Hours between two snapshots of a workspace volume (1, 2, 3, 4, 6, 8, 12 or 24) |
 | workspace_volume_snapshot_retain_count | `number` | `7` | Scheduled snapshots kept per workspace volume |
-| workspace_templates | `list(map(string))` | `jupyterlab`, `jupyterlab-shared`, `vscode`, `jupyterlab-gpu`, `jupyterlab-gpu-shared`, `vscode-gpu` | Workspace cards; `alias` names the built-in role a card plays; `app = "vscode"` makes a VS Code card (and builds its image), `access = "shared"` a card whose workspaces every namespace member opens, `volumes` the `workspace_volumes_*` volumes it mounts (`efs-`, `s3files-`, `fsx-`) |
+| workspace_templates | `list(map(string))` | `jupyterlab`, `jupyterlab-shared`, `vscode`, `kirocrew`, `jupyterlab-gpu`, `jupyterlab-gpu-shared`, `vscode-gpu` | Workspace cards; `alias` names the built-in role a card plays; `app = "vscode"` makes a VS Code card (and builds its image), `app = "kirocrew"` a Kiro Crew card (on the same image), `access = "shared"` a card whose workspaces every namespace member opens, `volumes` the `workspace_volumes_*` volumes it mounts (`efs-`, `s3files-`, `fsx-`) |
 | workspace_volumes_efs | `list(map(string))` | `[]` | EFS volumes cards mount through their `volumes` key, one directory per namespace (`sharing = "namespace"`) or per user (`sharing = "user"`); empty = no file system |
 | workspace_volumes_s3files | `list(map(string))` | `[]` | S3 Files volumes, as `workspace_volumes_efs`, on a bucket the template creates; empty = no file system |
 | workspace_volumes_fsx | `list(map(string))` | `[]` | FSx for Lustre volumes, as `workspace_volumes_efs`; empty = no file system |
@@ -370,6 +370,7 @@ The template provides two variable presets:
 | workspace_shared_storage_termination_protection | `string` | `enabled` | `enabled` refuses a change that deletes a shared storage file system and its files (removing the last volume of a file system type, or any change that requires destroying the file system); `jd down` deletes them either way |
 | enable_shared_workspaces | `bool` | `true` | Add the card with alias `jupyterlab-shared`, whose workspaces every member of the namespace opens and manages, to the `workspace_nodepools` entry with alias `cpu`, and `jupyterlab-gpu-shared` to the one with alias `gpu` |
 | enable_default_vscode_app | `bool` | `false` | Add the card with alias `vscode` to the `workspace_nodepools` entry with alias `cpu`, which builds the VS Code image; users open its workspaces in VS Code, Cursor or Kiro over SSH with the `kubectl workspace` plugin |
+| enable_default_kirocrew_app | `bool` | `false` | Add the card with alias `kirocrew` to the `workspace_nodepools` entry with alias `cpu`; its workspaces run the VS Code image with a Kiro Crew gateway, which users reach from the Kiro Crew desktop app over SSH |
 | enable_default_gpu_pool | `bool` | `false` | Deploy the `workspace_nodepools` entry with alias `gpu` |
 | nvidia_device_plugin_version | `string` | See preset | Version of the NVIDIA device plugin chart (the template installs it when any pool entry sets `accelerator = "nvidia"`) |
 
@@ -392,8 +393,8 @@ The template provides two variable presets:
 | `get_started_url` | URL to the web UI |
 | `secret_arn` | ARN of the Secrets Manager secret storing the OAuth app client secret |
 | `jupyterlab_image_uri` | ECR image URI for the JupyterLab workspace image |
-| `vscode_image_uri` | ECR image URI for the VS Code workspace image; empty unless a pool lists a `workspace_templates` card with `app = "vscode"` (`enable_default_vscode_app`) |
-| `ws_proxy_image_uri` | ECR image URI of the ws-proxy sidecar copy run by VS Code workspace pods; empty unless a pool lists a `workspace_templates` card with `app = "vscode"` (`enable_default_vscode_app`) |
+| `vscode_image_uri` | ECR image URI for the VS Code workspace image; empty unless a pool lists a `workspace_templates` card with `app = "vscode"` or `"kirocrew"` (`enable_default_vscode_app`, `enable_default_kirocrew_app`) |
+| `ws_proxy_image_uri` | ECR image URI of the ws-proxy sidecar copy run by VS Code and Kiro Crew workspace pods; empty unless a pool lists a `workspace_templates` card with `app = "vscode"` or `"kirocrew"` (`enable_default_vscode_app`, `enable_default_kirocrew_app`) |
 | `kubeconfig_path` | Path to the local kubeconfig file for this cluster |
 | `workspace_bedrock_roles` | JSON-encoded map of workspace namespace to the IAM role granting its workspaces Bedrock |
 | `acm_certificate_arn` | ARN of the ACM certificate for the deployment domain |

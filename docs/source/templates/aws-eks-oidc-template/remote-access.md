@@ -22,6 +22,8 @@ overrides:
 
 The flag adds the `vscode` card to the `workspace_nodepools` entry with alias `cpu`.
 Listing a card with `app: vscode` in a pool's `templates` turns VS Code on too, flag or not.
+A Kiro Crew card (`app: kirocrew`, see [Kiro Crew](kiro-crew.md)) runs the same image over the
+same connection, and turns remote access on the same way.
 
 The first apply builds the VS Code image and copies the `ws-proxy` sidecar image from the digest
 the template pins into the deployment's ECR, a few minutes in AWS CodeBuild. It also restarts the
@@ -77,10 +79,11 @@ logs`, `jd server exec` and `jd server connect` act on `workspace` and print the
 picked; pass `--service ws-proxy` for the sidecar's logs.
 
 `jd image list` shows the VS Code image and the `ws-proxy` sidecar copy beside the JupyterLab
-one, marked as not built while the flag is off, and `jd health` skips them, naming the flag they
-need. `jd image status --name vscode` and
+one. While no pool lists a VS Code or [Kiro Crew](kiro-crew.md) card, both are marked as not
+built, `jd health` skips them, and each names the two flags that build them,
+`enable_default_vscode_app` and `enable_default_kirocrew_app`. `jd image status --name vscode` and
 `jd image vulnerabilities --name vscode` report on the VS Code image, `--name ws-proxy` on the
-sidecar copy; with the flag off they say the image is not built. With more than one image built,
+sidecar copy; before the images are built they say so. With more than one image built,
 the per-image `jd image` commands need `--name`.
 
 ## Limits
@@ -124,5 +127,6 @@ overrides:
 
 Setting `enable_default_vscode_app` back to `false` removes the VS Code cards, the VS Code image and
 the WebSocket access strategy, unless a pool still lists a VS Code card by name; the cards stay
-declared in `workspace_templates`. Delete the VS Code workspaces first: `jd config` refuses to
+declared in `workspace_templates`. The image and the strategy also stay while a Kiro Crew card is on.
+Delete the VS Code workspaces first: `jd config` refuses to
 remove a template a live workspace still uses.

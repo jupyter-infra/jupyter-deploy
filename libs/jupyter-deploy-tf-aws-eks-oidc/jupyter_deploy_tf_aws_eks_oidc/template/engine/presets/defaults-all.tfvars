@@ -64,10 +64,10 @@ routing_instance_generation_min = "6"
 routing_disk_size_gb            = 50
 
 # The flags pick the pools by alias: the cpu pool takes the cards of
-# enable_shared_workspaces and enable_default_vscode_app; the gpu pool is deployed only
-# with enable_default_gpu_pool, and takes its cards. Its role is explicit: the accelerator
-# default would yield "workspace-gpu" (the pool name), and tests, fixtures and docs pin
-# "workspaces-gpu".
+# enable_shared_workspaces, enable_default_vscode_app and enable_default_kirocrew_app; the
+# gpu pool is deployed only with enable_default_gpu_pool, and takes its cards. Its role is
+# explicit: the accelerator default would yield "workspace-gpu" (the pool name), and tests,
+# fixtures and docs pin "workspaces-gpu".
 workspace_nodepools = [
   {
     name              = "workspace-cpu"
@@ -92,9 +92,10 @@ workspace_nodepools = [
 ]
 
 # Cards no pool lists are dormant. The flags list the cards by alias:
-# enable_shared_workspaces and enable_default_vscode_app list jupyterlab-shared and vscode
-# on the cpu pool; enable_default_gpu_pool lists jupyterlab-gpu on the gpu pool, plus
-# jupyterlab-gpu-shared and vscode-gpu with those flags.
+# enable_shared_workspaces, enable_default_vscode_app and enable_default_kirocrew_app list
+# jupyterlab-shared, vscode and kirocrew on the cpu pool; enable_default_gpu_pool lists
+# jupyterlab-gpu on the gpu pool, plus jupyterlab-gpu-shared with enable_shared_workspaces
+# and vscode-gpu with enable_default_vscode_app.
 workspace_templates = [
   {
     name         = "jupyterlab"
@@ -115,6 +116,13 @@ workspace_templates = [
     app          = "vscode"
     display_name = "VS Code"
     description  = "Workspace for VS Code, Cursor or Kiro over SSH, with persistent EBS storage"
+  },
+  {
+    name         = "kirocrew"
+    alias        = "kirocrew"
+    app          = "kirocrew"
+    display_name = "Kiro Crew"
+    description  = "Workspace for the Kiro Crew desktop app over SSH, with persistent EBS storage"
   },
   {
     name         = "jupyterlab-gpu"
@@ -156,4 +164,5 @@ workspace_volumes_s3_external                  = []
 enable_default_gpu_pool                        = false
 enable_shared_workspaces                       = true
 enable_default_vscode_app                      = false
+enable_default_kirocrew_app                    = false
 nvidia_device_plugin_version                   = "0.20.2"

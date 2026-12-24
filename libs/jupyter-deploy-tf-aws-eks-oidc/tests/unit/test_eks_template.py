@@ -1,6 +1,7 @@
 """Tests for the template module."""
 
 import filecmp
+import json
 import re
 import tomllib
 import unittest
@@ -91,6 +92,116 @@ def test_vscode_ssh_server_listens_on_the_port_the_template_probes() -> None:
     probed = re.search(r"remote_access_ssh_port\s*=\s*(\d+)", remote_access_tf)
     assert probed is not None
     assert listens_on.group(1) == probed.group(1)
+
+
+def _kirocrew_card_command() -> list[str]:
+    """The command of the Kiro Crew card in workspace_remote_access.tf, with the SSH port it refers to."""
+    remote_access_tf = (TEMPLATE_PATH / "engine" / "workspace_remote_access.tf").read_text()
+    block = re.search(r"kirocrew_app = .*?containerConfig = \{\s*command = \[(.*?)\]", remote_access_tf, re.S)
+    assert block is not None, "kirocrew_app must set containerConfig.command"
+    port = re.search(r"remote_access_ssh_port\s*=\s*(\d+)", remote_access_tf)
+    assert port is not None
+    elements = [element.strip() for element in block.group(1).split(",") if element.strip()]
+    return [
+        port.group(1) if element == "tostring(local.remote_access_ssh_port)" else element.strip('"')
+        for element in elements
+    ]
+
+
+def test_kirocrew_card_starts_the_ssh_server_the_way_the_vscode_image_does() -> None:
+    """The card replaces the image's entrypoint: tini, the same entrypoint, the start script, the same server."""
+    dockerfile = (TEMPLATE_PATH / "applications" / "vscode" / "Dockerfile").read_text()
+    entrypoint = re.search(r"^ENTRYPOINT (\[.*\])$", dockerfile, re.M)
+    assert entrypoint is not None
+    image_command: list[str] = json.loads(entrypoint.group(1))
+
+    assert _kirocrew_card_command() == [
+        "/usr/bin/tini",
+        "--",
+        image_command[0],
+        "/usr/local/bin/kirocrew-start.py",
+        *image_command[1:],
+    ]
+
+
+def test_vscode_image_installs_what_the_kirocrew_card_starts() -> None:
+    dockerfile = (TEMPLATE_PATH / "applications" / "vscode" / "Dockerfile").read_text()
+    installed = re.search(r"apt-get install -y --no-install-recommends ([a-z0-9 -]+)", dockerfile)
+    assert installed is not None
+    # tini is the first process; openssl verifies the signature of the Kiro Crew release.
+    assert {"tini", "openssl"} <= set(installed.group(1).split())
+    assert re.search(r"^COPY .*\bkirocrew-start\.py /usr/local/bin/$", dockerfile, re.M)
+    assert re.search(r"chmod \+x .*/usr/local/bin/kirocrew-start\.py", dockerfile)
+
+    start_script = (TEMPLATE_PATH / "applications" / "vscode" / "kirocrew-start.py").read_text()
+    installer = re.search(r'^INSTALL_COMMAND = \["([^"]+)"\]$', start_script, re.M)
+    assert installer is not None
+    assert f"> /usr/local/bin/{installer.group(1)}" in dockerfile, "the image must install the command the script runs"
+
+
+def test_kirocrew_installer_is_pinned_to_a_release_and_checked() -> None:
+    """The installer comes from the release tag, since the copy the download site serves changes between releases."""
+    dockerfile = (TEMPLATE_PATH / "applications" / "vscode" / "Dockerfile").read_text()
+    assert re.search(r"^ARG KIROCREW_VERSION=\d+\.\d+\.\d+$", dockerfile, re.M)
+    assert re.search(r"^ARG KIROCREW_INSTALLER_SHA256=[0-9a-f]{64}$", dockerfile, re.M)
+    assert "https://raw.githubusercontent.com/kirodotdev/KiroCrew/v${KIROCREW_VERSION}/cli.sh" in dockerfile
+    assert 'echo "${KIROCREW_INSTALLER_SHA256}  /opt/kirocrew/cli.sh" | sha256sum -c -' in dockerfile
+    assert "cli.sh --version %s" in dockerfile, "the installer must install the pinned release"
+
+
+def _kirocrew_card_overrides() -> str:
+    """What `kirocrew_app` sets over `vscode_app` in workspace_remote_access.tf."""
+    remote_access_tf = (TEMPLATE_PATH / "engine" / "workspace_remote_access.tf").read_text()
+    block = re.search(r"kirocrew_app = merge\(local\.vscode_app, \{\n(.*?)\n  \}\)", remote_access_tf, re.S)
+    assert block is not None, "kirocrew_app must be the vscode_app with overrides"
+    return block.group(1)
+
+
+def test_kirocrew_chart_fixture_is_the_vscode_one_with_what_the_card_overrides() -> None:
+    """The chart tests render a hand-written copy of the card, which this ties to the Terraform source."""
+    overrides = _kirocrew_card_overrides()
+    fixture = yaml.safe_load(
+        (Path(__file__).parent / "chart_render_data" / "values_workspace_defaults_remote_access.yaml").read_text()
+    )
+    cards = {entry["name"]: entry for entry in fixture["workspaceTemplates"]}
+    kirocrew, vscode = cards["kirocrew"], cards["vscode"]
+
+    differing = {key for key in kirocrew.keys() | vscode.keys() if kirocrew.get(key) != vscode.get(key)}
+    # A card's name and description come from its workspace_templates entry, not from its app.
+    assert differing - {"name", "description"} == set(re.findall(r"^    (\w+)\s*=", overrides, re.M))
+
+    sizes = re.findall(r'(requests|limits)\s*=\s*\{ cpu = "([^"]+)", memory = "([^"]+)" \}', overrides)
+    assert kirocrew["defaultResources"] == {name: {"cpu": cpu, "memory": memory} for name, cpu, memory in sizes}
+    memory_bounds = re.search(r'memory = \{ min = "([^"]+)", max = "([^"]+)" \}', overrides)
+    assert memory_bounds is not None
+    assert "cpu    = local.vscode_app.resourceBounds.cpu" in overrides
+    assert kirocrew["resourceBounds"] == {
+        "cpu": vscode["resourceBounds"]["cpu"],
+        "memory": {"min": memory_bounds.group(1), "max": memory_bounds.group(2)},
+    }
+    smallest_volume = re.search(r'storageMinSize\s*=\s*"([^"]+)"', overrides)
+    assert smallest_volume is not None
+    assert kirocrew["storageMinSize"] == smallest_volume.group(1)
+    assert kirocrew["containerConfig"]["command"] == _kirocrew_card_command()
+
+
+def test_what_the_kirocrew_card_overrides_reaches_the_chart() -> None:
+    """workspaces.tf copies an app's values into its cards key by key."""
+    workspaces_tf = (TEMPLATE_PATH / "engine" / "workspaces.tf").read_text()
+    passed_on = set(re.findall(r"^\s+(\w+)\s*=\s*a\.(?=\1\b)", workspaces_tf, re.M))
+    overridden = set(re.findall(r"^    (\w+)\s*=", _kirocrew_card_overrides(), re.M))
+    assert overridden <= passed_on, f"workspace_base_cards drops {sorted(overridden - passed_on)}"
+
+
+def test_the_apps_reached_over_ssh_are_the_ones_the_card_rules_restrict() -> None:
+    """A variable validation cannot read a local, so variables.tf repeats the list of workspaces.tf."""
+    workspaces_tf = (TEMPLATE_PATH / "engine" / "workspaces.tf").read_text()
+    apps = re.search(r"workspace_remote_access_apps = (\[[^\]]*\])", workspaces_tf)
+    assert apps is not None
+    variables_tf = (TEMPLATE_PATH / "engine" / "variables.tf").read_text()
+    restricted = re.findall(r'!contains\((\[[^\]]*\]), lookup\(t, "app", "jupyterlab"\)\)', variables_tf)
+    # Private only, and no idle shutdown.
+    assert restricted == [apps.group(1)] * 2
 
 
 def test_chart_versions_match_template_version() -> None:
