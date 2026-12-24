@@ -50,13 +50,10 @@ output "trust_subjects" {
   description = "OIDC subjects the role trusts."
   value       = local.trust_subjects
 
-  # Without a workflow pin, a wildcard would let any workflow in any matching
-  # repository assume the role.
+  # The subject is matched with StringLike, so * or ? in a name would trust
+  # repositories that nobody listed.
   precondition {
-    condition = (
-      alltrue([for repo in local.trust_repos : length(regexall("[*?]", repo)) == 0])
-      || length(var.oidc_job_workflow_refs) > 0
-    )
-    error_message = "A repository name with a wildcard requires oidc_job_workflow_refs."
+    condition     = alltrue([for repo in local.trust_repos : length(regexall("[*?]", repo)) == 0])
+    error_message = "A repository name must not contain * or ?: list each repository by name."
   }
 }

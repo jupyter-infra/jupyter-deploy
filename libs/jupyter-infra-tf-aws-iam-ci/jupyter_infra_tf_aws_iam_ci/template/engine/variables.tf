@@ -450,8 +450,7 @@ variable "publish_repo" {
 variable "review_repos" {
   description = <<-EOT
     GitHub repositories that run reviews (assume the run role). Used only when
-    create_review_resources is true. ["*"] trusts every repository of the
-    organization and requires review_trust_workflow_refs.
+    create_review_resources is true.
 
     Example: ["jupyter-k8s"]
   EOT

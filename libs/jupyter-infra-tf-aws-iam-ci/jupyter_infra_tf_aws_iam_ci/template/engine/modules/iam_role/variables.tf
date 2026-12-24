@@ -31,7 +31,7 @@ variable "github_repo" {
 }
 
 variable "github_repos" {
-  description = "GitHub repository names for multi-repo trust. When non-empty, takes precedence over github_repo. A name with a wildcard (\"*\" for every repository of the organization) requires oidc_job_workflow_refs."
+  description = "GitHub repository names for multi-repo trust. When non-empty, takes precedence over github_repo."
   type        = list(string)
   default     = []
 }

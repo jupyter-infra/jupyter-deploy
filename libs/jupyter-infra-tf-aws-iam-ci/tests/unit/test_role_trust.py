@@ -254,38 +254,27 @@ class TestTrustWithWorkflowPin(RoleTrustTestCase):
     def test_other_repository_running_the_pinned_workflow_is_refused(self) -> None:
         self.assertFalse(_trusts(self.policy, _token("octo-other", workflow=REVIEW_WORKFLOW)))
 
-
-class TestTrustOfEveryRepository(RoleTrustTestCase):
-    policy: ClassVar[dict[str, Any]]
-
-    def setUp(self) -> None:
-        self.policy = self._policy(
-            github_repos='["*"]',
-            github_org_id=ORG_ID,
-            oidc_job_workflow_refs=json.dumps([REVIEW_WORKFLOW]),
-        )
-
-    def test_any_repository_running_the_pinned_workflow_is_trusted(self) -> None:
-        self.assertTrue(_trusts(self.policy, _token("octo-repo", workflow=REVIEW_WORKFLOW)))
-        self.assertTrue(_trusts(self.policy, _token("octo-new", workflow=REVIEW_WORKFLOW, ids_in_subject=True)))
-
-    def test_repository_running_its_own_workflow_is_refused(self) -> None:
-        self.assertFalse(_trusts(self.policy, _token("octo-new")))
-
     def test_other_organization_running_the_pinned_workflow_is_refused(self) -> None:
         # Any repository on GitHub can call a public reusable workflow.
-        outsider = _token("fork", org="octo-rival", org_id="777", workflow=REVIEW_WORKFLOW)
+        outsider = _token(org="octo-rival", org_id="777", workflow=REVIEW_WORKFLOW)
         self.assertFalse(_trusts(self.policy, outsider))
 
-    def test_other_environment_is_refused(self) -> None:
-        self.assertFalse(_trusts(self.policy, _token(environment="release", workflow=REVIEW_WORKFLOW)))
 
-    def test_wildcard_without_a_pinned_workflow_does_not_plan(self) -> None:
-        for repos in ('["*"]', '["octo-repo", "octo-*"]'):
-            with self.subTest(repos=repos):
-                plan = self._plan(github_repos=repos, github_org_id=ORG_ID)
+class TestRepositoryNames(RoleTrustTestCase):
+    def test_wildcard_in_a_repository_name_does_not_plan(self) -> None:
+        pinned = {"github_org_id": ORG_ID, "oidc_job_workflow_refs": json.dumps([REVIEW_WORKFLOW])}
+        for variables in (
+            {"github_repos": '["*"]'},
+            {"github_repos": '["octo-repo", "octo-*"]'},
+            {"github_repos": '["octo-rep?"]'},
+            {"github_repo": "*"},
+            # The organization id and a pinned workflow do not make a wildcard acceptable.
+            {"github_repos": '["*"]', **pinned},
+        ):
+            with self.subTest(variables):
+                plan = self._plan(**variables)
                 self.assertNotEqual(plan.returncode, 0)
-                self.assertIn("requires oidc_job_workflow_refs", re.sub(r"\s+", " ", plan.stderr.replace("│", "")))
+                self.assertIn("must not contain * or ?", re.sub(r"\s+", " ", plan.stderr.replace("│", "")))
 
 
 @_SKIP_WITHOUT_TERRAFORM
