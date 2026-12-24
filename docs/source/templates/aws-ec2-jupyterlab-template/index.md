@@ -26,6 +26,7 @@ prerequisites
 user-guide
 architecture
 bedrock-integration
+additional-storage
 details
 ```
 
