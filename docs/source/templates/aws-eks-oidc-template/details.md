@@ -233,6 +233,7 @@ The template provides two variable presets:
 | workspace_bedrock_enabled | `bool` | `true` | Give workspaces Bedrock credentials for Claude Code and Codex; a `workspace_namespaces` entry opts out with `bedrock = "false"` |
 | workspace_bedrock_inference_scope | `string` | `geo` | Inference profiles workspaces use: `geo` (requests stay in the region's geography) or `global` |
 | workspace_bedrock_model_patterns | `list(string)` | `["anthropic.claude-*", "openai.gpt-*"]` | Bedrock model IDs workspaces may invoke (IAM wildcards) |
+| workspace_bedrock_codex_model_probe_enabled | `bool` | `true` | Whether the plan checks which OpenAI models the account can call, so Codex skips the others |
 | workspace_volume_snapshots_enabled | `bool` | `true` | Snapshot workspace volumes on a schedule (Data Lifecycle Manager); `jd down` deletes the snapshots |
 | workspace_volume_snapshot_interval_hours | `number` | `24` | Hours between two snapshots of a workspace volume (1, 2, 3, 4, 6, 8, 12 or 24) |
 | workspace_volume_snapshot_retain_count | `number` | `7` | Scheduled snapshots kept per workspace volume |

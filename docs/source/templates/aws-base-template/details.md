@@ -113,6 +113,7 @@ The template provides two variable presets:
 |---|---|
 | terraform | >= 1.5.7 |
 | aws | >= 5.84 |
+| external | >= 2.0 |
 | local | >= 2.0 |
 | null | >= 3.0 |
 | random | >= 3.0 |
@@ -169,6 +170,7 @@ The template provides two variable presets:
 | bedrock_enabled | `bool` | `true` | Whether Claude Code and Codex may call Amazon Bedrock, through the `bedrock-app` role |
 | bedrock_inference_scope | `string` | `geo` | The Bedrock inference profiles to use: `geo` (the region's geography) or `global` |
 | bedrock_model_patterns | `list(string)` | `["anthropic.claude-*", "openai.gpt-*"]` | The Bedrock model IDs the `bedrock-app` role may invoke, as IAM wildcards without the inference profile prefix |
+| bedrock_codex_model_probe_enabled | `bool` | `true` | Whether the plan checks which OpenAI models the account can call, so Codex skips the others |
 
 ## Outputs
 
