@@ -58,8 +58,8 @@ RUN chmod -R a+r /etc/claude-code /etc/codex
 # A Kiro Crew card installs this release onto its home volume at its first start, with Kiro
 # Crew's own installer. The installer comes from the release tag and is checked here, since the
 # copy the download site serves changes between releases: bump the version with the checksum.
-ARG KIROCREW_VERSION=0.16.1
-ARG KIROCREW_INSTALLER_SHA256=fb6a8b9ff063d82d37a59ac1cad927b7007ebfcbd23a3869e4a31447406b5fb9
+ARG KIROCREW_VERSION=0.17.0
+ARG KIROCREW_INSTALLER_SHA256=5ef67ab446752e0aa9661a142c8ae5ca33d5952fba8fb34ee8f8fb63407244ac
 RUN mkdir -p /opt/kirocrew && \
     curl -fsSL -o /opt/kirocrew/cli.sh \
       "https://raw.githubusercontent.com/kirodotdev/KiroCrew/v${KIROCREW_VERSION}/cli.sh" && \

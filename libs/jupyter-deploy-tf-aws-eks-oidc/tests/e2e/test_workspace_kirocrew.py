@@ -271,9 +271,6 @@ def test_kirocrew_workspace_installs_kiro_crew_and_keeps_one_gateway_running(
             timeout_s=FIRST_START_TIMEOUT_S,
             msg="the gateway never answered its health check after the first start",
         )
-        # Between 00:00 and 06:00 UTC a gateway restarts onto a newer Kiro Crew release once it has built
-        # one, which would cut the checks below. It reads the setting at the moment it decides.
-        _run(e2e_deployment, f"{KIROCREW} config set overnight_update false")
         pinned = _fact(e2e_deployment, PINNED_VERSION, "pinned")
         assert pinned, "the image names no pinned release in kirocrew-install"
         install = _fact(e2e_deployment, INSTALL, "installed")
