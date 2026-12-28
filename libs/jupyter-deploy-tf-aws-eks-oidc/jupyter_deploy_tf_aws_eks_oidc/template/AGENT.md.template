@@ -320,9 +320,9 @@ gateway running.
 Kiro Crew is not in the image. The first start of a workspace installs the release pinned in
 `applications/vscode/Dockerfile` (`KIROCREW_VERSION`, with the checksum of its installer) onto the
 home volume with `kirocrew-install`. That takes about a minute and about 2.5 GB of the volume,
-which is at least 5Gi on a Kiro Crew card. Later starts use what the volume holds, which Kiro Crew
-updates by itself overnight and the desktop app on request. To move the pin, change the version
-and the checksum together and bump `workspace_app_vscode_image_build`.
+which is at least 5Gi on a Kiro Crew card. Later starts use what the volume holds, which its user
+updates from the dashboard, with `kirocrew update`, or from the desktop app. To move the pin,
+change the version and the checksum together and bump `workspace_app_vscode_image_build`.
 
 The gateway listens on `127.0.0.1:5476` in the pod, with no Service or route: the desktop app
 reaches it through an SSH port forward over the workspace's alias

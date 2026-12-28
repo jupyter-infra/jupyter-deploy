@@ -101,14 +101,17 @@ start keep it.
 
 ## Updates
 
-The release the image pins decides what a new workspace starts with. **Kiro Crew** then updates
-the copy on the volume, and no start replaces what a volume already holds:
+The release the image pins decides what a new workspace starts with, and no start replaces what a
+volume already holds. The copy on the volume is updated in place, when its user asks for it:
 
-- **Overnight**: by default the gateway looks for a newer release shortly after midnight, in UTC
-  unless the user sets a time zone in **Kiro Crew**, and restarts onto it. Chats that were running
-  resume after the restart. `kirocrew config set overnight_update false` turns this off.
+- **From the dashboard or a terminal**: an available update shows on the dashboard's top bar and
+  under **Settings → About**, where **Update** applies it at the gateway's next restart. In a
+  terminal, `kirocrew update` followed by `kirocrew restart` does the same.
 - **From the desktop app**: the app offers to update a workspace whose version differs from its
   own, and restarts the gateway afterwards.
+- **Overnight**: with **Update overnight** turned on under **Settings → About**, the gateway
+  prepares a newer release and restarts onto it shortly after midnight, in UTC unless the user
+  sets a time zone in **Kiro Crew**. Chats that were running resume after the restart.
 
 A later template release may move the pin. To install the pinned release again, for instance
 after a broken update, run `kirocrew-install` in a terminal of the workspace.
