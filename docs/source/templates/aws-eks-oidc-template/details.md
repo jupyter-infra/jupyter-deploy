@@ -69,7 +69,7 @@ A workspace created on an earlier template version keeps its image, collaboratio
 With `enable_default_vscode_app = true`, the template also builds the VS Code image from
 `applications/vscode/`: the same base and coding agents, with the SSH server from the
 [workspace-websocket-proxy](https://github.com/jupyter-infra/workspace-websocket-proxy) project as
-the main process instead of JupyterLab. See [Remote Access](remote-access.md).
+the main process instead of JupyterLab. See [Desktop Apps](desktop-apps.md).
 
 ## Access and Permissions
 
@@ -109,6 +109,18 @@ In an account that never used a model, the first invocation enables it through a
 Marketplace subscription, which the workspace roles cannot start: an admin invokes each model
 once first (and submits Anthropic's one-time first-time-use form). See
 [Bedrock Integration](bedrock-integration.md) for the steps.
+
+## Shared Storage
+
+Each `workspace_volumes_*` variable creates one file system or bucket the first time it lists a volume:
+- `workspace_volumes_efs`: an encrypted EFS file system with elastic throughput, mounted by the EFS CSI driver; AWS Backup keeps daily backups for 35 days.
+- `workspace_volumes_s3files`: an S3 Files file system on a versioned bucket, mounted by the EFS CSI driver.
+- `workspace_volumes_fsx`: a `PERSISTENT_2` FSx for Lustre file system in the first private subnet's zone, sized by `workspace_storage_fsx_size_gib` and `workspace_storage_fsx_throughput_mibps_per_tib`, mounted by the FSx CSI driver; daily backups kept 7 days.
+- `workspace_volumes_s3_owned` and `workspace_volumes_s3_external`: S3 buckets mounted read-only by the Mountpoint for S3 CSI driver; owned buckets are versioned.
+
+`workspace_shared_storage_termination_protection` (`enabled` by default) refuses a plan that deletes a file system or bucket.
+
+See [Shared Storage](shared-storage.md) to declare volumes and attach them to cards.
 
 ## Helm charts
 

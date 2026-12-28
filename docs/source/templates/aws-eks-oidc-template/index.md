@@ -44,7 +44,10 @@ On subsequent requests, the router grants access directly using the user's cooki
 
 With `enable_default_vscode_app` set to `true`, users also open a workspace in **VS Code**, **Cursor** or
 **Kiro** on their own machine, over SSH carried through the same HTTPS entry point. See
-[Remote Access](remote-access.md).
+[Desktop Apps](desktop-apps.md).
+
+Workspaces can also mount shared directories, backed by EFS, FSx for Lustre or S3, whose files
+outlive the workspace. See [Shared Storage](shared-storage.md).
 
 ## Next Steps
 
@@ -55,9 +58,10 @@ prerequisites
 user-guide
 architecture
 web-ui
-remote-access
+desktop-apps
 team-isolation
 bedrock-integration
+shared-storage
 autoscaling
 details
 ```
