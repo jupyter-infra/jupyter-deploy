@@ -3,12 +3,17 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import yaml
 from jupyter_deploy import constants as jd_constants
 
-from pytest_jupyter_deploy.deployment import EndToEndDeployment
+from pytest_jupyter_deploy.cli import JDCliError
+from pytest_jupyter_deploy.deployment import (
+    UP_CHART_FETCH_RETRY_ATTEMPTS,
+    UP_CHART_FETCH_RETRY_DELAY_SECONDS,
+    EndToEndDeployment,
+)
 from pytest_jupyter_deploy.suite_config import SuiteConfig
 
 
@@ -83,3 +88,56 @@ class TestOverrideValues(unittest.TestCase):
             self.assertEqual(yaml.safe_load(variables_yaml.read_text())["overrides"], {"b": 2, "c": True})
             self.assertIsNone(deployment.read_override_value("a"))
             self.assertEqual(yaml.safe_load(variables_yaml.read_text())["required"], {"domain": "example.com"})
+
+
+class TestUpRetry(unittest.TestCase):
+    chart_fetch_reset = (
+        'Error: Error locating chart: failed to perform "Fetch" on source: '
+        "read tcp 10.0.0.1:12345->185.199.111.154:443: read: connection reset by peer"
+    )
+
+    def _make_deployment(self) -> EndToEndDeployment:
+        deployment = EndToEndDeployment(Mock(spec=SuiteConfig))
+        deployment._cli = Mock()
+        return deployment
+
+    def test_retries_transient_chart_fetch_failure(self) -> None:
+        deployment = self._make_deployment()
+        deployment._cli.run_command.side_effect = [JDCliError(self.chart_fetch_reset), Mock()]
+
+        with patch("pytest_jupyter_deploy.deployment.time.sleep") as mock_sleep:
+            deployment._run_up(60)
+
+        self.assertEqual(deployment._cli.run_command.call_count, 2)
+        deployment._cli.run_command.assert_called_with(["jupyter-deploy", "up", "-y"], timeout_seconds=60)
+        mock_sleep.assert_called_once_with(UP_CHART_FETCH_RETRY_DELAY_SECONDS)
+
+    def test_does_not_retry_a_permanent_chart_failure(self) -> None:
+        deployment = self._make_deployment()
+        deployment._cli.run_command.side_effect = JDCliError("Error locating chart: manifest unknown")
+
+        with patch("pytest_jupyter_deploy.deployment.time.sleep") as mock_sleep, self.assertRaises(JDCliError):
+            deployment._run_up(60)
+
+        self.assertEqual(deployment._cli.run_command.call_count, 1)
+        mock_sleep.assert_not_called()
+
+    def test_does_not_retry_a_network_failure_outside_chart_fetch(self) -> None:
+        deployment = self._make_deployment()
+        deployment._cli.run_command.side_effect = JDCliError("AWS request failed: connection reset by peer")
+
+        with patch("pytest_jupyter_deploy.deployment.time.sleep") as mock_sleep, self.assertRaises(JDCliError):
+            deployment._run_up(60)
+
+        self.assertEqual(deployment._cli.run_command.call_count, 1)
+        mock_sleep.assert_not_called()
+
+    def test_stops_after_the_retry_budget_is_exhausted(self) -> None:
+        deployment = self._make_deployment()
+        deployment._cli.run_command.side_effect = JDCliError(self.chart_fetch_reset)
+
+        with patch("pytest_jupyter_deploy.deployment.time.sleep") as mock_sleep, self.assertRaises(JDCliError):
+            deployment._run_up(60)
+
+        self.assertEqual(deployment._cli.run_command.call_count, UP_CHART_FETCH_RETRY_ATTEMPTS)
+        self.assertEqual(mock_sleep.call_count, UP_CHART_FETCH_RETRY_ATTEMPTS - 1)
