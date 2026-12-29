@@ -111,7 +111,11 @@ resource "aws_ebs_volume" "additional_volumes" {
     var.combined_tags,
     {
       Name = "${lookup(each.value, "name", "")}-${var.postfix}"
-    }
+      # Read by the backup reaper below: a volume that outlives `jd down` keeps its backups. Both
+      # tags update in place, so flipping `persist` on a live deployment replaces nothing.
+      VolumeName = local.additional_volume_names[each.key]
+    },
+    lookup(each.value, "persist", "") == "true" ? { Persist = "true" } : {},
   )
 }
 
@@ -174,17 +178,20 @@ locals {
     }
   ]
 
-  # List of EBS volumes with persist=true
+  # State addresses of the EBS volumes and EFS file systems with persist=true, which `jd down` removes
+  # from the state before destroying everything else. FULL addresses from the root module: the
+  # `module.volumes.` prefix is the name the root module calls this one by, and without it the
+  # addresses match nothing in the state, `terraform state rm` refuses them, and `jd down` stops
+  # before destroying anything.
   persist_ebs_volumes = [
     for idx, ebs_mount in var.additional_ebs_mounts :
-    "aws_ebs_volume.additional_volumes[\"${idx}\"]"
+    "module.volumes.aws_ebs_volume.additional_volumes[\"${idx}\"]"
     if lookup(ebs_mount, "persist", "") == "true"
   ]
 
-  # List of EFS file systems with persist=true
   persist_efs_file_systems = [
     for idx, efs_mount in var.additional_efs_mounts :
-    "aws_efs_file_system.additional_file_systems[\"${idx}\"]"
+    "module.volumes.aws_efs_file_system.additional_file_systems[\"${idx}\"]"
     if lookup(efs_mount, "persist", "") == "true"
   ]
 
@@ -233,6 +240,13 @@ resource "aws_efs_mount_target" "additional_efs_targets" {
 # would leak billable snapshots on every teardown while reporting success. What makes failing safe is
 # idempotency, not tolerance -- an already-deleted snapshot is treated as success, so re-running
 # `jd down` after fixing a permission converges.
+#
+# EXCEPT the backups of a `persist` volume: `jd down` releases that volume from the state rather than
+# destroying it, and its backups are released with it. Matched by the volume's tags, read at destroy
+# time, rather than by a trigger: a trigger listing the persisted volumes would REPLACE this resource
+# whenever `persist` changes, and replacing it runs this provisioner mid-apply. Both the volume id and
+# the VolumeName identity are matched, so a backup taken before a zone swap replaced the volume is
+# kept too.
 resource "null_resource" "reap_volume_backups" {
   triggers = {
     deployment_id = var.postfix
@@ -245,12 +259,12 @@ resource "null_resource" "reap_volume_backups" {
     command     = <<-DOC
       set -uo pipefail
 
-      SNAP_IDS=$(aws ec2 describe-snapshots \
+      SNAPSHOTS=$(aws ec2 describe-snapshots \
         --owner-ids self \
         --region "${self.triggers.region}" \
         --filters "Name=tag:DeploymentId,Values=${self.triggers.deployment_id}" \
         "Name=tag:Source,Values=jupyter-deploy" \
-        --query 'Snapshots[].SnapshotId' \
+        --query 'Snapshots[].[SnapshotId, VolumeId, Tags[?Key==`VolumeName`] | [0].Value]' \
         --output text 2>&1) || {
         # FAILS the destroy, like a failed delete below: if the backups cannot even be listed, there is no
         # way to tell whether this teardown is leaking billable snapshots, and reporting success while it
@@ -264,17 +278,38 @@ resource "null_resource" "reap_volume_backups" {
         # count would have to be a trigger, and changing a trigger REPLACES this resource -- which runs
         # this provisioner. `jd config --restore-volumes` + `jd up` would then reap the very snapshots it
         # is restoring from, mid-apply.
-        echo "ERROR: could not list the volume backups of deployment ${self.triggers.deployment_id}, so none were reaped: $SNAP_IDS" >&2
+        echo "ERROR: could not list the volume backups of deployment ${self.triggers.deployment_id}, so none were reaped: $SNAPSHOTS" >&2
         exit 1
       }
 
-      if [ -z "$SNAP_IDS" ]; then
+      # Fails the destroy for the same reason a failed listing does: without it, a persisted volume's
+      # backups cannot be told apart from the rest, and deleting them is not reversible.
+      PERSISTED=$(aws ec2 describe-volumes \
+        --region "${self.triggers.region}" \
+        --filters "Name=tag:DeploymentId,Values=${self.triggers.deployment_id}" \
+        "Name=tag:Source,Values=jupyter-deploy" \
+        "Name=tag:Persist,Values=true" \
+        --query 'Volumes[].[VolumeId, Tags[?Key==`VolumeName`] | [0].Value]' \
+        --output text 2>&1) || {
+        echo "ERROR: could not list the persisted volumes of deployment ${self.triggers.deployment_id}, so no volume backups were reaped: $PERSISTED" >&2
+        exit 1
+      }
+      KEEP_VOLUME_IDS=" $(echo "$PERSISTED" | awk 'NF { print $1 }' | tr '\n' ' ')"
+      KEEP_VOLUME_NAMES=" $(echo "$PERSISTED" | awk 'NF && $2 != "None" { print $2 }' | tr '\n' ' ')"
+
+      if [ -z "$SNAPSHOTS" ]; then
         echo "No volume backups to reap for deployment ${self.triggers.deployment_id}."
         exit 0
       fi
 
       FAILED=""
-      for snap_id in $SNAP_IDS; do
+      while read -r snap_id volume_id volume_name; do
+        [ -n "$snap_id" ] || continue
+        if [[ "$KEEP_VOLUME_IDS" == *" $volume_id "* ]] || \
+          { [ "$volume_name" != "None" ] && [[ "$KEEP_VOLUME_NAMES" == *" $volume_name "* ]]; }; then
+          echo "Kept volume backup $snap_id of persisted volume $volume_name ($volume_id)"
+          continue
+        fi
         OUTPUT=$(aws ec2 delete-snapshot --region "${self.triggers.region}" --snapshot-id "$snap_id" 2>&1)
         RC=$?
         if [ $RC -eq 0 ]; then
@@ -286,7 +321,7 @@ resource "null_resource" "reap_volume_backups" {
           echo "ERROR: failed to delete volume backup $snap_id: $OUTPUT" >&2
           FAILED="$FAILED $snap_id"
         fi
-      done
+      done <<< "$SNAPSHOTS"
 
       if [ -n "$FAILED" ]; then
         echo "ERROR: volume backups left behind:$FAILED" >&2
