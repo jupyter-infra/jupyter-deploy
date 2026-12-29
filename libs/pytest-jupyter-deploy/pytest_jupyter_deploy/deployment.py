@@ -1,6 +1,7 @@
 """Deployment lifecycle management for E2E tests."""
 
 import ast
+import logging
 import time
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,7 @@ from jupyter_deploy.variables_config import (
     JupyterDeployVariablesConfig,
 )
 
-from pytest_jupyter_deploy.cli import JDCli, JDCliError
+from pytest_jupyter_deploy.cli import JDCli, JDCliError, flatten_cli_output
 from pytest_jupyter_deploy.constants import (
     CONFIGURATION_DEFAULT_NAME,
     DEPLOY_TIMEOUT_SECONDS,
@@ -26,6 +27,31 @@ from pytest_jupyter_deploy.constants import (
     SSM_NOT_REPORTING_SENTINEL,
 )
 from pytest_jupyter_deploy.suite_config import SuiteConfig
+
+logger = logging.getLogger(__name__)
+
+# A GHCR chart pull can fail mid-apply (connection reset, 5xx, throttling). Earlier resources may
+# already have changed, so each retry re-runs `jd config` for a fresh plan before `jd up` (#526).
+UP_CHART_FETCH_RETRY_ATTEMPTS = 3
+UP_CHART_FETCH_RETRY_DELAY_SECONDS = 30
+CHART_FETCH_ERROR_MARKERS = ("error locating chart", "unable to locate chart")
+TRANSIENT_CHART_FETCH_ERROR_MARKERS = (
+    "connection reset by peer",
+    "connection refused",
+    "connection timed out",
+    "tls handshake timeout",
+    "i/o timeout",
+    "unexpected eof",
+    "toomanyrequests",
+    "too many requests",
+    "internal server error",
+    "bad gateway",
+    "service unavailable",
+    "gateway timeout",
+    "502",
+    "503",
+    "504",
+)
 
 
 class EndToEndDeployment:
@@ -123,6 +149,37 @@ class EndToEndDeployment:
             # we can proceed
             self._deploy_e2e_project()
 
+    def _run_up(self, timeout_seconds: int, config_cmd: list[str]) -> None:
+        """Run `jd up -y`, retrying only transient chart-fetch failures.
+
+        A failed apply leaves the saved plan stale, so each retry first re-runs
+        `config_cmd` (the same `jd config` that produced the original plan).
+        """
+        for attempt in range(1, UP_CHART_FETCH_RETRY_ATTEMPTS + 1):
+            if attempt > 1:
+                self.cli.run_command(config_cmd)
+            try:
+                self.cli.run_command(["jupyter-deploy", "up", "-y"], timeout_seconds=timeout_seconds)
+                return
+            except JDCliError as e:
+                if attempt == UP_CHART_FETCH_RETRY_ATTEMPTS or not self._is_transient_chart_fetch_error(e):
+                    raise
+                logger.warning(
+                    "Transient chart fetch failure during `jd up` (attempt %d/%d), retrying in %ds: %s",
+                    attempt,
+                    UP_CHART_FETCH_RETRY_ATTEMPTS,
+                    UP_CHART_FETCH_RETRY_DELAY_SECONDS,
+                    e,
+                )
+                time.sleep(UP_CHART_FETCH_RETRY_DELAY_SECONDS)
+
+    @staticmethod
+    def _is_transient_chart_fetch_error(error: JDCliError) -> bool:
+        message = flatten_cli_output(str(error)).lower()
+        return any(marker in message for marker in CHART_FETCH_ERROR_MARKERS) and any(
+            marker in message for marker in TRANSIENT_CHART_FETCH_ERROR_MARKERS
+        )
+
     def ensure_up_history(self) -> None:
         """Ensure that `jd history list up` has at least one entry.
 
@@ -134,7 +191,7 @@ class EndToEndDeployment:
             return
 
         self.ensure_deployed()
-        self.cli.run_command(["jupyter-deploy", "up", "-y"], timeout_seconds=self.deploy_timeout_seconds)
+        self._run_up(self.deploy_timeout_seconds, ["jupyter-deploy", "config"])
         self._has_up_history = True
 
     def ensure_host_running(self) -> None:
@@ -294,7 +351,7 @@ class EndToEndDeployment:
         self.configure_project()
 
         # Run deployment
-        self.cli.run_command(["jupyter-deploy", "up", "-y"], timeout_seconds=self.deploy_timeout_seconds)
+        self._run_up(self.deploy_timeout_seconds, ["jupyter-deploy", "config"])
 
         self._is_deployed = True
         self._has_up_history = True
@@ -618,7 +675,7 @@ class EndToEndDeployment:
 
         # Run jd up to apply changes
         timeout = timeout_seconds if timeout_seconds is not None else self.deploy_timeout_seconds
-        self.cli.run_command(["jupyter-deploy", "up", "-y"], timeout_seconds=timeout)
+        self._run_up(timeout, config_cmd)
         self._has_up_history = True
 
     def snapshot_overrides(self, keys: list[str]) -> dict[str, Any]:
