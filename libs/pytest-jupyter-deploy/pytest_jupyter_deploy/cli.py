@@ -29,6 +29,16 @@ NOOP_BROWSER = "echo %s"
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 
 
+def flatten_cli_output(text: str) -> str:
+    """Strip ANSI codes and box-drawing borders, then collapse whitespace into single spaces.
+
+    Terraform and the terminal wrap long messages across lines, so a phrase like
+    "connection reset by peer" only matches reliably on the flattened text.
+    """
+    text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    return " ".join(text.replace("│", " ").split())
+
+
 class JDCliError(RuntimeError):
     pass
 
@@ -102,8 +112,7 @@ class JDCli:
         try:
             self.run_command(cmd, timeout_seconds=timeout_seconds)
         except JDCliError as e:
-            text = re.sub(r"\x1b\[[0-9;]*m", "", str(e))
-            return " ".join(text.replace("│", " ").split())
+            return flatten_cli_output(str(e))
         raise AssertionError(f"Expected '{cmd}' to fail, but it succeeded")
 
     def get_host_status(self) -> str:

@@ -19,7 +19,7 @@ from jupyter_deploy.variables_config import (
     JupyterDeployVariablesConfig,
 )
 
-from pytest_jupyter_deploy.cli import JDCli, JDCliError
+from pytest_jupyter_deploy.cli import JDCli, JDCliError, flatten_cli_output
 from pytest_jupyter_deploy.constants import (
     CONFIGURATION_DEFAULT_NAME,
     DEPLOY_TIMEOUT_SECONDS,
@@ -30,8 +30,8 @@ from pytest_jupyter_deploy.suite_config import SuiteConfig
 
 logger = logging.getLogger(__name__)
 
-# A GHCR chart pull can fail before Terraform touches a release (connection reset, 5xx, throttling).
-# `jd up` re-runs safely in that case, so retry the E2E apply instead of failing the run (#526).
+# A GHCR chart pull can fail mid-apply (connection reset, 5xx, throttling). Earlier resources may
+# already have changed, so each retry re-runs `jd config` for a fresh plan before `jd up` (#526).
 UP_CHART_FETCH_RETRY_ATTEMPTS = 3
 UP_CHART_FETCH_RETRY_DELAY_SECONDS = 30
 CHART_FETCH_ERROR_MARKERS = ("error locating chart", "unable to locate chart")
@@ -149,9 +149,15 @@ class EndToEndDeployment:
             # we can proceed
             self._deploy_e2e_project()
 
-    def _run_up(self, timeout_seconds: int) -> None:
-        """Run `jd up -y`, retrying only transient chart-fetch failures."""
+    def _run_up(self, timeout_seconds: int, config_cmd: list[str]) -> None:
+        """Run `jd up -y`, retrying only transient chart-fetch failures.
+
+        A failed apply leaves the saved plan stale, so each retry first re-runs
+        `config_cmd` (the same `jd config` that produced the original plan).
+        """
         for attempt in range(1, UP_CHART_FETCH_RETRY_ATTEMPTS + 1):
+            if attempt > 1:
+                self.cli.run_command(config_cmd)
             try:
                 self.cli.run_command(["jupyter-deploy", "up", "-y"], timeout_seconds=timeout_seconds)
                 return
@@ -169,7 +175,7 @@ class EndToEndDeployment:
 
     @staticmethod
     def _is_transient_chart_fetch_error(error: JDCliError) -> bool:
-        message = str(error).lower()
+        message = flatten_cli_output(str(error)).lower()
         return any(marker in message for marker in CHART_FETCH_ERROR_MARKERS) and any(
             marker in message for marker in TRANSIENT_CHART_FETCH_ERROR_MARKERS
         )
@@ -185,7 +191,7 @@ class EndToEndDeployment:
             return
 
         self.ensure_deployed()
-        self._run_up(self.deploy_timeout_seconds)
+        self._run_up(self.deploy_timeout_seconds, ["jupyter-deploy", "config"])
         self._has_up_history = True
 
     def ensure_host_running(self) -> None:
@@ -345,7 +351,7 @@ class EndToEndDeployment:
         self.configure_project()
 
         # Run deployment
-        self._run_up(self.deploy_timeout_seconds)
+        self._run_up(self.deploy_timeout_seconds, ["jupyter-deploy", "config"])
 
         self._is_deployed = True
         self._has_up_history = True
@@ -669,7 +675,7 @@ class EndToEndDeployment:
 
         # Run jd up to apply changes
         timeout = timeout_seconds if timeout_seconds is not None else self.deploy_timeout_seconds
-        self._run_up(timeout)
+        self._run_up(timeout, config_cmd)
         self._has_up_history = True
 
     def snapshot_overrides(self, keys: list[str]) -> dict[str, Any]:
