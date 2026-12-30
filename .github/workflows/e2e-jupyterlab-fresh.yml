@@ -275,7 +275,27 @@ jobs:
       ref: ${{ inputs.ref }}
       timeout-minutes: 120
 
-  # Job 5 — teardown, ONLY when everything passed.
+  # Job 5 — `jd down` itself, with `persist` storage (test_down_and_remount.py). TERMINAL: it destroys the
+  # deployment, so it runs last, and only when the run is meant to end in a teardown. It deletes the
+  # storage it persisted on its own; the teardown job below then only drops the store entry.
+  test-down:
+    name: "Teardown tests (jd down)"
+    needs: [build-image, deploy, test-mutating]
+    if: inputs.destroy-after && needs.test-mutating.result == 'success'
+    uses: ./.github/workflows/e2e-jupyterlab-job.yml
+    secrets: inherit
+    with:
+      ecr-tag: ${{ needs.build-image.outputs.ecr-tag }}
+      ecr-slot: ${{ inputs.ecr-slot }}
+      deployment-id: ${{ needs.deploy.outputs.deployment-id }}
+      marker: "down"
+      mutate: true
+      job-name: "Teardown tests (jd down)"
+      artifact-name: down
+      ref: ${{ inputs.ref }}
+      timeout-minutes: 120
+
+  # Job 6 — teardown, ONLY when everything passed.
   #
   # A failed run deliberately LEAVES the deployment up, so a flaky test can be retried with
   # "re-run failed jobs" against the same infrastructure instead of paying a fresh deploy, and so
@@ -287,7 +307,7 @@ jobs:
   # runs, and do not loosen the reaper without reverting this.
   destroy:
     name: "Teardown deployment"
-    needs: [build-image, deploy, test, test-gpu, test-mutating]
+    needs: [build-image, deploy, test, test-gpu, test-mutating, test-down]
     if: >-
       always() && inputs.destroy-after
       && needs.deploy.outputs.deployment-id != ''
@@ -295,6 +315,7 @@ jobs:
       && needs.test.result == 'success'
       && needs.test-gpu.result == 'success'
       && needs.test-mutating.result == 'success'
+      && needs.test-down.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: e2e

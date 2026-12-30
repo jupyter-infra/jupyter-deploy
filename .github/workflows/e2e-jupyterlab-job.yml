@@ -41,6 +41,11 @@ on:
         required: false
         type: boolean
         default: false
+      artifact-name:
+        description: "Suffix for the test-results artifact; unique per run (default: mutating/non-mutating)"
+        required: false
+        type: string
+        default: ""
       job-name:
         description: "Display name for the job (distinguishes the non-mutating and mutating passes)"
         required: false
@@ -125,7 +130,7 @@ jobs:
         with:
           # Distinct per pass: the non-mutating and mutating jobs both upload, and same-named
           # artifacts collide within a run.
-          name: test-results-jupyterlab-${{ inputs.mutate && 'mutating' || 'non-mutating' }}
+          name: test-results-jupyterlab-${{ inputs.artifact-name || (inputs.mutate && 'mutating' || 'non-mutating') }}
           path: test-results/
           if-no-files-found: ignore
 
