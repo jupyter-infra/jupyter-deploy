@@ -464,7 +464,14 @@ variable "review_trust_workflow_refs" {
     assume the run role only while it runs one of these files at the given
     ref. Used only when create_review_resources is true.
 
-    Example: ["jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@refs/heads/main"]
+    Whoever can push to a listed branch decides what runs with the role, so
+    protect each listed branch like main. A second branch lets a change to the
+    workflow run with the role before it merges to main.
+
+    Example: [
+      "jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@refs/heads/main",
+      "jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@refs/heads/dev",
+    ]
   EOT
   type        = list(string)
 }

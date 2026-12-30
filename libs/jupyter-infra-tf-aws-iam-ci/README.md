@@ -42,7 +42,7 @@ jd config
 jd up
 ```
 
-> When `create_review_resources = true`, the run role trusts the `review` environment of each repository in `review_repos`. The environment only proves that a job declared it, not which workflow runs: any workflow on any branch of a listed repository can declare it. Set `review_trust_workflow_refs` to the review workflow (`jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@refs/heads/main`) so that a job can assume the role only while it runs that file at that ref. Without it, the `review` environment of each listed repository must have protection rules (required reviewers and/or restricted branches/tags).
+> When `create_review_resources = true`, the run role trusts the `review` environment of each repository in `review_repos`. The environment only proves that a job declared it, not which workflow runs: any workflow on any branch of a listed repository can declare it. Set `review_trust_workflow_refs` to the review workflow (`jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@refs/heads/main`) so that a job can assume the role only while it runs that file at that ref. Whoever can push to a listed branch decides what runs with the role, so protect each listed branch like `main`. Without the variable, the `review` environment of each listed repository must have protection rules (required reviewers and/or restricted branches/tags).
 
 ### Inspect outputs
 ```bash

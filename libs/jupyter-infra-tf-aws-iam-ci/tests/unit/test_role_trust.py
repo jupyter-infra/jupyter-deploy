@@ -24,7 +24,8 @@ ORG = "octo-org"
 ORG_ID = "123456"
 
 # The reusable workflow that consumer repositories call, as their jobs present it.
-REVIEW_WORKFLOW = f"{ORG}/octo-ci/.github/workflows/review-job.yml@refs/heads/main"
+REVIEW_WORKFLOW_FILE = f"{ORG}/octo-ci/.github/workflows/review-job.yml"
+REVIEW_WORKFLOW = f"{REVIEW_WORKFLOW_FILE}@refs/heads/main"
 
 _VARIABLE_BLOCK = re.compile(r'^variable "(?P<name>[^"]+)" \{\n(?P<body>.*?)^\}', re.MULTILINE | re.DOTALL)
 
@@ -248,8 +249,19 @@ class TestTrustWithWorkflowPin(RoleTrustTestCase):
         self.assertFalse(_trusts(self.policy, _token()))
 
     def test_pinned_workflow_at_another_ref_is_refused(self) -> None:
-        branch = REVIEW_WORKFLOW.replace("@refs/heads/main", "@refs/heads/feature")
+        branch = f"{REVIEW_WORKFLOW_FILE}@refs/heads/feature"
         self.assertFalse(_trusts(self.policy, _token(workflow=branch)))
+
+    def test_each_listed_ref_is_trusted_and_no_other(self) -> None:
+        staging = f"{REVIEW_WORKFLOW_FILE}@refs/heads/dev"
+        policy = self._policy(
+            github_repos='["octo-repo"]',
+            github_org_id=ORG_ID,
+            oidc_job_workflow_refs=json.dumps([REVIEW_WORKFLOW, staging]),
+        )
+        self.assertTrue(_trusts(policy, _token(workflow=REVIEW_WORKFLOW)))
+        self.assertTrue(_trusts(policy, _token(workflow=staging)))
+        self.assertFalse(_trusts(policy, _token(workflow=f"{REVIEW_WORKFLOW_FILE}@refs/heads/feature")))
 
     def test_other_repository_running_the_pinned_workflow_is_refused(self) -> None:
         self.assertFalse(_trusts(self.policy, _token("octo-other", workflow=REVIEW_WORKFLOW)))
