@@ -6,6 +6,7 @@ These icons are used in architecture diagrams for documentation purposes.
 |------|--------|---------|
 | `jupyter.svg` | [jupyter/design](https://github.com/jupyter/design) | BSD 3-Clause |
 | `oauth2-proxy.svg` | [oauth2-proxy/oauth2-proxy](https://github.com/oauth2-proxy/oauth2-proxy) | MIT |
+| `kiro.svg` | [gilbarbara/logos](https://github.com/gilbarbara/logos) | CC0 1.0 (Kiro trademark of Amazon) |
 | `traefik.svg` | [traefik/traefik](https://github.com/traefik/traefik) | MIT (code), nominative use (logo) |
 | `github.svg` | [simple-icons](https://github.com/simple-icons/simple-icons) | CC0 1.0 |
 | `docker.svg` | [simple-icons](https://github.com/simple-icons/simple-icons) | CC0 1.0 |
@@ -27,6 +28,7 @@ These icons are used in architecture diagrams for documentation purposes.
 | `iam.svg` | [AWS Architecture Icons](https://aws.amazon.com/architecture/icons/) via [weibeld/aws-icons-svg](https://github.com/weibeld/aws-icons-svg) | AWS Trademark, permitted for architecture diagrams |
 | `iam-credentials.svg` | [AWS Architecture Icons](https://aws.amazon.com/architecture/icons/) via [weibeld/aws-icons-svg](https://github.com/weibeld/aws-icons-svg) | AWS Trademark, permitted for architecture diagrams |
 | `ebs.svg` | [AWS Architecture Icons](https://aws.amazon.com/architecture/icons/) via [weibeld/aws-icons-svg](https://github.com/weibeld/aws-icons-svg) | AWS Trademark, permitted for architecture diagrams |
+| `efs.svg` | [AWS Architecture Icons](https://aws.amazon.com/architecture/icons/) via [weibeld/aws-icons-svg](https://github.com/weibeld/aws-icons-svg) | AWS Trademark, permitted for architecture diagrams |
 | `s3.svg` | [AWS Architecture Icons](https://aws.amazon.com/architecture/icons/) via [weibeld/aws-icons-svg](https://github.com/weibeld/aws-icons-svg) | AWS Trademark, permitted for architecture diagrams |
 | `ssm.svg` | [AWS Architecture Icons](https://aws.amazon.com/architecture/icons/) via [weibeld/aws-icons-svg](https://github.com/weibeld/aws-icons-svg) | AWS Trademark, permitted for architecture diagrams |
 | `internet-gateway.svg` | [AWS Architecture Icons](https://aws.amazon.com/architecture/icons/) via [weibeld/aws-icons-svg](https://github.com/weibeld/aws-icons-svg) | AWS Trademark, permitted for architecture diagrams |

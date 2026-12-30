@@ -64,7 +64,7 @@ and manages it. Deployers add cards of their own in `workspace_templates`: `acce
 card shared.
 
 With `enable_default_vscode_app` set to `true`, users also open workspaces in **VS Code**, **Cursor** or
-**Kiro** over SSH with the `kubectl workspace` plugin; see [Remote Access](remote-access.md).
+**Kiro** over SSH with the `kubectl workspace` plugin; see [Desktop Apps](desktop-apps.md).
 With `enable_default_kirocrew_app` set to `true`, they connect the **Kiro Crew** desktop app to a
 workspace that runs a **Kiro Crew** gateway; see [Kiro Crew](kiro-crew.md).
 

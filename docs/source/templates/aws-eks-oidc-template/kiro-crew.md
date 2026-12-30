@@ -11,7 +11,7 @@ as a Remote Crew. The template then offers the preset's `kirocrew` card in the n
 `workspace_namespaces` entry lists `kirocrew` in `templates`, or in the single `default` namespace
 when you declare no namespaces.
 
-A Kiro Crew workspace is a VS Code workspace (see [Remote Access](remote-access.md)) that also
+A Kiro Crew workspace is a VS Code workspace (see [Desktop Apps](desktop-apps.md)) that also
 runs the gateway. It uses the same image, SSH server and `ws-proxy` sidecar, and its terminals
 have the same **Claude Code** and **Codex** agents, so users open it in **VS Code**, **Cursor** or
 **Kiro** as well.
@@ -55,7 +55,7 @@ process, then a script that starts the SSH server and keeps one gateway running 
 - **Loopback only**: the gateway listens on `127.0.0.1:5476` in the pod. The card adds no port,
   Service or route to a VS Code card's, and the workspace-ingress NetworkPolicy admits nothing on
   that port. The desktop app reaches the gateway through an SSH port forward, over the connection
-  that [Remote Access](remote-access.md) authorizes.
+  that [Desktop Apps](desktop-apps.md) describes.
 - **Remote Control off**: left to its default, **Kiro Crew** also hosts a gateway on the Kiro
   relay once its user signs in to Kiro with a company account, so that this account reaches the
   gateway from other devices without passing the deployment's sign-in. The first start of a
@@ -77,7 +77,7 @@ restrict the cluster's egress.
 
 Install the [kubectl-workspace](https://github.com/jupyter-infra/kubectl-workspace) plugin,
 configure `kubectl` for the cluster, and install the SSH configuration entry once per cluster, as
-[Remote Access](remote-access.md#connect-from-your-machine) describes:
+[Desktop Apps](desktop-apps.md#connect-from-your-machine) describes:
 
 ```bash
 kubectl workspace ssh-config --write --context <context>
@@ -163,7 +163,7 @@ one the start script sets up for it.
 
 A `workspace_templates` card with `app: kirocrew` is a Kiro Crew card on the pool that lists it,
 with the same keys as a VS Code card. With `gpus`, an accelerator pool must list it, as for the
-`vscode-gpu-p` card of [Remote Access](remote-access.md#custom-vs-code-cards).
+`vscode-gpu-p` card of [Desktop Apps](desktop-apps.md#add-custom-cards).
 
 ## Turning it off
 

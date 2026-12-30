@@ -36,7 +36,11 @@ into the **JupyterLab** container at `/home/jovyan` — this volume persists use
 private key) across container restarts and instance stop/start cycles.
 
 You can optionally attach additional EBS volumes or EFS file systems and mount them into the
-Jupyter home directory.
+Jupyter home directory; see [Additional Storage](https://jupyter-deploy.readthedocs.io/en/latest/templates/aws-ec2-jupyterlab-template/additional-storage.html).
+
+EBS volumes cannot cross availability zones, so changing `availability_zone` on a live deployment
+replaces them. Back them up with `jd volume backup` and restore them with
+`jd config --restore-volumes` first.
 
 ## TLS
 
