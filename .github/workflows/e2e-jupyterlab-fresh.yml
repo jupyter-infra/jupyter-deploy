@@ -28,6 +28,11 @@ on:
         required: false
         type: boolean
         default: true
+      run-down-tests:
+        description: "Run the terminal `jd down` tests (test_down_and_remount) before the teardown; needs destroy-after"
+        required: false
+        type: boolean
+        default: true
       install-mode:
         description: "Install mode: workspace (default) or pypi (from package index)"
         required: false
@@ -63,6 +68,11 @@ on:
         default: ""
       destroy-after:
         description: "Destroy the deployment when every test job passes (a failure leaves it up for retry)"
+        required: false
+        type: boolean
+        default: true
+      run-down-tests:
+        description: "Run the terminal `jd down` tests (test_down_and_remount) before the teardown; needs destroy-after"
         required: false
         type: boolean
         default: true
@@ -276,12 +286,13 @@ jobs:
       timeout-minutes: 120
 
   # Job 5 — `jd down` itself, with `persist` storage (test_down_and_remount.py). TERMINAL: it destroys the
-  # deployment, so it runs last, and only when the run is meant to end in a teardown. It deletes the
+  # deployment, so it runs last, and only when the run is meant to end in a teardown (and
+  # `run-down-tests`, on by default, has not opted out). It deletes the
   # storage it persisted on its own; the teardown job below then only drops the store entry.
   test-down:
     name: "Teardown tests (jd down)"
     needs: [build-image, deploy, test-mutating]
-    if: inputs.destroy-after && needs.test-mutating.result == 'success'
+    if: inputs.destroy-after && inputs.run-down-tests && needs.test-mutating.result == 'success'
     uses: ./.github/workflows/e2e-jupyterlab-job.yml
     secrets: inherit
     with:

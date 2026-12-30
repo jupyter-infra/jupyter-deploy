@@ -27,6 +27,11 @@ on:
         required: false
         type: string
         default: "release"
+      run-down-tests:
+        description: "Run the terminal `jd down` tests (test_down) at the end"
+        required: false
+        type: boolean
+        default: false
       pkg-version:
         description: "Package version to pin (release: from the extra index; canary: from prod PyPI, empty = latest)"
         required: false
@@ -67,6 +72,11 @@ on:
         type: choice
         options: ["release", "canary"]
         default: "release"
+      run-down-tests:
+        description: "Run the terminal `jd down` tests (test_down) at the end"
+        required: false
+        type: boolean
+        default: false
       pkg-version:
         description: "Package version to pin (release: from the extra index; canary: from prod PyPI, empty = latest)"
         required: false
@@ -300,12 +310,13 @@ jobs:
       timeout-minutes: 120
 
   # `jd down` itself, with `persist` storage (test_down.py). TERMINAL: it destroys the deployment.
-  # Canary only: the release and PR runs keep the slot deployed for the next run, and a base deploy
-  # spends a Let's Encrypt certificate from the subdomain's weekly budget.
+  # Opt-in with `run-down-tests` (the canary sets it): the release and PR runs otherwise keep the slot deployed
+  # for the next run, and a base deploy spends a Let's Encrypt certificate from the subdomain's weekly
+  # budget.
   test-down:
     name: "Teardown tests (jd down)"
     needs: [build-image, test-mutating]
-    if: inputs.install-variant == 'canary'
+    if: inputs.run-down-tests
     uses: ./.github/workflows/e2e-base-job.yml
     secrets: inherit
     with:

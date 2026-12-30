@@ -24,6 +24,11 @@ on:
         required: false
         type: string
         default: "oauth-app-num"
+      run-down-tests:
+        description: "Pass run-down-tests=true to the fresh workflow, when the release tag's workflow declares it"
+        required: false
+        type: boolean
+        default: false
     outputs:
       # Transitional (#396): false for release tags whose fresh workflow predates the dispatch inputs.
       supported:
@@ -42,10 +47,12 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
       sha: ${{ steps.resolve.outputs.sha }}
       supported: ${{ steps.resolve.outputs.supported }}
+      run-down-tests: ${{ steps.resolve.outputs.run-down-tests }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PACKAGE: ${{ inputs.package }}
       WORKFLOW: ${{ inputs.workflow-file }}
+      RUN_DOWN_TESTS: ${{ inputs.run-down-tests }}
     steps:
       - name: Find the release tag of the version on PyPI
         id: resolve
@@ -65,6 +72,13 @@ jobs:
           else
             SUPPORTED=false
           fi
+          # A dispatch with an input the tag's workflow does not declare is rejected, so only pass
+          # run-down-tests to tags released with it.
+          DOWN=false
+          if [ "$RUN_DOWN_TESTS" = "true" ] \
+            && yq -e '.on.workflow_dispatch.inputs.run-down-tests' "$RUNNER_TEMP/fresh.yml" > /dev/null 2>&1; then
+            DOWN=true
+          fi
           echo "Released version $VERSION, tag $TAG at $SHA, canary dispatch supported: $SUPPORTED" \
             | tee -a "$GITHUB_STEP_SUMMARY"
           {
@@ -72,6 +86,7 @@ jobs:
             echo "tag=$TAG"
             echo "sha=$SHA"
             echo "supported=$SUPPORTED"
+            echo "run-down-tests=$DOWN"
           } >> "$GITHUB_OUTPUT"
 
   dispatch:
@@ -91,12 +106,15 @@ jobs:
       SHA: ${{ needs.resolve.outputs.sha }}
       SLOT: ${{ inputs.slot }}
       SLOT_INPUT: ${{ inputs.slot-input }}
+      RUN_DOWN_TESTS: ${{ needs.resolve.outputs.run-down-tests }}
     steps:
       - name: Dispatch the fresh workflow at the release tag
         id: dispatch
         run: |
           set -euo pipefail
           SINCE=$(date -u -d '-1 minute' +%Y-%m-%dT%H:%M:%S+00:00)
+          EXTRA_INPUTS=()
+          if [ "$RUN_DOWN_TESTS" = "true" ]; then EXTRA_INPUTS+=(-f "inputs[run-down-tests]=true"); fi
           # pkg-version pins the template to the version whose tag supplies the tests.
           # return_run_details (sent by gh's own workflow run) makes github.com answer 200 with the run id, not 204.
           RESPONSE=$(gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/$WORKFLOW/dispatches" \
@@ -104,7 +122,8 @@ jobs:
             -f "inputs[$SLOT_INPUT]=$SLOT" \
             -f "inputs[install-mode]=pypi" \
             -f "inputs[install-variant]=canary" \
-            -f "inputs[pkg-version]=$VERSION")
+            -f "inputs[pkg-version]=$VERSION" \
+            "${EXTRA_INPUTS[@]}")
           RUN_ID=$(jq -r '.workflow_run_id // empty' <<< "$RESPONSE" 2> /dev/null || true)
           # Without a body, find the run by workflow, event, commit and creation time.
           for _ in $(seq 1 18); do
