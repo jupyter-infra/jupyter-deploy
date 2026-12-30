@@ -288,7 +288,8 @@ jobs:
   # Job 5 — `jd down` itself, with `persist` storage (test_down_and_remount.py). TERMINAL: it destroys the
   # deployment, so it runs last, and only when the run is meant to end in a teardown (and
   # `run-down-tests`, on by default, has not opted out). It deletes the
-  # storage it persisted on its own; the teardown job below then only drops the store entry.
+  # storage it persisted on its own; the teardown job below then only drops the store entry. Skipped
+  # (`run-down-tests=false`), the teardown job below does the whole `jd down` instead.
   test-down:
     name: "Teardown tests (jd down)"
     needs: [build-image, deploy, test-mutating]
@@ -326,7 +327,7 @@ jobs:
       && needs.test.result == 'success'
       && needs.test-gpu.result == 'success'
       && needs.test-mutating.result == 'success'
-      && needs.test-down.result == 'success'
+      && (needs.test-down.result == 'success' || needs.test-down.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: e2e
