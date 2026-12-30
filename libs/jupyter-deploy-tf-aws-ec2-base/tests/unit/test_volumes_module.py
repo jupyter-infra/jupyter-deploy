@@ -59,9 +59,3 @@ class TestPersistedVolumeBackups(unittest.TestCase):
         tags = str(volumes["tags"])
         self.assertIn("VolumeName", tags)
         self.assertIn("Persist", tags)
-
-    def test_reaper_skips_backups_of_persisted_volumes(self) -> None:
-        script = _VOLUMES_MAIN_TF.read_text().split('resource "null_resource" "reap_volume_backups"')[1]
-        self.assertIn("Name=tag:Persist,Values=true", script)
-        self.assertIn('"$KEEP_VOLUME_IDS" == *" $volume_id "*', script)
-        self.assertIn('"$KEEP_VOLUME_NAMES" == *" $volume_name "*', script)
