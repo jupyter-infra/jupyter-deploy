@@ -200,4 +200,13 @@ GitHub blocks the `pull_request_target` event in public repositories by default.
 
 The run role (`tf-aws-iam-ci` with `create_review_resources = true`) trusts the `review` environment of the repositories in `review_repos`. The environment only proves that a job declared it, so set `review_trust_workflow_refs` to `jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@refs/heads/main`: a job can then assume the role only while it runs that file from `main`, and a copy of the workflow on another branch or in another file is refused. Without that variable, the `review` environment of each repository must have protection rules (required reviewers and/or restricted branches/tags), or a workflow pushed to any branch could assume the run role on its own terms. The workflow validates the caller's configuration and fails closed on malformed values.
 
-A change to `roborev-review-job.yml` cannot run with the run role before it merges: `pull_request_target` runs the copy on `main`, and the role admits the file only at the branches listed in `review_trust_workflow_refs`. To try a change first, list the file at `refs/heads/dev` in that variable and protect `dev` like `main`. Then push the change to `dev` and run `gh workflow run roborev-review.yml --ref dev -f pr=<number> -f smoke=true`, then once more without `smoke` for a full review.
+### Changing the review workflow
+
+Applies to `roborev-review.yml` and `roborev-review-job.yml`. Every review runs these files from `main`, so an edit is first used after it merges, by every repo at once. Test it on the `dev` branch first.
+
+1. Ask a repository admin to push your branch to `dev` with `git push --force <remote> <branch>:dev`. The push replaces what `dev` held from the previous test, hence `--force`.
+2. Run the smoke test with `gh workflow run roborev-review.yml --ref dev -f pr=<number> -f smoke=true`. The run succeeds and its log shows `model replied: BEDROCK_OK`.
+3. Run a full review with the same command without `-f smoke=true`, using the number of the pull request that carries the edit. The run succeeds and posts a roborev comment on that pull request.
+4. If both pass, merge the edit into `main`.
+
+Only the repository admin role can push to `dev`, because whoever can push to it can run their own workflow with the run role. If the CI deployment sets `review_trust_workflow_refs`, it must list the workflow on `dev` too.

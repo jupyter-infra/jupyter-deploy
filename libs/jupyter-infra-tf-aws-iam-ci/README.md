@@ -42,7 +42,7 @@ jd config
 jd up
 ```
 
-> When `create_review_resources = true`, the run role trusts the `review` environment of each repository in `review_repos`. The environment only proves that a job declared it, not which workflow runs: any workflow on any branch of a listed repository can declare it. Set `review_trust_workflow_refs` to the review workflow (`jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@refs/heads/main`) so that a job can assume the role only while it runs that file at that ref. Whoever can push to a listed branch decides what runs with the role, so protect each listed branch like `main`. Without the variable, the `review` environment of each listed repository must have protection rules (required reviewers and/or restricted branches/tags).
+> With `create_review_resources = true`, any workflow in the `review_repos` repos can use the run role unless `review_trust_workflow_refs` limits it.
 
 ### Inspect outputs
 ```bash
@@ -157,7 +157,7 @@ This project:
 | create_review_resources | `bool` | `false` | Whether to create the roborev review resources (ECR repo + publish/run roles); off for CI-only deployments |
 | publish_repo | `string` | `jupyter-deploy` | GitHub repo that builds and pushes the review image (used when create_review_resources is true) |
 | review_repos | `list(string)` | `[]` | GitHub repos that run reviews (used when create_review_resources is true) |
-| review_trust_workflow_refs | `list(string)` | `[]` | Workflow files allowed to assume the run role, matched against the OIDC `job_workflow_ref` claim in addition to review_repos |
+| review_trust_workflow_refs | `list(string)` | `[]` | Workflow files that may use the run role; when set, only jobs running one of them get it |
 | bedrock_inference_profile_ids | `list(string)` | `["us.anthropic.claude-*"]` | Inference profiles the run role may invoke; region and account are filled in |
 | bedrock_foundation_model_arns | `list(string)` | `["arn:aws:bedrock:us-*::foundation-model/anthropic.claude-*"]` | Foundation-model ARNs the run role may invoke (AWS-owned, no account) |
 | review_resource_prefix | `string` | `jupyter-infra-review` | Naming prefix for the review ECR repo and IAM roles |

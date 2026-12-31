@@ -21,14 +21,13 @@ variable "github_org" {
 
 variable "github_org_id" {
   description = <<-EOT
-    Numeric id of the GitHub organization (gh api orgs/<github_org> --jq .id).
+    Numeric id of the GitHub organization, as printed by
+    gh api orgs/<github_org> --jq .id
 
-    Repositories created, renamed or transferred after 2026-07-15 send an OIDC
-    subject that carries the organization and repository ids:
-    repo:<github_org>@<github_org_id>/<github_repo>@<repo-id>:environment:<env>
-    The roles trust that subject only when this id is set, and then also
-    require the repository_owner_id claim of every token to match it. Leave
-    empty to trust the name-only subject of older repositories alone.
+    With the id set, the CI roles also work for repositories created, renamed
+    or transferred after 2026-07-15, and they check the organization by its id
+    as well as its name. A name can pass to another owner, an id cannot. Leave
+    it empty and only older repositories can use the roles.
 
     Example: "123456"
   EOT
@@ -459,14 +458,11 @@ variable "review_repos" {
 
 variable "review_trust_workflow_refs" {
   description = <<-EOT
-    Workflow files allowed to assume the run role, matched against the OIDC
-    job_workflow_ref claim. When non-empty, a job from one of review_repos can
-    assume the run role only while it runs one of these files at the given
-    ref. Used only when create_review_resources is true.
+    Which workflow files may use the run role. The run role lets a job pull
+    the review image and call the model, at this account's cost.
 
-    Whoever can push to a listed branch decides what runs with the role, so
-    protect each listed branch like main. A second branch lets a change to the
-    workflow run with the role before it merges to main.
+    When set, a job gets the role only if it runs one of these files from the
+    branch named in its entry.
 
     Example: [
       "jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@refs/heads/main",
