@@ -17,11 +17,15 @@ from pytest_jupyter_deploy.failure_artifacts import save_failure_artifacts
 from pytest_jupyter_deploy.plugin import handle_browser_context_args
 
 
-def pytest_collection_modifyitems(items: list) -> None:
+def pytest_collection_modifyitems(config: pytest.Config, items: list) -> None:
     """Automatically mark all tests in this directory as e2e tests."""
     for item in items:
         if "e2e" in str(item.fspath):
             item.add_marker(pytest.mark.e2e)
+        # `down` tests destroy the deployment, so a run must ask for them by marker: `-m e2e`, or
+        # `mutating and not gpu`, must never tear down the deployment the rest of the suite runs on.
+        if item.get_closest_marker("down") and "down" not in (config.option.markexpr or ""):
+            item.add_marker(pytest.mark.skip(reason="tears the deployment down: select with -m down"))
 
 
 @pytest.hookimpl(tryfirst=True, hookwrapper=True)

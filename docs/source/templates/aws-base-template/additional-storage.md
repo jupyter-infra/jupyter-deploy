@@ -75,7 +75,7 @@ yourself, and EFS is reachable from every zone.
 ## Keep volumes after jd down
 
 Set `persist` to `"true"` on an entry with `name` to keep the volume or file system when you take
-down the deployment. Mount it again later by its `id`.
+down the deployment, along with its backups. Mount it again later by its `id`.
 
 ```yaml
 overrides:
@@ -85,7 +85,7 @@ overrides:
       persist: "true"
 ```
 
-`jd down` deletes every other volume and file system the template created, with their data.
+`jd down` deletes every other volume and file system the template created, with their data and backups.
 
 ## Manage volumes
 

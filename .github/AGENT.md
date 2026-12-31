@@ -14,7 +14,7 @@
 | `e2e-proxy-release.yml` | `workflow_call` | Client-proxy release E2E gate — proxy from Test PyPI, CLI + jupyterlab template from prod PyPI (`pyproject.proxy-release.toml`); fresh-deploys on ECR slot 8, runs the `proxy` marker, tears down on success |
 | `release-eks-oidc.yml` | `workflow_dispatch` | Release `jupyter-deploy-tf-aws-eks-oidc` to PyPI (with E2E gate) |
 | `e2e-base.yml` | `workflow_dispatch` | E2E tests against an existing deployment |
-| `e2e-base-fresh.yml` | `workflow_dispatch` / `workflow_call` | Deploy from scratch + full E2E chain; `install-mode` / `install-variant` / `pkg-version` are dispatch inputs too, so a manual run can install from PyPI like the release gate or the canary |
+| `e2e-base-fresh.yml` | `workflow_dispatch` / `workflow_call` | Deploy from scratch + full E2E chain; `install-mode` / `install-variant` / `pkg-version` are dispatch inputs too, so a manual run can install from PyPI like the release gate or the canary; `run-down-tests` (set by the canary) ends with the terminal `jd down` tests (`-m down`) |
 | `e2e-base-release.yml` | `workflow_call` | Base template release E2E gate — calls fresh workflow with Test PyPI install |
 | `e2e-base-canary.yml` | `schedule` / `workflow_dispatch` | Weekly canary: runs the released version's fresh workflow at its release tag via `e2e-canary-dispatch.yml`; falls back to main's fresh workflow until a release carries the dispatch inputs |
 | `e2e-base-job.yml` | `workflow_call` | Reusable base E2E job (called by the above) |
@@ -24,7 +24,7 @@
 | `e2e-eks-oidc-canary.yml` | `schedule` / `workflow_dispatch` | Weekly canary: runs the released version's fresh workflow at its release tag via `e2e-canary-dispatch.yml`; falls back to main's fresh workflow until a release carries the dispatch inputs |
 | `e2e-eks-oidc-job.yml` | `workflow_call` | Reusable EKS E2E job (called by the above) |
 | `release-jupyterlab.yml` | `workflow_dispatch` | Release `jupyter-deploy-tf-aws-ec2-jupyterlab` to PyPI (with E2E gate) |
-| `e2e-jupyterlab-fresh.yml` | `workflow_dispatch` / `workflow_call` | Deploy the jupyterlab template from scratch (in-container) + full E2E chain; same `install-mode` / `install-variant` / `pkg-version` dispatch inputs as base, but keyed on `ecr-slot` instead of an OAuth app |
+| `e2e-jupyterlab-fresh.yml` | `workflow_dispatch` / `workflow_call` | Deploy the jupyterlab template from scratch (in-container) + full E2E chain; same `install-mode` / `install-variant` / `pkg-version` dispatch inputs as base, but keyed on `ecr-slot` instead of an OAuth app; ends with the terminal `jd down` tests (`-m down`) when `destroy-after` and `run-down-tests` (both default on) |
 | `e2e-jupyterlab-release.yml` | `workflow_call` | jupyterlab template release E2E gate — calls fresh workflow with Test PyPI install (ECR slot 8) |
 | `e2e-jupyterlab-canary.yml` | `schedule` / `workflow_dispatch` | Weekly canary (Sunday 06:00 UTC, ECR slot 9): runs the released version's fresh workflow at its release tag via `e2e-canary-dispatch.yml`; falls back to main's fresh workflow until a release carries the dispatch inputs |
 | `e2e-jupyterlab-job.yml` | `workflow_call` | Reusable jupyterlab E2E job (called by the above) |

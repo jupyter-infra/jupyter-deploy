@@ -28,6 +28,7 @@ jobs:
       package: jupyter-deploy-tf-aws-ec2-base
       workflow-file: e2e-base-fresh.yml
       slot: "3"
+      run-down-tests: true
 
   # Release tags created before #396 cannot be dispatched in canary mode, so main's fresh workflow
   # runs as before. Delete this job once a release of this template carries the dispatch inputs.
@@ -39,4 +40,5 @@ jobs:
       oauth-app-num: "3"
       install-mode: pypi
       install-variant: canary
+      run-down-tests: true
     secrets: inherit

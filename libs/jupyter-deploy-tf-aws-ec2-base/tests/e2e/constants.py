@@ -59,6 +59,10 @@ ORDER_MUTATING_BEDROCK_OFF = _MUTATING_BASE + 40  # 50
 ORDER_MUTATING_BEDROCK_GLOBAL = _MUTATING_BASE + 50  # 60
 ORDER_MUTATING_BEDROCK_GEO = _MUTATING_BASE + 60  # 70
 
+# `jd down` (test_down.py): TERMINAL, it destroys the deployment. Opt-in with `-m down` (see conftest).
+# NEGATIVE so it runs after the non-ordered tests too, should a run select it alongside them.
+ORDER_DOWN = -1
+
 # --------------------------------------------------------------------------- mutating pass
 # Shared by BOTH swap files: apply #1 provisions the mounts and writes the flags, apply #2
 # asserts they survived. They live here rather than in either test module so neither has to import
