@@ -47,7 +47,7 @@ resource "random_id" "postfix" {
 
 locals {
   template_name    = "tf-aws-ec2-base"
-  template_version = "0.7.4"
+  template_version = "0.7.5"
 
   default_tags = {
     Source       = "jupyter-deploy"
