@@ -149,8 +149,10 @@ class ListMapStrTemplateVariableDefinition(TemplateVariableDefinition[list[dict[
 
     def get_validator_callback(self, validation_error_class: type[Exception]) -> Callable | None:
         def cb(entries: list[str] | None) -> list[str] | None:
+            # an unset option must stay None: typer>=0.35 passes the callback's
+            # return value through, and [] would override the variable with an empty value
             if not entries:
-                return []
+                return None
 
             for idx, entry in enumerate(entries):
                 if not entry:
@@ -218,8 +220,10 @@ class DictStrTemplateVariableDefinition(TemplateVariableDefinition[dict[str, str
 
     def get_validator_callback(self, validation_error_class: type[Exception]) -> Callable | None:
         def cb(entries: list[str] | None) -> list[str] | None:
+            # an unset option must stay None: typer>=0.35 passes the callback's
+            # return value through, and [] would override the variable with an empty value
             if not entries:
-                return []
+                return None
 
             for idx, v in enumerate(entries):
                 if not v:
