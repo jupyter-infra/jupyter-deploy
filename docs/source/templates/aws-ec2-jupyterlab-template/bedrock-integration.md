@@ -63,8 +63,9 @@ overrides:
 ```
 
 Each agent picks its default model per release: **Claude Code**'s default must stay within the
-patterns, and **Codex** uses the best model its release offers among the allowed ones; drop the
-`openai.*` pattern and Codex has no model.
+patterns, and **Codex** uses the best model its release offers among the allowed ones the account
+can call, which `jd config` checks without enabling any model; drop the `openai.*` pattern and
+Codex has no model.
 
 ## Pin the agent versions
 

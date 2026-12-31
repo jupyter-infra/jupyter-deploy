@@ -1,0 +1,135 @@
+# AWS Base Template — Additional storage
+
+vars: {
+  d2-config: {
+    layout-engine: elk
+  }
+}
+
+classes: {
+  directory: {
+    shape: rectangle
+    style: {
+      fill: "#ffffff"
+      stroke: "#1565c0"
+      stroke-width: 2
+      bold: true
+      font-size: 16
+    }
+  }
+
+  volume: {
+    shape: cylinder
+    icon: ../shared/icons/ebs.svg
+    style: {
+      fill: "#e8f5e9"
+      stroke: "#2e7d32"
+      stroke-width: 3
+      bold: true
+      font-size: 18
+    }
+  }
+
+  mount_flow: {
+    style: {
+      stroke: "#2e7d32"
+      stroke-width: 3
+      font-size: 16
+    }
+  }
+
+  backup_flow: {
+    style: {
+      stroke: "#6a1b9a"
+      stroke-width: 3
+      stroke-dash: 5
+      font-size: 16
+    }
+  }
+}
+
+direction: right
+
+aws: "AWS Account" {
+  style: {
+    fill: "#fff3e0"
+    stroke: "#e65100"
+    stroke-width: 3
+    bold: true
+    font-size: 20
+  }
+
+  az: "Availability zone" {
+    style: {
+      fill: "#fffde7"
+      stroke: "#f9a825"
+      stroke-width: 2
+      stroke-dash: 3
+      bold: true
+      font-size: 18
+    }
+
+    ec2: "EC2 instance" {
+      icon: ../shared/icons/ec2.svg
+      icon.near: top-left
+      label.near: top-center
+      style: {
+        fill: "#fff8e1"
+        stroke: "#e65100"
+        stroke-width: 3
+        bold: true
+        font-size: 20
+      }
+
+      jupyter: "jupyter container" {
+        icon: ../shared/icons/jupyter.svg
+        icon.near: top-left
+        label.near: top-right
+        style: {
+          fill: "#bbdefb"
+          stroke: "#1565c0"
+          stroke-width: 3
+          bold: true
+          font-size: 18
+        }
+
+        home: "/home/jovyan" {class: directory}
+        data: "/home/jovyan/data" {class: directory}
+        shared: "/home/jovyan/shared" {class: directory}
+      }
+    }
+
+    home_ebs: "Home EBS volume" {class: volume}
+    data_ebs: "EBS volume\n(Additional)" {class: volume}
+  }
+
+  efs: "EFS file system\n(Additional)" {
+    class: volume
+    icon: ../shared/icons/efs.svg
+  }
+
+  home_snapshot: "EBS snapshot\n(Home)" {
+    class: volume
+    shape: rectangle
+    style: {
+      fill: "#f3e5f5"
+      stroke: "#6a1b9a"
+    }
+  }
+
+  data_snapshot: "EBS snapshot\n(Additional)" {
+    class: volume
+    shape: rectangle
+    style: {
+      fill: "#f3e5f5"
+      stroke: "#6a1b9a"
+    }
+  }
+}
+
+aws.az.ec2.jupyter.home -> aws.az.home_ebs: "" {class: mount_flow; source-arrowhead.label: "rwx"}
+aws.az.ec2.jupyter.data -> aws.az.data_ebs: "" {class: mount_flow; source-arrowhead.label: "rwx"}
+aws.az.ec2.jupyter.shared -> aws.efs: "" {class: mount_flow; source-arrowhead.label: "rwx"}
+
+aws.az.home_ebs -> aws.home_snapshot: "jd volume backup" {class: backup_flow}
+aws.az.data_ebs -> aws.data_snapshot: "jd volume backup" {class: backup_flow}

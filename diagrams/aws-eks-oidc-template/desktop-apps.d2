@@ -1,0 +1,211 @@
+# EKS OIDC Template — Desktop apps over SSH
+
+vars: {
+  d2-config: {
+    layout-engine: dagre
+  }
+}
+
+classes: {
+  box: {
+    shape: rectangle
+    style: {
+      bold: true
+      stroke-width: 3
+      font-size: 20
+    }
+  }
+
+  blue_flow: {
+    style: {
+      stroke: "#1565c0"
+      stroke-width: 3
+    }
+  }
+
+  red_flow: {
+    style: {
+      stroke: "#c62828"
+      stroke-width: 3
+    }
+  }
+
+  namespace: {
+    shape: rectangle
+    style: {
+      bold: true
+      stroke-width: 2
+      stroke-dash: 5
+      font-size: 18
+    }
+  }
+}
+
+direction: down
+
+# User's laptop
+laptop: "User's Laptop" {
+  style: {
+    fill: "#f1f8e9"
+    stroke: "#2e7d32"
+    stroke-width: 3
+    bold: true
+    font-size: 20
+  }
+
+  editor: "Desktop App" {
+    class: box
+    icon: ../shared/icons/kiro.svg
+    style: {
+      fill: "#9046ff"
+      stroke: "#5b21b6"
+      font-color: "#ffffff"
+    }
+  }
+
+  plugin: "kubectl" {
+    class: box
+    icon: ../shared/icons/kubernetes.svg
+    style: {
+      fill: "#e8f5e9"
+      stroke: "#2e7d32"
+    }
+  }
+}
+
+# EKS Cluster
+eks_cluster: "EKS Cluster" {
+  style: {
+    fill: "#e3f2fd"
+    stroke: "#1565c0"
+    stroke-width: 3
+    bold: true
+    font-size: 20
+  }
+
+  api_server: "API Server" {
+    class: box
+    icon: ../shared/icons/eks.svg
+    style: {
+      fill: "#e3f2fd"
+      stroke: "#1565c0"
+    }
+  }
+
+  # Router namespace
+  router_ns: "Router Namespace" {
+    class: namespace
+    style: {
+      fill: "#ffe0b2"
+      stroke: "#f57c00"
+    }
+
+    traefik: "Traefik" {
+      class: box
+      icon: ../shared/icons/traefik.svg
+      style: {
+        fill: "#ffe0b2"
+        stroke: "#f57c00"
+      }
+    }
+
+    authmiddleware: "Authmiddleware" {
+      class: box
+      icon: ../shared/icons/jupyter.svg
+      style: {
+        fill: "#ffe0b2"
+        stroke: "#f57c00"
+      }
+    }
+  }
+
+  # Operator namespace
+  operator_ns: "Operator Namespace" {
+    class: namespace
+    style: {
+      fill: "#bbdefb"
+      stroke: "#1565c0"
+    }
+
+    operator: "JupyterK8s\nOperator" {
+      class: box
+      icon: ../shared/icons/jupyter.svg
+      style: {
+        fill: "#bbdefb"
+        stroke: "#1565c0"
+      }
+    }
+  }
+
+  # Workspace namespace
+  workspace_ns: "Workspace Namespace" {
+    class: namespace
+    style: {
+      fill: "#e1bee7"
+      stroke: "#8e24aa"
+    }
+
+    workspace: "Workspace Pod" {
+      class: box
+      style: {
+        fill: "#e1bee7"
+        stroke: "#8e24aa"
+      }
+
+      ws_proxy: "ws-proxy" {
+        class: box
+        icon: ../shared/icons/jupyter.svg
+        style: {
+          fill: "#ffffff"
+          stroke: "#8e24aa"
+          font-size: 16
+        }
+      }
+
+      sshd: "SSH server" {
+        class: box
+        icon: ../shared/icons/kiro.svg
+        style: {
+          fill: "#9046ff"
+          stroke: "#5b21b6"
+          font-color: "#ffffff"
+          font-size: 16
+        }
+      }
+    }
+  }
+}
+
+# Flows: connection token (red)
+laptop.plugin -> eks_cluster.api_server: "create: Connection" {
+  class: red_flow
+}
+
+eks_cluster.api_server -> eks_cluster.operator_ns.operator: "sign token" {
+  class: red_flow
+}
+
+eks_cluster.router_ns.authmiddleware -> eks_cluster.operator_ns.operator: "verify token" {
+  class: red_flow
+}
+
+# Flows: SSH stream (blue)
+laptop.editor -> laptop.plugin: "ssh" {
+  class: blue_flow
+}
+
+laptop.plugin -> eks_cluster.router_ns.traefik: "wss + token" {
+  class: blue_flow
+}
+
+eks_cluster.router_ns.traefik -> eks_cluster.router_ns.authmiddleware: "authorize" {
+  class: blue_flow
+}
+
+eks_cluster.router_ns.traefik -> eks_cluster.workspace_ns.workspace.ws_proxy: "wss" {
+  class: blue_flow
+}
+
+eks_cluster.workspace_ns.workspace.ws_proxy -> eks_cluster.workspace_ns.workspace.sshd: "ssh" {
+  class: blue_flow
+}

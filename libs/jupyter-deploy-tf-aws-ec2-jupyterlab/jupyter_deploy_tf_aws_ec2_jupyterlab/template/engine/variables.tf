@@ -616,7 +616,7 @@ variable "bedrock_model_patterns" {
 
     Covers both Claude Code (anthropic.*) and Codex (openai.*) models. Claude Code picks
     its default model per release, which the patterns must keep allowed; Codex uses the
-    best model its release offers among the allowed ones.
+    best model its release offers among the allowed ones the account can call.
 
     Example: ["anthropic.claude-*", "openai.gpt-*"]
   EOT
@@ -631,4 +631,20 @@ variable "bedrock_model_patterns" {
     condition     = alltrue([for p in var.bedrock_model_patterns : can(regex("^[a-z0-9][a-z0-9.*:-]*$", p))])
     error_message = "bedrock_model_patterns entries must be model IDs or IAM wildcards (lowercase letters, digits, '.', '-', ':', '*'), without an inference profile prefix or ARN."
   }
+}
+
+variable "bedrock_codex_model_probe_enabled" {
+  description = <<-EOT
+    Whether the plan checks which OpenAI models the account can call, so Codex skips the others.
+
+    When enabled and Codex can reach Bedrock, the plan calls every OpenAI inference profile
+    bedrock_model_patterns allows once (a 16-token request) with the AWS CLI, as the
+    identity running it. Codex then uses the best model its release offers among those that
+    answered: a model without quota in the account is skipped. The result holds until the
+    profiles, the patterns, the inference scope or codex_version change. The destroy preset
+    disables it.
+
+    Recommended: true
+  EOT
+  type        = bool
 }

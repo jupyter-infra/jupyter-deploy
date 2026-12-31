@@ -77,6 +77,14 @@ jd server logs -s bedrock-sidecar
   outside the US needs `global`).
 - **Codex's model reads `unset: ...`**: the deployment gives Codex no model to use; the placeholder
   in `/etc/codex/config.toml` names the variable to change.
+- **Codex answers `429 Too Many Requests`**: the account has no quota left for Codex's model.
+  `jd config` skips models the account cannot call when it first probes them, and probes again
+  after a Codex version change or once a model answers where none did; request quota, then run
+  `jd config` and `jd up`.
+- **Codex stays on a lower model after the account gains access to a better one**: `jd config`
+  keeps the models its first probe found callable. To probe again, drop that result from the
+  state from the project directory, then run `jd config` and `jd up`:
+  `terraform -chdir=engine state rm 'terraform_data.codex_available_models[0]'`.
 - **`AccessDeniedException` on a model the patterns allow**: the model was never enabled in the
   account and region; see below.
 

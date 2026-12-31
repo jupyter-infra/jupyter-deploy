@@ -136,6 +136,8 @@ locals {
   # allowed models; empty patterns mean Codex has no model to use. Gated on the flag so
   # a disabled deployment never consults Codex's catalog at image build.
   codex_model_patterns = var.bedrock_enabled && local.bedrock_codex_allowed ? join(",", var.bedrock_model_patterns) : ""
+  # The models that answered when the plan probed them (bedrock.tf), among which the pick chooses.
+  codex_available_models = try(terraform_data.codex_available_models[0].input, "")
 
   # Compute hash of all files that affect docker compose image builds (jupyter, log-rotator)
   # This hash is used to determine if a rebuild is necessary
@@ -154,6 +156,7 @@ locals {
     var.codex_version,
     local.bedrock_profile_prefix,
     local.codex_model_patterns,
+    local.codex_available_models,
     data.local_file.aws_config.content,
     data.local_file.bedrock_sidecar_dockerfile.content,
     data.local_file.bedrock_sidecar_refresh.content,
@@ -214,6 +217,7 @@ locals {
     codex_version          = var.codex_version
     bedrock_profile_prefix = local.bedrock_profile_prefix
     codex_model_patterns   = local.codex_model_patterns
+    codex_available_models = local.codex_available_models
 
     bedrock_enabled      = var.bedrock_enabled
     bedrock_app_role_arn = var.bedrock_enabled ? aws_iam_role.bedrock_app[0].arn : ""

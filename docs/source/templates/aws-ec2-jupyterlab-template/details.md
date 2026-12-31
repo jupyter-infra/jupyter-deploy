@@ -36,7 +36,11 @@ into the **JupyterLab** container at `/home/jovyan` — this volume persists use
 private key) across container restarts and instance stop/start cycles.
 
 You can optionally attach additional EBS volumes or EFS file systems and mount them into the
-Jupyter home directory.
+Jupyter home directory; see [Additional Storage](https://jupyter-deploy.readthedocs.io/en/latest/templates/aws-ec2-jupyterlab-template/additional-storage.html).
+
+EBS volumes cannot cross availability zones, so changing `availability_zone` on a live deployment
+replaces them. Back them up with `jd volume backup` and restore them with
+`jd config --restore-volumes` first.
 
 ## TLS
 
@@ -133,6 +137,7 @@ The template provides one variable preset:
 |---|---|
 | terraform | >= 1.5.7 |
 | aws | >= 5.84 |
+| external | >= 2.0 |
 | local | >= 2.0 |
 | null | >= 3.0 |
 | random | >= 3.0 |
@@ -177,6 +182,7 @@ The template provides one variable preset:
 | bedrock_enabled | `bool` | `true` | Whether Claude Code and Codex may call Amazon Bedrock, through the `bedrock-app` role |
 | bedrock_inference_scope | `string` | `geo` | The Bedrock inference profiles to use: `geo` (the region's geography) or `global` |
 | bedrock_model_patterns | `list(string)` | `["anthropic.claude-*", "openai.gpt-*"]` | The Bedrock model IDs the `bedrock-app` role may invoke, as IAM wildcards without the inference profile prefix |
+| bedrock_codex_model_probe_enabled | `bool` | `true` | Whether the plan checks which OpenAI models the account can call, so Codex skips the others |
 
 ## Outputs
 

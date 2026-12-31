@@ -177,9 +177,9 @@ You can also provide a specific AMI ID to override automatic selection.
 
 The instance has two volumes. The root volume inherits its size and settings from the selected AMI, with a configurable minimum size. It persists across instance restarts and instance type changes, as long as the new instance type is compatible with the existing root volume. The template attaches a separate EBS data volume and mounts it into the **JupyterLab** container at `/home/jovyan` — this volume persists user data across container restarts and instance stop/start cycles.
 
-You can optionally attach additional EBS volumes or EFS file systems and mount them into the Jupyter home directory.
+You can optionally attach additional EBS volumes or EFS file systems and mount them into the Jupyter home directory; see [Additional Storage](https://jupyter-deploy.readthedocs.io/en/latest/templates/aws-base-template/additional-storage.html).
 
-EBS volumes cannot cross availability zones, so changing `availability_zone` on a live deployment replaces them. Back them up with `jd volume backup` and restore them with `jd config --restore-volumes` first — see the `AGENT.md` in your project directory for the full sequence. EFS file systems are regional and need none of this.
+EBS volumes cannot cross availability zones, so changing `availability_zone` on a live deployment replaces them. Back them up with `jd volume backup` and restore them with `jd config --restore-volumes` first.
 
 ### TLS
 
@@ -270,6 +270,7 @@ The template provides two variable presets:
 |---|---|
 | terraform | >= 1.5.7 |
 | aws | >= 5.84 |
+| external | >= 2.0 |
 | local | >= 2.0 |
 | null | >= 3.0 |
 | random | >= 3.0 |
@@ -325,6 +326,7 @@ The template provides two variable presets:
 | [aws_iam_policy](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy) | data source |
 | [aws_iam_policy_document](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document) | data source |
 | [local_file](https://registry.terraform.io/providers/hashicorp/local/latest/docs/data-sources/file) | data source |
+| [external](https://registry.terraform.io/providers/hashicorp/external/latest/docs/data-sources/external) | data source |
 
 ## Inputs
 | Name | Type | Default | Description |
@@ -363,6 +365,7 @@ The template provides two variable presets:
 | bedrock_enabled | `bool` | `true` | Whether Claude Code and Codex may call Amazon Bedrock, through the `bedrock-app` role |
 | bedrock_inference_scope | `string` | `geo` | The Bedrock inference profiles to use: `geo` (the region's geography) or `global` |
 | bedrock_model_patterns | `list(string)` | `["anthropic.claude-*", "openai.gpt-*"]` | The Bedrock model IDs the `bedrock-app` role may invoke, as IAM wildcards without the inference profile prefix |
+| bedrock_codex_model_probe_enabled | `bool` | `true` | Whether the plan checks which OpenAI models the account can call, so Codex skips the others |
 
 ## Outputs
 | Name | Description |

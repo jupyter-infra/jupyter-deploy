@@ -20,6 +20,7 @@ ARG DOCKER_GID
 ARG SERVICE_UID
 ARG CODEX_PROFILE_PREFIX
 ARG CODEX_MODEL_PATTERNS
+ARG CODEX_AVAILABLE_MODELS
 
 USER root
 
@@ -90,9 +91,10 @@ COPY codex-config.toml /etc/codex/config.toml
 # AWS_CONFIG_FILE at it when Bedrock is enabled, so a disabled deployment keeps the default chain.
 COPY aws-config /etc/aws/config
 # Codex's model is pinned at build from the installed release's catalog so it follows the pinned
-# version and the models IAM allows; the script documents the placeholder and failure cases.
+# version and the models IAM allows, among those that answered when the plan probed them
+# (engine/bedrock.tf); the script documents the placeholder and failure cases.
 COPY pick-codex-model.py /tmp/pick-codex-model.py
-RUN python3 /tmp/pick-codex-model.py "$CODEX_PROFILE_PREFIX" "$CODEX_MODEL_PATTERNS" /etc/codex/config.toml && \
+RUN python3 /tmp/pick-codex-model.py "$CODEX_PROFILE_PREFIX" "$CODEX_MODEL_PATTERNS" "$CODEX_AVAILABLE_MODELS" /etc/codex/config.toml && \
     rm /tmp/pick-codex-model.py
 
 # start-up scripts

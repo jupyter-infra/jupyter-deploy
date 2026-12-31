@@ -1284,7 +1284,7 @@ dev = [
 
 [[package]]
 name = "jupyter-deploy-tf-aws-ec2-base"
-version = "0.7.3"
+version = "0.7.4"
 source = { editable = "libs/jupyter-deploy-tf-aws-ec2-base" }
 dependencies = [
     { name = "boto3" },
@@ -1355,7 +1355,7 @@ dev = [
 
 [[package]]
 name = "jupyter-deploy-tf-aws-ec2-jupyterlab"
-version = "0.2.3"
+version = "0.2.4"
 source = { editable = "libs/jupyter-deploy-tf-aws-ec2-jupyterlab" }
 dependencies = [
     { name = "boto3" },
@@ -1426,7 +1426,7 @@ dev = [
 
 [[package]]
 name = "jupyter-deploy-tf-aws-eks-oidc"
-version = "0.5.0"
+version = "0.5.1"
 source = { editable = "libs/jupyter-deploy-tf-aws-eks-oidc" }
 dependencies = [
     { name = "boto3" },
@@ -1546,7 +1546,7 @@ name = "librt"
 version = "0.17.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "mypy-extensions" },
+    { name = "mypy-extensions", marker = "python_full_version < '3.15' or platform_python_implementation != 'PyPy'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ed/82/9b31a8cd0fe33fde43132f43d2dab766976afc0d3d0763ea6082c4385b22/librt-0.17.0.tar.gz", hash = "sha256:fd18d1f708f78577556a7d76505048b9e3ad6ff61b8d9c91616a5a3f1e6c770b", size = 240190, upload-time = "2026-11-19T14:10:49.327Z" }
 wheels = [
