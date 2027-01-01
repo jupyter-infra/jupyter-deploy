@@ -75,8 +75,8 @@ You control node pools through admin variables:
 | `routing_instance_categories` | `["c", "m"]` | Instance categories Karpenter may pick for routing nodes. |
 | `routing_max_cpu` / `routing_max_memory` | `32` / `128Gi` | Ceiling on total routing-pool capacity. |
 | `workspace_nodepools` | `workspace-cpu` (alias `cpu`) and `workspace-gpu` (alias `gpu`) | List of workspace pools, each with its own instance families, CPU/memory ceilings and the cards it offers (`templates`); `alias` names the built-in pool the flags pick. |
-| `workspace_templates` | `jupyterlab`, `jupyterlab-shared`, `vscode` and three GPU cards | Workspace cards; a card no pool entry's `templates` key lists is dormant. |
-| `enable_shared_workspaces` / `enable_default_vscode_app` | `true` / `false` | Add the `jupyterlab-shared` / `vscode` card to the pool with alias `cpu`. |
+| `workspace_templates` | `jupyterlab`, `jupyterlab-shared`, `vscode`, `kirocrew` and three GPU cards | Workspace cards; a card no pool entry's `templates` key lists is dormant. |
+| `enable_shared_workspaces` / `enable_default_vscode_app` / `enable_default_kirocrew_app` | `true` / `false` / `false` | Add the `jupyterlab-shared` / `vscode` / `kirocrew` card to the pool with alias `cpu`. |
 | `enable_default_gpu_pool` | `false` | Deploys the pool with alias `gpu` and the NVIDIA device plugin, and adds the GPU cards to it. |
 | `node_expire_after` | `504h` | Maximum node lifetime before Karpenter recycles it. |
 

@@ -22,6 +22,9 @@ Users then find a **VS Code** card in the Web UI, plus a **VS Code GPU** card wh
 `enable_default_gpu_pool` is on. With `workspace_namespaces`, list `vscode` (and `vscode-gpu`)
 in the `templates` of each namespace that offers them; see [Team Isolation](team-isolation.md).
 
+A **Kiro Crew** card (`app: kirocrew`) runs the same image over the same connection; see
+[Kiro Crew](kiro-crew.md).
+
 ## Connect from your machine
 
 Install the [kubectl-workspace](https://github.com/jupyter-infra/kubectl-workspace) plugin, and
@@ -88,4 +91,4 @@ overrides:
 ## Turn off desktop apps
 
 Setting `enable_default_vscode_app` back to `false` removes the VS Code cards and the WebSocket
-access strategy.
+access strategy. The strategy and the VS Code image stay while a Kiro Crew card is on.

@@ -223,10 +223,11 @@ resource "null_resource" "karpenter_nodepools_finalizer_cleanup" {
 # (workspace_builtin_validations.tf): list-of-maps variables cannot be set with
 # jd config -v, the flags can. They only add; a pool may list any card by name.
 #
-# enable_shared_workspaces and enable_default_vscode_app add the jupyterlab-shared and
-# vscode cards to the pool with alias cpu. enable_default_gpu_pool deploys the pool with
-# alias gpu, which is dormant with the flag off, and adds the jupyterlab-gpu card to it,
-# plus jupyterlab-gpu-shared and vscode-gpu with the other two flags. Accelerator
+# enable_shared_workspaces, enable_default_vscode_app and enable_default_kirocrew_app add
+# the jupyterlab-shared, vscode and kirocrew cards to the pool with alias cpu.
+# enable_default_gpu_pool deploys the pool with alias gpu, which is dormant with the flag
+# off, and adds the jupyterlab-gpu card to it, plus jupyterlab-gpu-shared with
+# enable_shared_workspaces and vscode-gpu with enable_default_vscode_app. Accelerator
 # entries without an alias are always deployed, per issue #336.
 locals {
   # The cards the flags add, by alias; a missing alias fails its precondition.

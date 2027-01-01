@@ -1,10 +1,11 @@
 # Built-in aliases: a workspace_templates card or a workspace_nodepools entry names the
 # built-in role it plays with its alias key, and the flags (enable_shared_workspaces,
-# enable_default_vscode_app, enable_default_gpu_pool) offer the cards and pick the pools
-# by alias, not by name. The deployer picks the aliases; the template checks that each
-# alias is known, used once, set on an entry of the kind it names, and present whenever
-# the flags need it. A card without an alias is a custom card, offered only where a pool
-# lists it by name; a pool without an alias is always deployed and gets no flag cards.
+# enable_default_vscode_app, enable_default_kirocrew_app, enable_default_gpu_pool) offer the
+# cards and pick the pools by alias, not by name. The deployer picks the aliases; the
+# template checks that each alias is known, used once, set on an entry of the kind it
+# names, and present whenever the flags need it. A card without an alias is a custom card,
+# offered only where a pool lists it by name; a pool without an alias is always deployed
+# and gets no flag cards.
 #
 # Reads the variables only, so the checks plan without a provider (tests/unit).
 locals {
@@ -16,6 +17,7 @@ locals {
     "jupyterlab-gpu-shared" = { app = "jupyterlab", access = "shared", gpus = true }
     "vscode"                = { app = "vscode", access = "private", gpus = false }
     "vscode-gpu"            = { app = "vscode", access = "private", gpus = true }
+    "kirocrew"              = { app = "kirocrew", access = "private", gpus = false }
   }
 
   # alias => the names of the cards that set it; grouped so a duplicate reaches its
@@ -50,6 +52,7 @@ locals {
   workspace_cpu_flag_aliases = concat(
     var.enable_shared_workspaces ? ["jupyterlab-shared"] : [],
     var.enable_default_vscode_app ? ["vscode"] : [],
+    var.enable_default_kirocrew_app ? ["kirocrew"] : [],
   )
   workspace_gpu_flag_aliases = var.enable_default_gpu_pool ? concat(
     ["jupyterlab-gpu"],
@@ -109,7 +112,7 @@ resource "terraform_data" "workspace_builtin_validations" {
     }
     precondition {
       condition     = length(local.workspace_aliases_missing) == 0
-      error_message = "the flags need workspace_templates cards with the aliases ${join(", ", local.workspace_aliases_missing)} (the jupyterlab alias always; jupyterlab-shared with enable_shared_workspaces, vscode with enable_default_vscode_app, jupyterlab-gpu with enable_default_gpu_pool, plus jupyterlab-gpu-shared and vscode-gpu with both GPU and the other flag). Set the alias on a card, or turn the flag off."
+      error_message = "the flags need workspace_templates cards with the aliases ${join(", ", local.workspace_aliases_missing)} (the jupyterlab alias always; jupyterlab-shared with enable_shared_workspaces, vscode with enable_default_vscode_app, kirocrew with enable_default_kirocrew_app, jupyterlab-gpu with enable_default_gpu_pool, plus jupyterlab-gpu-shared with it and enable_shared_workspaces, and vscode-gpu with it and enable_default_vscode_app). Set the alias on a card, or turn the flag off."
     }
     precondition {
       # The manifest's jupyterlab-template component reads the default card by this name (jd component, jd health).
@@ -130,7 +133,7 @@ resource "terraform_data" "workspace_builtin_validations" {
     }
     precondition {
       condition     = length(local.workspace_pool_aliases_missing) == 0
-      error_message = "workspace_nodepools needs entries with the aliases ${join(", ", local.workspace_pool_aliases_missing)} (the cpu alias always, it takes the enable_shared_workspaces and enable_default_vscode_app cards; gpu with enable_default_gpu_pool, it takes the GPU cards). Set the alias on an entry, or turn the flag off."
+      error_message = "workspace_nodepools needs entries with the aliases ${join(", ", local.workspace_pool_aliases_missing)} (the cpu alias always, it takes the enable_shared_workspaces, enable_default_vscode_app and enable_default_kirocrew_app cards; gpu with enable_default_gpu_pool, it takes the GPU cards). Set the alias on an entry, or turn the flag off."
     }
   }
 }

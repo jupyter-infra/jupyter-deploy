@@ -234,7 +234,7 @@ class TestVariablesYaml(unittest.TestCase):
 
     def test_feature_flags_off_in_preset(self) -> None:
         """The feature flags default to false so existing deployments see zero deltas."""
-        for flag in ("enable_default_gpu_pool", "enable_default_vscode_app"):
+        for flag in ("enable_default_gpu_pool", "enable_default_vscode_app", "enable_default_kirocrew_app"):
             with self.subTest(flag=flag):
                 self.assertIn(flag, self.DEFAULTS_ALL_TFVARS, f"{flag} must be set in defaults-all.tfvars")
                 self.assertIs(self.DEFAULTS_ALL_TFVARS[flag], False, f"{flag} must default to false")
@@ -315,13 +315,29 @@ class TestPresetCards(unittest.TestCase):
         self.assertNotIn("templates", pools["gpu"], "the GPU flag lists the gpu pool's cards")
 
     def test_preset_declares_the_cards_the_flags_list(self) -> None:
-        for name in ("jupyterlab-shared", "vscode", "jupyterlab-gpu", "jupyterlab-gpu-shared", "vscode-gpu"):
+        for name in (
+            "jupyterlab-shared",
+            "vscode",
+            "kirocrew",
+            "jupyterlab-gpu",
+            "jupyterlab-gpu-shared",
+            "vscode-gpu",
+        ):
             self.assertIn(name, self.cards)
         self.assertEqual(self.cards["jupyterlab-shared"]["access"], "shared")
         self.assertEqual(self.cards["vscode"]["app"], "vscode")
+        self.assertEqual(self.cards["kirocrew"]["app"], "kirocrew")
 
     def test_each_card_is_named_after_its_alias(self) -> None:
-        aliases = {"jupyterlab", "jupyterlab-shared", "jupyterlab-gpu", "jupyterlab-gpu-shared", "vscode", "vscode-gpu"}
+        aliases = {
+            "jupyterlab",
+            "jupyterlab-shared",
+            "jupyterlab-gpu",
+            "jupyterlab-gpu-shared",
+            "vscode",
+            "vscode-gpu",
+            "kirocrew",
+        }
         self.assertEqual({card.get("alias") for card in self.cards.values()}, aliases)
         for name, card in self.cards.items():
             self.assertEqual(card["alias"], name)
@@ -329,6 +345,7 @@ class TestPresetCards(unittest.TestCase):
     def test_flags_offer_shared_workspaces_only(self) -> None:
         self.assertTrue(self.tfvars["enable_shared_workspaces"])
         self.assertFalse(self.tfvars["enable_default_vscode_app"])
+        self.assertFalse(self.tfvars["enable_default_kirocrew_app"])
         self.assertFalse(self.tfvars["enable_default_gpu_pool"])
 
     def test_gpu_cards_pin_their_shape(self) -> None:

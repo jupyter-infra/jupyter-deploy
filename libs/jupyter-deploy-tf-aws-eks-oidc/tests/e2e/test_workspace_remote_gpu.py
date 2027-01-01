@@ -36,8 +36,8 @@ from .constants import (
     GPU_TEMPLATE_CONFIG,
     IMPERSONATED_USER,
     ORDER_REMOTE_GPU,
-    REMOTE_ACCESS_FLAG,
     SIDECAR_CONTAINER,
+    VSCODE_FLAG,
     VSCODE_GPU_TEMPLATE_CONFIG,
     VSCODE_GPU_TEMPLATE_NAME,
     VSCODE_GPU_WORKSPACE,
@@ -46,14 +46,13 @@ from .constants import (
     WORKSPACE_NAMESPACE,
     WORKSPACES_DIR,
 )
-from .overrides import with_cards, with_names
+from .overrides import namespaces_offering, with_cards
+from .remote_access import REMOVAL_TIMEOUT_S
 
 # The variables the window rewrites: both flags, the cards, and the mapping that offers them.
-WINDOW_VARIABLES = [REMOTE_ACCESS_FLAG, GPU_POOL_FLAG, "workspace_templates", "workspace_namespaces"]
+WINDOW_VARIABLES = [VSCODE_FLAG, GPU_POOL_FLAG, "workspace_templates", "workspace_namespaces"]
 # The cards both flags need: each flag's own, and the GPU aliases of the other flags.
 WINDOW_CARDS = [VSCODE_TEMPLATE_CONFIG, GPU_TEMPLATE_CONFIG, GPU_SHARED_TEMPLATE_CONFIG, VSCODE_GPU_TEMPLATE_CONFIG]
-# Bound for the operator to finalize a removed template.
-REMOVAL_TIMEOUT_S = 120
 
 pytestmark = [
     pytest.mark.gpu,
@@ -92,19 +91,14 @@ def test_vscode_and_gpu_flags_offer_the_vscode_gpu_card(
     e2e_deployment.ensure_deployed()
     cards = e2e_deployment.get_list_of_maps_variable_value("workspace_templates")
     overrides: dict[str, Any] = {
-        REMOTE_ACCESS_FLAG: True,
+        VSCODE_FLAG: True,
         GPU_POOL_FLAG: True,
         "workspace_templates": with_cards(cards, WINDOW_CARDS),
     }
     namespaces = e2e_deployment.get_list_of_maps_variable_value("workspace_namespaces")
     if namespaces:
         offered = [VSCODE_TEMPLATE_CONFIG["name"], VSCODE_GPU_TEMPLATE_NAME]
-        overrides["workspace_namespaces"] = [
-            {**entry, "templates": with_names(entry.get("templates", ""), offered)}
-            if entry["name"] == WORKSPACE_NAMESPACE
-            else entry
-            for entry in namespaces
-        ]
+        overrides["workspace_namespaces"] = namespaces_offering(namespaces, offered)
     e2e_deployment.ensure_deployed_with_overrides(overrides)
 
     assert VSCODE_GPU_TEMPLATE_NAME in list_template_names(WORKSPACE_NAMESPACE)
@@ -169,7 +163,7 @@ def test_restoring_the_flags_makes_the_vscode_gpu_card_dormant(
     e2e_deployment.ensure_deployed()
     e2e_deployment.restore_overrides(remote_gpu_window)
 
-    both_on = e2e_deployment.get_bool_variable_value(REMOTE_ACCESS_FLAG) and e2e_deployment.get_bool_variable_value(
+    both_on = e2e_deployment.get_bool_variable_value(VSCODE_FLAG) and e2e_deployment.get_bool_variable_value(
         GPU_POOL_FLAG
     )
     if both_on:

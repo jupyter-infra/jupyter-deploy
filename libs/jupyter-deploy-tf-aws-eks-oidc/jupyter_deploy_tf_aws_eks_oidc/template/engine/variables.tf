@@ -254,8 +254,9 @@ variable "workspace_nodepools" {
     Optional keys per entry (all strings):
       alias       - the built-in role the entry plays, "cpu" or "gpu"; each may be set
                     on one entry only, any other value fails the plan:
-        cpu - no accelerator; always required. enable_shared_workspaces and
-              enable_default_vscode_app add their cards to it
+        cpu - no accelerator; always required. enable_shared_workspaces,
+              enable_default_vscode_app and enable_default_kirocrew_app add
+              their cards to it
         gpu - accelerator = "nvidia"; required by enable_default_gpu_pool, deployed
               only while that flag is on. The flag adds its GPU cards to it
                     An entry without an alias is always deployed and gets no flag cards
@@ -395,23 +396,25 @@ variable "workspace_templates" {
     A workspace_nodepools entry offers a card by listing its name in the entry's
     templates key; the pool supplies placement (its role), the card its shape
     and copy. A card no pool lists is dormant: it renders nothing and, with
-    app = "vscode", builds nothing; the default card must be listed.
+    app = "vscode" or "kirocrew", builds nothing; the default card must be listed.
 
     The flags offer cards by alias, which names the built-in role a card plays:
         jupyterlab            - the default card; always required
         jupyterlab-shared     - access = "shared"; required by enable_shared_workspaces
         vscode                - app = "vscode"; required by enable_default_vscode_app
+        kirocrew              - app = "kirocrew"; required by enable_default_kirocrew_app
         jupyterlab-gpu        - gpus; required by enable_default_gpu_pool
         jupyterlab-gpu-shared - gpus, access = "shared"; required by both
                                 enable_default_gpu_pool and enable_shared_workspaces
         vscode-gpu            - gpus, app = "vscode"; required by both
                                 enable_default_gpu_pool and enable_default_vscode_app
     Each alias fixes the card's app, access and whether it sets gpus, and may be set on
-    one card only; any other alias fails the plan. enable_shared_workspaces and
-    enable_default_vscode_app list their card on the pool with alias cpu;
-    enable_default_gpu_pool lists the GPU aliases its flags need on the pool with alias
-    gpu; a custom GPU card is listed by name. An alias whose flag is off is dormant,
-    so the preset declares all six. A card with gpus needs an accelerator pool.
+    one card only; any other alias fails the plan. enable_shared_workspaces,
+    enable_default_vscode_app and enable_default_kirocrew_app list their card
+    on the pool with alias cpu; enable_default_gpu_pool lists the GPU aliases
+    its flags need on the pool with alias gpu; a custom GPU card is listed by
+    name. An alias whose flag is off is dormant, so the preset declares all
+    seven. A card with gpus needs an accelerator pool.
     Pools sharing a role may list the same card; pools with
     different roles need distinct cards, since a WorkspaceTemplate pins one node
     selector.
@@ -421,16 +424,19 @@ variable "workspace_templates" {
     Optional keys per entry (all strings):
       alias        - the built-in role the card plays (see above); unset on custom
                      cards, which pools offer by name
-      app          - application the card runs: "jupyterlab" (default) or "vscode",
-                     opened over SSH from desktop editors; a vscode card a pool lists
-                     builds the VS Code image and turns on remote access (restarting the
-                     operator and the auth middleware once); it has no idle shutdown
-                     yet, so idle_minutes is refused with it
+      app          - application the card runs: "jupyterlab" (default); "vscode",
+                     opened over SSH from desktop editors; or "kirocrew", a vscode
+                     workspace that also runs a Kiro Crew gateway for the Kiro Crew
+                     desktop app. A vscode or kirocrew card a pool lists builds the
+                     VS Code image and turns on remote access (restarting the operator
+                     and the auth middleware once); neither has idle shutdown yet, so
+                     idle_minutes is refused with them
       access       - who uses the card's workspaces, pinned on every workspace:
                      "private" (default) - only the owner opens and manages them,
                      and they run as the owner;
                      "shared" - every member of the namespace opens and manages them,
-                     and they run as the namespace (not offered with app = "vscode")
+                     and they run as the namespace (not offered with app = "vscode"
+                     or "kirocrew")
       volumes      - comma-separated volumes the card mounts, as "<type>-<name>"
                      (at ~/<default_mount_point>) or "<type>-<name>:<mount_point>"
                      (at ~/<mount_point>), where <type> is efs, s3files or fsx
@@ -449,7 +455,9 @@ variable "workspace_templates" {
       description  - UI card description (defaults to a generic line)
     A card without cpu and memory lets users size their workspaces within its app's
     bounds (JupyterLab: 100m-8 cpu, 256Mi-32Gi memory; VS Code: 100m-8 cpu,
-    2Gi-32Gi memory); a card with them pins one size. Cards with gpus must set both.
+    2Gi-32Gi memory; Kiro Crew: 100m-8 cpu, 4Gi-32Gi memory); a card with them pins
+    one size. Cards with gpus must set both. The home volume of a workspace starts at
+    1Gi, and at 5Gi on a Kiro Crew card, which installs Kiro Crew there.
     Removing a card a live workspace uses fails the plan.
     Example:
       workspace_templates = [
@@ -504,9 +512,9 @@ variable "workspace_templates" {
 
   validation {
     condition = alltrue([
-      for t in var.workspace_templates : contains(["jupyterlab", "vscode"], lookup(t, "app", "jupyterlab"))
+      for t in var.workspace_templates : contains(["jupyterlab", "vscode", "kirocrew"], lookup(t, "app", "jupyterlab"))
     ])
-    error_message = "Each workspace_templates app, when set, must be \"jupyterlab\" or \"vscode\"."
+    error_message = "Each workspace_templates app, when set, must be \"jupyterlab\", \"vscode\" or \"kirocrew\"."
   }
 
   validation {
@@ -518,20 +526,21 @@ variable "workspace_templates" {
 
   validation {
     # A shared VS Code workspace would let every namespace member in over SSH as one
-    # identity; not offered until that model is designed.
+    # identity; not offered until that model is designed. A Kiro Crew gateway also holds
+    # its owner's model sign-in.
     condition = alltrue([
-      for t in var.workspace_templates : lookup(t, "app", "jupyterlab") != "vscode" || lookup(t, "access", "private") == "private"
+      for t in var.workspace_templates : !contains(["vscode", "kirocrew"], lookup(t, "app", "jupyterlab")) || lookup(t, "access", "private") == "private"
     ])
-    error_message = "workspace_templates configs with app = \"vscode\" cannot set access = \"shared\": VS Code workspaces are private only."
+    error_message = "workspace_templates configs with app = \"vscode\" or \"kirocrew\" cannot set access = \"shared\": VS Code and Kiro Crew workspaces are private only."
   }
 
   validation {
-    # VS Code workspaces report no activity the operator can read yet, so a timeout
-    # would never fire.
+    # VS Code and Kiro Crew workspaces report no activity the operator can read yet, so a
+    # timeout would never fire.
     condition = alltrue([
-      for t in var.workspace_templates : lookup(t, "app", "jupyterlab") != "vscode" || !contains(keys(t), "idle_minutes")
+      for t in var.workspace_templates : !contains(["vscode", "kirocrew"], lookup(t, "app", "jupyterlab")) || !contains(keys(t), "idle_minutes")
     ])
-    error_message = "workspace_templates configs with app = \"vscode\" cannot set idle_minutes: VS Code workspaces have no idle shutdown yet."
+    error_message = "workspace_templates configs with app = \"vscode\" or \"kirocrew\" cannot set idle_minutes: VS Code and Kiro Crew workspaces have no idle shutdown yet."
   }
 
   validation {
@@ -610,9 +619,43 @@ variable "enable_default_vscode_app" {
     declares both).
 
     The flag only adds: a pool listing a VS Code card turns remote access on with the
-    flag off. Turning it on restarts the operator and the auth middleware once; running
-    workspaces keep running. Delete the VS Code workspaces before turning it off, since
-    a template a live workspace uses cannot be removed.
+    flag off. Turning it on restarts the operator and the auth middleware once, unless
+    remote access is already on; running workspaces keep running. Delete the VS Code
+    workspaces before turning it off, since a template a live workspace uses cannot be
+    removed.
+
+    Recommended: false
+  EOT
+  type        = bool
+}
+
+variable "enable_default_kirocrew_app" {
+  description = <<-EOT
+    Whether to offer the Kiro Crew card, whose workspaces run a Kiro Crew gateway for the Kiro Crew desktop app.
+
+    When true, the template adds the workspace_templates card with alias kirocrew to the
+    workspace_nodepools entry with alias cpu. A Kiro Crew workspace is a VS Code
+    workspace that also runs the Kiro Crew gateway, the server that runs Kiro Crew's
+    agents and keeps their sessions (https://github.com/kirodotdev/KiroCrew): it runs
+    the vscode workspace image and needs remote access, both of which a Kiro Crew card
+    a pool lists turns on as a VS Code card does (see enable_default_vscode_app). The
+    gateway listens on the pod's loopback interface only; the Kiro Crew desktop app
+    reaches it through the workspace's SSH connection, as a remote crew.
+
+    Kiro Crew is not part of the image: a workspace's first start downloads the release
+    the image pins onto its home volume, with Kiro Crew's own installer, which verifies
+    the release's signature, so workspaces need internet access. Each user signs in to
+    Kiro in the workspace's dashboard; the sign-in stays on the workspace's volume.
+
+    The single default namespace offers the card when no namespaces are declared;
+    otherwise a workspace_namespaces entry offers it by listing it in templates.
+    Requires the kirocrew alias (the preset declares it).
+
+    The flag only adds: a pool listing a Kiro Crew card offers it with the flag off.
+    Turning it on restarts the operator and the auth middleware once, unless remote
+    access is already on; running workspaces keep running. Delete the Kiro Crew
+    workspaces before turning it off, since a template a live workspace uses cannot be
+    removed.
 
     Recommended: false
   EOT
@@ -1246,7 +1289,8 @@ variable "workspace_app_vscode_image_name" {
     Changing this value creates a new ECR repository. The default,
     'vscode-v<template version>', follows each template release, so an
     upgrade builds into a new repo while previous images stay available for
-    running workspaces. Used when a workspace_templates card has app = "vscode".
+    running workspaces. Used when a workspace_templates card has app = "vscode"
+    or "kirocrew".
 
     Example: vscode-v0.5.1
   EOT
@@ -1269,10 +1313,11 @@ variable "workspace_app_ws_proxy_image_name" {
   description = <<-EOT
     The ECR repository name for the ws-proxy sidecar copy.
 
-    VS Code workspace pods run the sidecar beside the workspace container.
-    Changing this value creates a new ECR repository. The default,
+    VS Code and Kiro Crew workspace pods run the sidecar beside the workspace
+    container. Changing this value creates a new ECR repository. The default,
     'ws-proxy-v<template version>', follows each template release like the
-    workspace image names. Used when a workspace_templates card has app = "vscode".
+    workspace image names. Used when a workspace_templates card has
+    app = "vscode" or "kirocrew".
 
     Example: ws-proxy-v0.5.1
   EOT

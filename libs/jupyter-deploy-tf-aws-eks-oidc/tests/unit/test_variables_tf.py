@@ -135,30 +135,35 @@ class TestWorkspaceTemplatesValidation(unittest.TestCase):
             self.root.name, "plan", "-refresh=false", "-input=false", f"-var=workspace_templates={templates}"
         )
 
-    def test_vscode_config_without_idle_minutes_is_accepted(self) -> None:
-        result = self._plan(
-            '[{name = "jupyterlab"}, {name = "vscode-p", app = "vscode", gpus = "1", cpu = "8", memory = "32Gi"}]'
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def test_vscode_and_kirocrew_configs_without_idle_minutes_are_accepted(self) -> None:
+        for app in ("vscode", "kirocrew"):
+            with self.subTest(app=app):
+                result = self._plan(
+                    f'[{{name = "jupyterlab"}}, {{name = "p", app = "{app}", gpus = "1", cpu = "8", memory = "32Gi"}}]'
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_jupyterlab_config_accepts_idle_minutes(self) -> None:
         result = self._plan('[{name = "jupyterlab"}, {name = "jupyterlab-p", idle_minutes = "30"}]')
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_vscode_config_refuses_idle_minutes(self) -> None:
-        result = self._plan('[{name = "jupyterlab"}, {name = "vscode-p", app = "vscode", idle_minutes = "30"}]')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(
-            'workspace_templates configs with app = "vscode" cannot set idle_minutes: '
-            "VS Code workspaces have no idle shutdown yet.",
-            _diagnostic_text(result),
-        )
+    def test_vscode_and_kirocrew_configs_refuse_idle_minutes(self) -> None:
+        for app in ("vscode", "kirocrew"):
+            with self.subTest(app=app):
+                result = self._plan(f'[{{name = "jupyterlab"}}, {{name = "p", app = "{app}", idle_minutes = "30"}}]')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(
+                    'workspace_templates configs with app = "vscode" or "kirocrew" cannot set idle_minutes: '
+                    "VS Code and Kiro Crew workspaces have no idle shutdown yet.",
+                    _diagnostic_text(result),
+                )
 
     def test_unknown_app_is_refused(self) -> None:
         result = self._plan('[{name = "jupyterlab"}, {name = "rstudio", app = "rstudio"}]')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
-            'Each workspace_templates app, when set, must be "jupyterlab" or "vscode".', _diagnostic_text(result)
+            'Each workspace_templates app, when set, must be "jupyterlab", "vscode" or "kirocrew".',
+            _diagnostic_text(result),
         )
 
     def test_alias_key_is_accepted(self) -> None:
@@ -220,18 +225,22 @@ class TestWorkspaceTemplatesValidation(unittest.TestCase):
             'Each workspace_templates access, when set, must be "private" or "shared".', _diagnostic_text(result)
         )
 
-    def test_private_vscode_config_is_accepted(self) -> None:
-        result = self._plan('[{name = "jupyterlab"}, {name = "vscode-team", app = "vscode", access = "private"}]')
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def test_private_vscode_and_kirocrew_configs_are_accepted(self) -> None:
+        for app in ("vscode", "kirocrew"):
+            with self.subTest(app=app):
+                result = self._plan(f'[{{name = "jupyterlab"}}, {{name = "team", app = "{app}", access = "private"}}]')
+                self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_shared_vscode_config_is_refused(self) -> None:
-        result = self._plan('[{name = "jupyterlab"}, {name = "vscode-team", app = "vscode", access = "shared"}]')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(
-            'workspace_templates configs with app = "vscode" cannot set access = "shared": '
-            "VS Code workspaces are private only.",
-            _diagnostic_text(result),
-        )
+    def test_shared_vscode_and_kirocrew_configs_are_refused(self) -> None:
+        for app in ("vscode", "kirocrew"):
+            with self.subTest(app=app):
+                result = self._plan(f'[{{name = "jupyterlab"}}, {{name = "team", app = "{app}", access = "shared"}}]')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(
+                    'workspace_templates configs with app = "vscode" or "kirocrew" cannot set access = "shared": '
+                    "VS Code and Kiro Crew workspaces are private only.",
+                    _diagnostic_text(result),
+                )
 
 
 @_SKIP_WITHOUT_TERRAFORM
@@ -639,10 +648,15 @@ class TestRemoteAccessChartFloors(unittest.TestCase):
 
 # ── Built-in card aliases ─────────────────────────────────────────────────────
 # engine/workspace_builtin_validations.tf reads only workspace_templates, workspace_nodepools
-# and the three flags, so a root module made of it and those variable blocks plans with no
+# and the four flags, so a root module made of it and those variable blocks plans with no
 # provider.
 VALIDATIONS_TF = TEMPLATE_PATH / "engine" / "workspace_builtin_validations.tf"
-FLAGS = ("enable_shared_workspaces", "enable_default_vscode_app", "enable_default_gpu_pool")
+FLAGS = (
+    "enable_shared_workspaces",
+    "enable_default_vscode_app",
+    "enable_default_kirocrew_app",
+    "enable_default_gpu_pool",
+)
 
 
 def _preset(variable: str) -> list[dict[str, str]]:
@@ -691,6 +705,7 @@ class TestWorkspaceBuiltinValidations(unittest.TestCase):
         cards: list[dict[str, str]],
         shared: bool = False,
         vscode: bool = False,
+        kirocrew: bool = False,
         gpu: bool = False,
         pools: list[dict[str, str]] | None = None,
     ) -> tuple[int, str]:
@@ -699,6 +714,7 @@ class TestWorkspaceBuiltinValidations(unittest.TestCase):
             "workspace_nodepools": _preset_pools() if pools is None else pools,
             "enable_shared_workspaces": shared,
             "enable_default_vscode_app": vscode,
+            "enable_default_kirocrew_app": kirocrew,
             "enable_default_gpu_pool": gpu,
         }
         with tempfile.NamedTemporaryFile("w", suffix=".tfvars.json", dir=self.root.name, delete=False) as f:
@@ -716,9 +732,9 @@ class TestWorkspaceBuiltinValidations(unittest.TestCase):
 
     def test_preset_cards_pass_every_flag_combination(self) -> None:
         cards = _preset_cards()
-        for shared, vscode, gpu in itertools.product((False, True), repeat=3):
-            with self.subTest(shared=shared, vscode=vscode, gpu=gpu):
-                code, text = self._plan(cards, shared=shared, vscode=vscode, gpu=gpu)
+        for shared, vscode, kirocrew, gpu in itertools.product((False, True), repeat=4):
+            with self.subTest(shared=shared, vscode=vscode, kirocrew=kirocrew, gpu=gpu):
+                code, text = self._plan(cards, shared=shared, vscode=vscode, kirocrew=kirocrew, gpu=gpu)
                 self.assertEqual(code, 0, text)
 
     def test_custom_cards_without_alias_are_accepted(self) -> None:
@@ -750,6 +766,10 @@ class TestWorkspaceBuiltinValidations(unittest.TestCase):
                 _replace(_preset_cards(), "vscode", app="jupyterlab"),
                 'vscode has alias vscode, which needs app = "vscode"',
             ),
+            "kirocrew alias on a vscode card": (
+                _replace(_preset_cards(), "kirocrew", app="vscode"),
+                'kirocrew has alias kirocrew, which needs app = "kirocrew"',
+            ),
             "default alias with gpus": (
                 _replace(_preset_cards(), "jupyterlab", gpus="1", cpu="3", memory="12Gi"),
                 "jupyterlab has alias jupyterlab, which needs",
@@ -774,6 +794,7 @@ class TestWorkspaceBuiltinValidations(unittest.TestCase):
         cases = [
             ({"shared": True}, "jupyterlab-shared", True),
             ({"vscode": True}, "vscode", True),
+            ({"kirocrew": True}, "kirocrew", True),
             ({"gpu": True}, "jupyterlab-gpu", True),
             ({"gpu": True, "shared": True}, "jupyterlab-gpu-shared", True),
             ({"gpu": True, "vscode": True}, "vscode-gpu", True),
@@ -782,6 +803,9 @@ class TestWorkspaceBuiltinValidations(unittest.TestCase):
             ({"gpu": True}, "jupyterlab-gpu-shared", False),
             ({"gpu": True}, "vscode-gpu", False),
             ({"vscode": True}, "vscode-gpu", False),
+            ({"vscode": True}, "kirocrew", False),
+            # The Kiro Crew flag adds one card, to the cpu pool: it needs no GPU alias.
+            ({"gpu": True, "kirocrew": True}, "vscode-gpu", False),
             ({}, "jupyterlab-gpu", False),
         ]
         for flags, alias, refused in cases:
@@ -794,15 +818,15 @@ class TestWorkspaceBuiltinValidations(unittest.TestCase):
 
     def test_missing_aliases_are_listed_together(self) -> None:
         cards = [c for c in _preset_cards() if c.get("alias") in ("jupyterlab", "jupyterlab-shared")]
-        code, text = self._plan(cards, shared=True, vscode=True, gpu=True)
+        code, text = self._plan(cards, shared=True, vscode=True, kirocrew=True, gpu=True)
         self.assertNotEqual(code, 0)
         listed = re.search(r"the aliases (.*?) \(the jupyterlab alias always", text)
         assert listed is not None, text
-        self.assertEqual(listed.group(1), "vscode, jupyterlab-gpu, jupyterlab-gpu-shared, vscode-gpu")
+        self.assertEqual(listed.group(1), "vscode, kirocrew, jupyterlab-gpu, jupyterlab-gpu-shared, vscode-gpu")
 
     def test_cards_named_freely_behind_their_alias(self) -> None:
         cards = [{**c, "name": f"team-{c['name']}"} if c.get("alias") != "jupyterlab" else c for c in _preset_cards()]
-        code, text = self._plan(cards, shared=True, vscode=True, gpu=True)
+        code, text = self._plan(cards, shared=True, vscode=True, kirocrew=True, gpu=True)
         self.assertEqual(code, 0, text)
 
     def test_custom_pools_without_alias_are_accepted(self) -> None:
@@ -852,5 +876,5 @@ class TestWorkspaceBuiltinValidations(unittest.TestCase):
 
     def test_pools_named_freely_behind_their_alias(self) -> None:
         pools = [{**p, "name": f"team-{p['name']}"} for p in _preset_pools()]
-        code, text = self._plan(_preset_cards(), shared=True, vscode=True, gpu=True, pools=pools)
+        code, text = self._plan(_preset_cards(), shared=True, vscode=True, kirocrew=True, gpu=True, pools=pools)
         self.assertEqual(code, 0, text)

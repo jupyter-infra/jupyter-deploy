@@ -1,7 +1,7 @@
 # Remote access (jupyter-k8s#509): the workspace side of SSH over the HTTPS ingress and
-# the VS Code card values that workspaces.tf places. helm.tf turns on the WebSocket access
-# strategy, the token signing and its verification; workspaces.tf repairs the strategy
-# when an operator upgrade orphans it.
+# the VS Code and Kiro Crew card values that workspaces.tf places. helm.tf turns on the
+# WebSocket access strategy, the token signing and its verification; workspaces.tf repairs
+# the strategy when an operator upgrade orphans it.
 locals {
   # Each jupyter-infra/workspace-websocket-proxy release publishes the sidecar image and the
   # SSH server image under the same tag. The VS Code image copies the SSH server in
@@ -19,7 +19,6 @@ locals {
 
   vscode_app = {
     displayName    = "VS Code"
-    description    = "Workspace for VS Code, Cursor or Kiro over SSH, with persistent EBS storage"
     imageUri       = one(module.app_vscode[*].image_uri)
     appType        = "vscode"
     accessStrategy = local.remote_access_strategy_name
@@ -43,7 +42,35 @@ locals {
     }
     # Nothing in the pod reports editor activity yet, so the card carries no idle policy.
     idleDetection = null
+    # The image's entrypoint: the SSH server alone.
+    containerConfig = null
+    # The chart's floor for the home volume.
+    storageMinSize = null
   }
+
+  # The VS Code card plus a Kiro Crew gateway on the pod's loopback interface, which the desktop
+  # app reaches through an SSH port forward: the card adds no port, Service or route.
+  kirocrew_app = merge(local.vscode_app, {
+    displayName = "Kiro Crew"
+    appType     = "kirocrew"
+    # Kiro Crew takes about 2.5 GB of the home volume.
+    storageMinSize = "5Gi"
+    # The gateway alone holds about 1.5Gi.
+    defaultResources = {
+      requests = { cpu = "1", memory = "4Gi" }
+      limits   = { cpu = "4", memory = "8Gi" }
+    }
+    resourceBounds = {
+      cpu    = local.vscode_app.resourceBounds.cpu
+      memory = { min = "4Gi", max = "32Gi" }
+    }
+    containerConfig = {
+      command = [
+        "/usr/bin/tini", "--", "/usr/local/bin/workspace-entrypoint.sh", "/usr/local/bin/kirocrew-start.py",
+        "/usr/local/bin/remote-access-server", "--port", tostring(local.remote_access_ssh_port),
+      ]
+    }
+  })
 }
 
 # The chart versions remote access needs: the aws-oidc chart carries the WebSocket
@@ -68,13 +95,13 @@ locals {
   }
 }
 
-# ── VS Code teardown guard ────────────────────────────────────────────────────
-# Removing the last card with app = "vscode" removes the WebSocket strategy, the token
-# signing and both images. Refuse while a workspace connects through the strategy
+# ── Remote access teardown guard ──────────────────────────────────────────────
+# Removing the last card with app = "vscode" or "kirocrew" removes the WebSocket strategy,
+# the token signing and both images. Refuse while a workspace connects through the strategy
 # (precondition on helm_release.workspace_router; the reads resolve at plan, workspaces.tf).
 locals {
   # Workspaces connecting through the WebSocket strategy, while this change removes it.
-  workspace_vscode_dropped_in_use = local.workspace_vscode_enabled ? [] : [
+  workspace_remote_access_dropped_in_use = local.workspace_remote_access_enabled ? [] : [
     for w in flatten([for ns, d in data.kubernetes_resources.live_workspaces : d.objects]) :
     "${w.metadata.namespace}/${w.metadata.name}"
     if try(w.spec.accessStrategy.name, "") == local.remote_access_strategy_name

@@ -224,13 +224,26 @@ class TestManifest(unittest.TestCase):
 
         variables_tf = (TEMPLATE_PATH / "engine" / "variables.tf").read_text()
         for name, image_def in self.MANIFEST.get("images", {}).items():
-            flag = image_def.get("enabled-by")
-            if flag is None:
-                continue
-            block = re.search(rf'variable "{re.escape(flag)}" \{{.*?\n\}}', variables_tf, re.S)
-            self.assertIsNotNone(block, f"image '{name}' is enabled by '{flag}', which variables.tf does not declare")
-            assert block is not None
-            self.assertRegex(block.group(0), r"type\s*=\s*bool", f"'{flag}' must be a bool variable")
+            # An image that no single variable builds names its flags in a hint instead.
+            flags = [image_def["enabled-by"]] if "enabled-by" in image_def else []
+            flags += re.findall(r"\benable_\w+", image_def.get("enabled-hint", ""))
+            for flag in flags:
+                block = re.search(rf'variable "{re.escape(flag)}" \{{.*?\n\}}', variables_tf, re.S)
+                self.assertIsNotNone(block, f"image '{name}' names '{flag}', which variables.tf does not declare")
+                assert block is not None
+                self.assertRegex(block.group(0), r"type\s*=\s*bool", f"'{flag}' must be a bool variable")
+
+    def test_remote_access_images_name_every_flag_that_builds_them(self) -> None:
+        if self.MANIFEST is None:
+            self.fail("MANIFEST is None")
+
+        for name in ("vscode", "ws-proxy"):
+            image_def = self.MANIFEST["images"][name]
+            self.assertNotIn("enabled-by", image_def, "two flags build the image, and enabled-by names one")
+            self.assertEqual(
+                set(re.findall(r"\benable_\w+", image_def["enabled-hint"])),
+                {"enable_default_vscode_app", "enable_default_kirocrew_app"},
+            )
 
     def test_image_outputs_have_matching_terraform_outputs(self) -> None:
         if self.MANIFEST is None:

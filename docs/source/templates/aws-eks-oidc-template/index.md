@@ -49,6 +49,10 @@ With `enable_default_vscode_app` set to `true`, users also open a workspace in *
 Workspaces can also mount shared directories, backed by EFS, FSx for Lustre or S3, whose files
 outlive the workspace. See [Shared Storage](shared-storage.md).
 
+With `enable_default_kirocrew_app` set to `true`, users also create workspaces that run a **Kiro Crew**
+gateway, which they reach from the **Kiro Crew** desktop app over the same SSH connection. See
+[Kiro Crew](kiro-crew.md).
+
 ## Next Steps
 
 ```{toctree}
@@ -59,6 +63,7 @@ user-guide
 architecture
 web-ui
 desktop-apps
+kiro-crew
 team-isolation
 bedrock-integration
 shared-storage

@@ -13,6 +13,9 @@ accessStrategy:
 #   namespace                                                - workspace namespace the
 #     template lands in; workspaces use the templates of their own namespace
 #   name/isDefault/displayName/description/imageUri/appType - identity + card copy
+#   containerConfig                                          - optional command (and args)
+#     the card starts its image with, in place of the image's entrypoint (e.g. the
+#     Kiro Crew card, which runs the VS Code image with a gateway beside the SSH server)
 #   accessStrategy                                           - optional strategy name
 #     replacing accessStrategy.name (e.g. the WebSocket strategy of VS Code workspaces)
 #   accessType/ownershipType                                 - sharing types the card
@@ -22,6 +25,9 @@ accessStrategy:
 #     card mounts on every workspace (name/persistentVolumeClaimName/mountPath),
 #     locked: a workspace can neither drop nor change them
 #   storageClassName                                         - workspace default
+#   storageMinSize                                           - optional smallest home
+#     volume a workspace may ask for, 1Gi when unset (e.g. the Kiro Crew card, which
+#     installs Kiro Crew on that volume)
 #   defaultResources/resourceBounds                          - per-resource-key
 #     requests/limits and min/max (extended keys like nvidia.com/gpu included)
 #   nodeSelector/tolerations                                 - placement; must match
