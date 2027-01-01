@@ -289,6 +289,20 @@ class TestRepositoryNames(RoleTrustTestCase):
                 self.assertIn("must not contain * or ?", re.sub(r"\s+", " ", plan.stderr.replace("│", "")))
 
 
+class TestWorkflowRefs(RoleTrustTestCase):
+    def test_wildcard_in_a_workflow_ref_does_not_plan(self) -> None:
+        # AWS reads `*` as a wildcard, so `@refs/heads/*` would admit the file from every branch.
+        for refs in (
+            [f"{REVIEW_WORKFLOW_FILE}@refs/heads/*"],
+            [f"{ORG}/octo-ci/.github/workflows/*@refs/heads/main"],
+            [REVIEW_WORKFLOW, f"{REVIEW_WORKFLOW_FILE}@refs/heads/de?"],
+        ):
+            with self.subTest(refs):
+                plan = self._plan(github_repos='["octo-repo"]', oidc_job_workflow_refs=json.dumps(refs))
+                self.assertNotEqual(plan.returncode, 0)
+                self.assertIn("workflow ref must not contain * or ?", re.sub(r"\s+", " ", plan.stderr.replace("│", "")))
+
+
 @_SKIP_WITHOUT_TERRAFORM
 class TestOrganizationIdValidation(unittest.TestCase):
     """The github_org_id validation rule, evaluated by terraform on the variable block alone."""

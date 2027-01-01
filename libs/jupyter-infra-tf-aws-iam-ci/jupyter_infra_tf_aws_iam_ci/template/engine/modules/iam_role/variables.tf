@@ -60,6 +60,13 @@ variable "oidc_job_workflow_refs" {
   EOT
   type        = list(string)
   default     = []
+
+  # AWS matches an entry with StringLike, which reads * and ? as wildcards, so
+  # such an entry would let in workflow files or branches that it does not name.
+  validation {
+    condition     = alltrue([for ref in var.oidc_job_workflow_refs : length(regexall("[*?]", ref)) == 0])
+    error_message = "A workflow ref must not contain * or ?. List each workflow file with its ref."
+  }
 }
 
 variable "managed_policy_arns" {

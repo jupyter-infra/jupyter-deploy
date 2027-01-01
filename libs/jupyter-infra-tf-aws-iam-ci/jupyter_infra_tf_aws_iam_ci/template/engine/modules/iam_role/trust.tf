@@ -50,8 +50,8 @@ output "trust_subjects" {
   description = "OIDC subjects the role trusts."
   value       = local.trust_subjects
 
-  # The subject is matched with StringLike, so * or ? in a name would trust
-  # repositories that nobody listed.
+  # AWS matches the subject with StringLike, which reads * and ? as wildcards,
+  # so a name with one of them would let in repositories that nobody named.
   precondition {
     condition     = alltrue([for repo in local.trust_repos : length(regexall("[*?]", repo)) == 0])
     error_message = "A repository name must not contain * or ?: list each repository by name."
