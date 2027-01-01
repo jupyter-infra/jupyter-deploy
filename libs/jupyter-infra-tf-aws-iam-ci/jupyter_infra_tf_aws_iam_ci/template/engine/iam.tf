@@ -115,6 +115,7 @@ module "role_ci_e2e" {
   oidc_provider_arn     = local.oidc_provider_arn
   oidc_provider_url     = local.oidc_provider_url
   github_org            = var.github_org
+  github_org_id         = var.github_org_id
   github_repo           = var.github_repo
   oidc_trust_subject    = "environment:e2e"
   secrets_rw_arns       = local.auth_state_arns
@@ -136,6 +137,7 @@ module "role_ci_release" {
   oidc_provider_arn     = local.oidc_provider_arn
   oidc_provider_url     = local.oidc_provider_url
   github_org            = var.github_org
+  github_org_id         = var.github_org_id
   github_repo           = var.github_repo
   oidc_trust_subject    = "environment:release"
   secrets_rw_arns       = local.auth_state_arns

@@ -19,6 +19,26 @@ variable "github_org" {
   type        = string
 }
 
+variable "github_org_id" {
+  description = <<-EOT
+    Numeric id of the GitHub organization, as printed by
+    gh api orgs/<github_org> --jq .id
+
+    With the id set, the CI roles also work for repositories created, renamed
+    or transferred after 2026-07-15, and they check the organization by its id
+    as well as its name. A name can pass to another owner, an id cannot. Leave
+    it empty and only older repositories can use the roles.
+
+    Example: "123456"
+  EOT
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9]*$", var.github_org_id))
+    error_message = "The github_org_id value must be the numeric id of the organization, or empty."
+  }
+}
+
 variable "github_repo" {
   description = <<-EOT
     GitHub repository name for the OIDC trust policy.
@@ -432,6 +452,22 @@ variable "review_repos" {
     create_review_resources is true.
 
     Example: ["jupyter-k8s"]
+  EOT
+  type        = list(string)
+}
+
+variable "review_trust_workflow_refs" {
+  description = <<-EOT
+    Which workflow files may use the run role. The run role lets a job pull
+    the review image and call the model, at this account's cost.
+
+    When set, a job gets the role only if it runs one of these files from the
+    branch named in its entry.
+
+    Example: [
+      "jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@refs/heads/main",
+      "jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@refs/heads/dev",
+    ]
   EOT
   type        = list(string)
 }

@@ -18,6 +18,12 @@ variable "github_org" {
   type        = string
 }
 
+variable "github_org_id" {
+  description = "Numeric id of the GitHub organization. Empty trusts the name-only subject of older repositories alone."
+  type        = string
+  default     = ""
+}
+
 variable "github_repo" {
   description = "GitHub repository name for single-repo trust. For multi-repo trust, use github_repos instead."
   type        = string
@@ -41,6 +47,26 @@ variable "oidc_trust_subject" {
     Supports wildcards: "environment:*" or "*"
   EOT
   type        = string
+}
+
+variable "oidc_job_workflow_refs" {
+  description = <<-EOT
+    Workflow files allowed to assume the role, matched against the OIDC
+    job_workflow_ref claim in addition to the subject. A job in a reusable
+    workflow presents that workflow's file and ref, any other job its own
+    workflow file. Empty leaves the subject as the only condition.
+
+    Example: ["jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@refs/heads/main"]
+  EOT
+  type        = list(string)
+  default     = []
+
+  # AWS matches an entry with StringLike, which reads * and ? as wildcards, so
+  # such an entry would let in workflow files or branches that it does not name.
+  validation {
+    condition     = alltrue([for ref in var.oidc_job_workflow_refs : length(regexall("[*?]", ref)) == 0])
+    error_message = "A workflow ref must not contain * or ?. List each workflow file with its ref."
+  }
 }
 
 variable "managed_policy_arns" {
