@@ -303,6 +303,15 @@ class TestWorkflowRefs(RoleTrustTestCase):
                 self.assertIn("workflow ref must not contain * or ?", re.sub(r"\s+", " ", plan.stderr.replace("│", "")))
 
 
+class TestRunRoleArguments(unittest.TestCase):
+    def test_run_role_gets_the_trusted_workflow_list(self) -> None:
+        # Without this argument the role trusts the environment alone, and no review run fails.
+        review_tf = (ENGINE / "review.tf").read_text()
+        run_role = re.search(r'^module "role_review_run" \{.*?^\}', review_tf, flags=re.MULTILINE | re.DOTALL)
+        assert run_role is not None, "module role_review_run not found"
+        self.assertRegex(run_role.group(0), r"oidc_job_workflow_refs\s*=\s*var\.review_trust_workflow_refs\n")
+
+
 @_SKIP_WITHOUT_TERRAFORM
 class TestOrganizationIdValidation(unittest.TestCase):
     """The github_org_id validation rule, evaluated by terraform on the variable block alone."""
