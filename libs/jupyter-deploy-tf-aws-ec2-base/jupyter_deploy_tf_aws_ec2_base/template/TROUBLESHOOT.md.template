@@ -134,3 +134,19 @@ and `aws-marketplace:Unsubscribe`, in the deployment's region, on an account wit
 These `aws bedrock` agreement commands need AWS CLI 2.27.42 or later. An `AccessDeniedException`
 that persists once the status is `AVAILABLE` points to an account-level restriction (SCP, or a model
 that needs additional access from AWS Sales).
+
+## `jd down` fails with `Invalid target address`
+
+With `persist` storage, `jd down` first releases the persisted volumes and file
+systems from the state, then destroys everything else. If it fails in between
+(expired credentials, a state lock, an interrupted plan), every retry stops with
+`Error: Invalid target address`: that storage is already released.
+
+To resolve, finish the destroy from the project's `engine/` directory:
+
+```bash
+cd engine
+terraform destroy -var-file=presets/destroy.tfvars
+```
+
+The released storage is no longer in the state, so this destroy keeps it.

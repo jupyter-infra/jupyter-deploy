@@ -5,12 +5,14 @@ from typing import Any
 from unittest.mock import MagicMock, Mock, patch
 
 import typer
+from typer.testing import CliRunner
 
 from jupyter_deploy.cli.variables_decorator import with_project_variables
 from jupyter_deploy.engine.vardefs import (
     BoolTemplateVariableDefinition,
     DictStrTemplateVariableDefinition,
     IntTemplateVariableDefinition,
+    ListMapStrTemplateVariableDefinition,
     ListStrTemplateVariableDefinition,
     StrTemplateVariableDefinition,
 )
@@ -458,3 +460,50 @@ class TestWithTemplateVariableDecorator(unittest.TestCase):
         self.assertIn("test_var", call_args["variables"])
         self.assertTrue(isinstance(call_args["variables"]["test_var"], DictStrTemplateVariableDefinition))
         self.assertEqual(call_args["variables"]["test_var"].assigned_value, {"key1": "val1", "key2": "val2"})
+
+
+class TestWithTemplateVariableDecoratorThroughTyper(unittest.TestCase):
+    """Parse through a real typer app, so typer upgrades that change option defaults are caught."""
+
+    def _invoke(self, argv: list[str]) -> dict[str, Any]:
+        captured: dict[str, Any] = {}
+        var_defs = {
+            "str_var": StrTemplateVariableDefinition(variable_name="str_var", description="desc"),
+            "list_var": ListStrTemplateVariableDefinition(variable_name="list_var", description="desc"),
+            "map_var": DictStrTemplateVariableDefinition(variable_name="map_var", description="desc"),
+            "list_map_var": ListMapStrTemplateVariableDefinition(variable_name="list_map_var", description="desc"),
+        }
+
+        def cmd(variables: dict[str, Any] | None = None) -> None:
+            captured.update(variables or {})
+
+        with (
+            patch("jupyter_deploy.cli.variables_decorator.Path.cwd", return_value=Path("/to/cur/dir")),
+            patch(
+                "jupyter_deploy.cli.variables_decorator.base_project_handler.retrieve_project_manifest_if_available",
+                return_value=Mock(),
+            ),
+            patch("jupyter_deploy.cli.variables_decorator.variables_handler.VariablesHandler") as mock_handler_class,
+        ):
+            mock_handler_class.return_value.get_template_variables.return_value = var_defs
+            app = typer.Typer()
+            app.command()(with_project_variables()(cmd))
+            result = CliRunner().invoke(app, argv)
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        return captured
+
+    def test_unset_variables_are_not_passed_to_inner_method(self) -> None:
+        self.assertEqual(self._invoke([]), {})
+
+    def test_only_set_map_variable_is_passed_to_inner_method(self) -> None:
+        variables = self._invoke(["--map-var", "k1=v1", "--map-var", "k2=v2"])
+
+        self.assertEqual(list(variables.keys()), ["map_var"])
+        self.assertEqual(variables["map_var"].assigned_value, {"k1": "v1", "k2": "v2"})
+
+    def test_only_set_list_map_variable_is_passed_to_inner_method(self) -> None:
+        variables = self._invoke(["--list-map-var", "k1=v1,k2=v2"])
+
+        self.assertEqual(list(variables.keys()), ["list_map_var"])
+        self.assertEqual(variables["list_map_var"].assigned_value, [{"k1": "v1", "k2": "v2"}])

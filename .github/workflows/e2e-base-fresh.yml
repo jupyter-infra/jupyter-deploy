@@ -27,6 +27,11 @@ on:
         required: false
         type: string
         default: "release"
+      run-down-tests:
+        description: "Run the terminal `jd down` tests (test_down) at the end"
+        required: false
+        type: boolean
+        default: false
       pkg-version:
         description: "Package version to pin (release: from the extra index; canary: from prod PyPI, empty = latest)"
         required: false
@@ -67,6 +72,11 @@ on:
         type: choice
         options: ["release", "canary"]
         default: "release"
+      run-down-tests:
+        description: "Run the terminal `jd down` tests (test_down) at the end"
+        required: false
+        type: boolean
+        default: false
       pkg-version:
         description: "Package version to pin (release: from the extra index; canary: from prod PyPI, empty = latest)"
         required: false
@@ -299,7 +309,27 @@ jobs:
       mutate: true
       timeout-minutes: 120
 
-  # --- Cleanup: stop host (deployment stays in S3 for auditability) ---
+  # `jd down` itself, with `persist` storage (test_down.py). TERMINAL: it destroys the deployment.
+  # Opt-in with `run-down-tests` (the canary sets it): the release and PR runs otherwise keep the slot deployed
+  # for the next run, and a base deploy spends a Let's Encrypt certificate from the subdomain's weekly
+  # budget.
+  test-down:
+    name: "Teardown tests (jd down)"
+    needs: [build-image, test-mutating]
+    if: inputs.run-down-tests
+    uses: ./.github/workflows/e2e-base-job.yml
+    secrets: inherit
+    with:
+      oauth-app-num: ${{ inputs.oauth-app-num }}
+      test-filter: ${{ inputs.test-filter }}
+      ref: ${{ inputs.ref }}
+      ecr-tag: ${{ needs.build-image.outputs.ecr-tag }}
+      marker: "down"
+      artifact-name: down
+      mutate: true
+      timeout-minutes: 90
+
+  # --- Cleanup: stop host (deployment stays in S3 for auditability), or drop a torn-down project ---
 
   # `always()` so the host is stopped whatever the tests did -- but not when `validate` rejected the
   # inputs. Without the validate guard a bad dispatch still restores the project from S3 and stops
@@ -312,6 +342,7 @@ jobs:
       - test-non-mutating
       - test-gpu
       - test-mutating
+      - test-down
     if: always() && needs.validate.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -349,7 +380,15 @@ jobs:
         run: just ci-restore sandbox-ci
 
       - name: Restore base project
+        if: needs.test-down.result == 'skipped'
         run: just ci-restore-base ${{ inputs.oauth-app-num }} sandbox-ci sandbox-e2e
 
       - name: Stop host
+        if: needs.test-down.result == 'skipped'
         run: just ensure-host-stopped sandbox-e2e
+
+      # Once test_down ran, the deployment is gone or half-gone: take down what is left and drop the
+      # store entry, so the next run starts from an empty slot.
+      - name: Take down after teardown tests
+        if: needs.test-down.result != 'skipped'
+        run: just find-takedown-base ${{ inputs.oauth-app-num }} sandbox-ci sandbox-e2e

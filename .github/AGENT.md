@@ -14,7 +14,7 @@
 | `e2e-proxy-release.yml` | `workflow_call` | Client-proxy release E2E gate — proxy from Test PyPI, CLI + jupyterlab template from prod PyPI (`pyproject.proxy-release.toml`); fresh-deploys on ECR slot 8, runs the `proxy` marker, tears down on success |
 | `release-eks-oidc.yml` | `workflow_dispatch` | Release `jupyter-deploy-tf-aws-eks-oidc` to PyPI (with E2E gate) |
 | `e2e-base.yml` | `workflow_dispatch` | E2E tests against an existing deployment |
-| `e2e-base-fresh.yml` | `workflow_dispatch` / `workflow_call` | Deploy from scratch + full E2E chain; `install-mode` / `install-variant` / `pkg-version` are dispatch inputs too, so a manual run can install from PyPI like the release gate or the canary |
+| `e2e-base-fresh.yml` | `workflow_dispatch` / `workflow_call` | Deploy from scratch + full E2E chain; `install-mode` / `install-variant` / `pkg-version` are dispatch inputs too, so a manual run can install from PyPI like the release gate or the canary; `run-down-tests` (set by the canary) ends with the terminal `jd down` tests (`-m down`) |
 | `e2e-base-release.yml` | `workflow_call` | Base template release E2E gate — calls fresh workflow with Test PyPI install |
 | `e2e-base-canary.yml` | `schedule` / `workflow_dispatch` | Weekly canary: runs the released version's fresh workflow at its release tag via `e2e-canary-dispatch.yml`; falls back to main's fresh workflow until a release carries the dispatch inputs |
 | `e2e-base-job.yml` | `workflow_call` | Reusable base E2E job (called by the above) |
@@ -24,7 +24,7 @@
 | `e2e-eks-oidc-canary.yml` | `schedule` / `workflow_dispatch` | Weekly canary: runs the released version's fresh workflow at its release tag via `e2e-canary-dispatch.yml`; falls back to main's fresh workflow until a release carries the dispatch inputs |
 | `e2e-eks-oidc-job.yml` | `workflow_call` | Reusable EKS E2E job (called by the above) |
 | `release-jupyterlab.yml` | `workflow_dispatch` | Release `jupyter-deploy-tf-aws-ec2-jupyterlab` to PyPI (with E2E gate) |
-| `e2e-jupyterlab-fresh.yml` | `workflow_dispatch` / `workflow_call` | Deploy the jupyterlab template from scratch (in-container) + full E2E chain; same `install-mode` / `install-variant` / `pkg-version` dispatch inputs as base, but keyed on `ecr-slot` instead of an OAuth app |
+| `e2e-jupyterlab-fresh.yml` | `workflow_dispatch` / `workflow_call` | Deploy the jupyterlab template from scratch (in-container) + full E2E chain; same `install-mode` / `install-variant` / `pkg-version` dispatch inputs as base, but keyed on `ecr-slot` instead of an OAuth app; ends with the terminal `jd down` tests (`-m down`) when `destroy-after` and `run-down-tests` (both default on) |
 | `e2e-jupyterlab-release.yml` | `workflow_call` | jupyterlab template release E2E gate — calls fresh workflow with Test PyPI install (ECR slot 8) |
 | `e2e-jupyterlab-canary.yml` | `schedule` / `workflow_dispatch` | Weekly canary (Sunday 06:00 UTC, ECR slot 9): runs the released version's fresh workflow at its release tag via `e2e-canary-dispatch.yml`; falls back to main's fresh workflow until a release carries the dispatch inputs |
 | `e2e-jupyterlab-job.yml` | `workflow_call` | Reusable jupyterlab E2E job (called by the above) |
@@ -192,6 +192,21 @@ jobs:
 
 See [SETUP.md](SETUP.md) for one-time CI infrastructure setup.
 
-## roborev review environment
+## roborev review
 
-The roborev review run role (`tf-aws-iam-ci` with `create_review_resources = true`) trusts `repo:<org>/<repo>:environment:review` via OIDC. OIDC only proves a job declared the `review` environment, not that the workflow was trusted, so the `review` GitHub Actions environment in each `review_repos` repo **MUST** have protection rules (required reviewers and/or restricted branches/tags). Without them, a malicious PR (or a `pull_request_target` workflow) could assume the run role on its own terms.
+The review runs in the reusable workflow `roborev-review-job.yml`. Each repo that runs reviews has an entry workflow, `roborev-review.yml`, that declares the triggers, the concurrency group, and the token permissions (including `id-token: write`) and calls the reusable workflow: this repo by local path, consumer repos with `uses: jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@main`. The concurrency group belongs in the entry workflow only, because GitHub cancels the calling run when the called workflow declares the same group with `cancel-in-progress: true`. The called workflow runs in the caller's context, so configuration comes from the caller's `REVIEW_*` repository or organization variables; a missing required value is reported by the `resolve configuration` job (a warning and a summary naming the variables) instead of a silent skip. Review policy, including per-repo `review_guidelines`, lives in each repo's `.roborev.toml`.
+
+GitHub blocks the `pull_request_target` event in public repositories by default. Each repo that runs reviews therefore needs a repository Actions policy (Settings > Actions > Policies) that allows the `pull_request_target` and `workflow_dispatch` events for `.github/workflows/roborev-review.yml`. Without the policy every review run ends as `startup_failure` with no jobs.
+
+The run role (`tf-aws-iam-ci` with `create_review_resources = true`) trusts the `review` environment of the repositories in `review_repos`. The environment only proves that a job declared it, so set `review_trust_workflow_refs = ["jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@refs/heads/main", "jupyter-infra/jupyter-deploy/.github/workflows/roborev-review-job.yml@refs/heads/dev"]`. A job can then assume the role only while it runs that file from `main` or `dev`, and a copy of the workflow on another branch or in another file is refused. Without that variable, the `review` environment of each repository must have protection rules (required reviewers and/or restricted branches/tags), or a workflow pushed to any branch could assume the run role on its own terms. The workflow validates the caller's configuration and fails closed on malformed values.
+
+### Changing the review workflow
+
+Applies to `roborev-review.yml` and `roborev-review-job.yml`. Every review runs these files from `main`, so an edit is first used after it merges, by every repo at once. Test it on the `dev` branch first.
+
+1. Ask a repository admin to push your branch to `dev` with `git push --force <remote> <branch>:dev`. The push replaces what `dev` held from the previous test, hence `--force`.
+2. Run the smoke test with `gh workflow run roborev-review.yml --ref dev -f pr=<number> -f smoke=true`. The run succeeds and its log shows `model replied: BEDROCK_OK`.
+3. Run a full review with the same command without `-f smoke=true`, using the number of the pull request that carries the edit. The run succeeds and posts a roborev comment on that pull request.
+4. If both pass, merge the edit into `main`.
+
+Only the repository admin role can push to `dev`, because whoever can push to it can run their own workflow with the run role. If the CI deployment sets `review_trust_workflow_refs`, it must list the workflow on `dev` too.
